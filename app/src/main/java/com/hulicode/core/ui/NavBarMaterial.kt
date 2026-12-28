@@ -48,7 +48,7 @@ fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color
             if (light) Color.White.copy(alpha = 0.28f)
             else Color.Black.copy(alpha = 0.32f)
         FloatingTabBarStyle.MIUI ->
-            MaterialTheme.colorScheme.primary.copy(alpha = if (light) 0.05f else 0.10f)
+            MaterialTheme.colorScheme.primary.copy(alpha = if (light) 0.10f else 0.16f)
                 .compositeOver(defaultColor)
         FloatingTabBarStyle.DEFAULT -> defaultColor
     }
@@ -62,11 +62,11 @@ fun navBarPillColor(style: FloatingTabBarStyle, selected: Boolean): Color {
     val light = navBarIsLight()
     val effectiveStyle = effectiveNavBarStyle(style)
     return when (effectiveStyle) {
-        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
         FloatingTabBarStyle.LIQUID_GLASS ->
             // 水滴滑块比轨道亮：浅色半透明白，深色白提亮。
             // 此前浅色黑 10% 叠白轨道就是截图里的大灰胶囊。
-            if (light) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.20f)
+            if (light) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.24f)
         FloatingTabBarStyle.DEFAULT -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     }
 }
@@ -104,7 +104,7 @@ fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
         FloatingTabBarStyle.LIQUID_GLASS -> border(1.dp, navBarGlassBorderBrush(light), shape)
         FloatingTabBarStyle.MIUI -> border(
             0.5.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
             shape
         )
         FloatingTabBarStyle.DEFAULT -> border(
@@ -133,3 +133,39 @@ private fun Color.compositeOver(background: Color): Color {
         alpha = a
     )
 }
+
+/**
+ * 整宽栏（浏览器顶/底栏、编辑器 tab/顶栏、终端 tab、设置顶栏）容器色：
+ * 栏下是网页/代码/终端文字，液态玻璃的 0.28 低透明面会透字重叠，
+ * 整宽栏一律高不透明磨砂（主题色微染），只保留风格辨识不做真透。
+ * 导航透明度滑杆仍乘算（用户主动调透除外，默认不透字）。
+ */
+@Composable
+fun navBarBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color {
+    val light = navBarIsLight()
+    val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
+    val base = when (effectiveNavBarStyle(style)) {
+        FloatingTabBarStyle.LIQUID_GLASS ->
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (light) 0.90f else 0.92f)
+        FloatingTabBarStyle.MIUI ->
+            MaterialTheme.colorScheme.primary.copy(alpha = if (light) 0.10f else 0.16f)
+                .compositeOver(defaultColor.copy(alpha = 1f))
+        FloatingTabBarStyle.DEFAULT -> defaultColor.copy(alpha = maxOf(defaultColor.alpha, 0.94f))
+    }
+    return if (navAlpha >= 1f) base else base.copy(alpha = base.alpha * navAlpha)
+}
+
+/** 顶栏容器色：跟随三风格（全局液态玻璃强制玻璃档），整宽栏高不透明口径。 */
+@Composable
+fun topBarContainerColor(): Color =
+    navBarBarContainerColor(LocalFloatingTabBarStyle.current, MaterialTheme.colorScheme.surface)
+
+/** 抽屉容器色：永远不透明。抽屉盖在对话内容上，透明底会与下层文字重叠（P0）。 */
+@Composable
+fun drawerContainerColor(): Color =
+    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f)
+
+/** 弹层（Dialog/BottomSheet/默认菜单）兜底面色：永远不透明，不透字。 */
+@Composable
+fun opaqueOverlayColor(): Color =
+    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)

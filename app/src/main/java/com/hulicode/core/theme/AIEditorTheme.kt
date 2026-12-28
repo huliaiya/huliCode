@@ -77,6 +77,9 @@ val LocalAppSemanticColors = staticCompositionLocalOf { AppThemePreset.DEFAULT.l
 /** 导航栏不透明度（外观个性化调节，0.4~1，默认 1）。 */
 val LocalNavBarAlpha = staticCompositionLocalOf { 1f }
 
+/** 卡片不透明度（外观个性化调节，0.3~1，默认 1）：语义卡面与 surfaceVariant 同步。 */
+val LocalCardAlpha = staticCompositionLocalOf { 1f }
+
 /** 卡片圆角 dp（外观个性化调节，0~28，默认 14）。 */
 val LocalCardCornerRadiusDp = staticCompositionLocalOf { 14f }
 
@@ -239,39 +242,37 @@ fun AIEditorTheme(
             } else themeColors.semanticColors.pageBackground
         )
     }
-    val colorScheme = remember(themeColors, liquidGlassGlobal, pageTransparent) {
+    // 卡片透明度扩大覆盖：语义卡面（上）+ surfaceVariant（chip/次级卡面）同步；
+    // 但弹层容器（Dialog=surfaceContainerHigh、BottomSheet=surfaceContainerLow、
+    // 默认菜单=surfaceContainer、抽屉=surfaceContainerLow）一律 alpha 兜底近不透明，
+    // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
+    // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
+    val cardA = minOf(cardAlpha.coerceIn(0.3f, 1f), if (liquidGlassGlobal) 0.35f else 1f)
+    val colorScheme = remember(themeColors, liquidGlassGlobal, pageTransparent, cardA) {
         themeColors.colorScheme.copy(
             background = if (pageTransparent) {
                 themeColors.colorScheme.background.copy(alpha = 0f)
             } else themeColors.colorScheme.background,
-            // 弹层/输入栏/列表容器多取 surface 系：全局玻璃时半透明透出背景。
             surface = themeColors.colorScheme.surface.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surface.alpha
+                alpha = if (liquidGlassGlobal) 0.92f else themeColors.colorScheme.surface.alpha
             ),
-            surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceVariant.alpha
-            ),
+            surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(alpha = cardA),
             surfaceContainerLowest = themeColors.colorScheme.surfaceContainerLowest.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerLowest.alpha
+                alpha = maxOf(cardA, 0.94f)
             ),
             surfaceContainerLow = themeColors.colorScheme.surfaceContainerLow.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerLow.alpha
+                alpha = maxOf(cardA, 0.94f)
             ),
-            surfaceContainer = themeColors.colorScheme.surfaceContainer.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainer.alpha
-            ),
-            surfaceContainerHigh = themeColors.colorScheme.surfaceContainerHigh.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerHigh.alpha
-            ),
-            surfaceContainerHighest = themeColors.colorScheme.surfaceContainerHighest.copy(
-                alpha = if (liquidGlassGlobal) 0.5f else themeColors.colorScheme.surfaceContainerHighest.alpha
-            )
+            surfaceContainer = themeColors.colorScheme.surfaceContainer.copy(alpha = 1f),
+            surfaceContainerHigh = themeColors.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+            surfaceContainerHighest = themeColors.colorScheme.surfaceContainerHighest.copy(alpha = 1f)
         )
     }
     CompositionLocalProvider(
         LocalAppSemanticColors provides semanticColors,
         LocalThemeIcons provides icons,
         LocalNavBarAlpha provides navBarAlpha.coerceIn(0.4f, 1f),
+        LocalCardAlpha provides cardAlpha.coerceIn(0.3f, 1f),
         LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f),
         LocalLiquidGlassGlobal provides liquidGlassGlobal,
         LocalPopupMenuMaterial provides popupMenuMaterial

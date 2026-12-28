@@ -140,9 +140,14 @@ data class ThemePackPersonalization(
     val popupMenuMaterial: String? = null,
     /** 明暗模式：AUTO / LIGHT / DARK。 */
     val themeMode: String? = null,
-    /** 内置配色方案 id（default/coffee/graphite/forest）或 custom（配合下方自定义四色）。 */
+    /**
+     * 内置配色方案 id（default/coffee/graphite/forest）或 custom。
+     * 生效优先级：主题包 App 色板 > 动态取色 > 本方案/自定义四色；同时应用 App
+     * 槽位时本项与 dynamicColor=true 不落盘。presetId=custom 时没给的色位清回
+     * 默认四色，不启用用户此前存的旧四色。
+     */
     val presetId: String? = null,
-    /** 动态取色开关。 */
+    /** 动态取色开关；给了配色方案/四色却没给本项时自动关闭动态取色让方案生效。 */
     val dynamicColor: Boolean? = null,
     /** 自定义配色四色（#RRGGBB）：主色/强调色/点缀色/背景色。 */
     val customPrimary: String? = null,
@@ -202,6 +207,23 @@ object ThemePackAssetReader {
             // 部分现有界面通过主题底色判断明暗。
             checkAsset(themePackColor(it.light.background).luminance() >= 0.5f &&
                 themePackColor(it.dark.background).luminance() < 0.5f, "app: light/dark background")
+            // 对比度校验防看不见字：正文 ≥4.5、次要文字与主色（图标/选中态）≥3。
+            for ((label, seed) in listOf("light" to it.light, "dark" to it.dark)) {
+                for (base in listOf(seed.background, seed.surface)) {
+                    checkAsset(
+                        colorContrastRatio(themePackColor(seed.onSurface), themePackColor(base)) >= 4.5f,
+                        "app.$label.onSurface contrast"
+                    )
+                    checkAsset(
+                        colorContrastRatio(themePackColor(seed.onSurfaceVariant), themePackColor(base)) >= 3f,
+                        "app.$label.onSurfaceVariant contrast"
+                    )
+                    checkAsset(
+                        colorContrastRatio(themePackColor(seed.primary), themePackColor(base)) >= 3f,
+                        "app.$label.primary contrast"
+                    )
+                }
+            }
         }
         checkAsset(spec.icons.size <= 256, "icons: too many entries")
         for ((key, icon) in spec.icons) {
@@ -214,20 +236,40 @@ object ThemePackAssetReader {
             val values = it.light?.values().orEmpty() + it.dark?.values().orEmpty()
             checkAsset(values.isNotEmpty(), "iconColors")
             colors(values)
+            // 包同时给了 App 配色时，图标色须能在对应明暗底色上看清（≥3）。
+            spec.app?.let { app ->
+                for ((label, role, base) in listOf(
+                    Triple("light", it.light, app.light.background),
+                    Triple("dark", it.dark, app.dark.background)
+                )) {
+                    role?.values()?.forEach { value ->
+                        checkAsset(
+                            colorContrastRatio(themePackColor(value), themePackColor(base)) >= 3f,
+                            "iconColors.$label contrast"
+                        )
+                    }
+                }
+            }
         }
         spec.terminal?.let {
             checkAsset(it.ansi.size == 16, "terminal.ansi: expected 16 colors")
             colors(listOf(it.background, it.foreground, it.cursor) + it.ansi)
+            checkAsset(
+                colorContrastRatio(themePackColor(it.foreground), themePackColor(it.background)) >= 4.5f,
+                "terminal.foreground contrast"
+            )
         }
         spec.editor?.let {
             checkAsset(it.light != null || it.dark != null, "editor: expected light or dark")
             it.light?.let { palette ->
                 colors(palette.values())
                 checkAsset(themePackColor(palette.background).luminance() >= 0.5f, "editor.light.background")
+                checkEditorContrast("light", palette)
             }
             it.dark?.let { palette ->
                 colors(palette.values())
                 checkAsset(themePackColor(palette.background).luminance() < 0.5f, "editor.dark.background")
+                checkEditorContrast("dark", palette)
             }
         }
         spec.background?.let {
@@ -260,6 +302,17 @@ object ThemePackAssetReader {
 
     internal fun iconAsset(root: File, path: String): File = asset(root, path, iconExtensions, MAX_ICON_BYTES)
     internal fun backgroundAsset(root: File, path: String): File = asset(root, path, backgroundExtensions, MAX_BACKGROUND_BYTES)
+
+    private fun checkEditorContrast(label: String, palette: ThemePackEditorColors) {
+        checkAsset(
+            colorContrastRatio(themePackColor(palette.foreground), themePackColor(palette.background)) >= 4.5f,
+            "editor.$label.foreground contrast"
+        )
+        checkAsset(
+            colorContrastRatio(themePackColor(palette.comment), themePackColor(palette.background)) >= 3f,
+            "editor.$label.comment contrast"
+        )
+    }
 
     private fun colors(values: List<String>) = checkAsset(values.all(themePackColorPattern::matches), "color: expected #RRGGBB")
 

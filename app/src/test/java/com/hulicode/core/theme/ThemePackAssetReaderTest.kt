@@ -110,6 +110,27 @@ class ThemePackAssetReaderTest {
         }
     }
 
+    @Test
+    fun rejectsUnreadableContrast() {
+        val root = temporary.newFolder()
+        // 正文与底色同色、终端前景与背景同色：导入即拒绝，防看不见字。
+        val seed = { bg: String, on: String ->
+            "{\"primary\":\"#2563EB\",\"secondary\":\"#0284C7\",\"tertiary\":\"#16A34A\"," +
+                "\"background\":\"$bg\",\"surface\":\"$bg\",\"surfaceVariant\":\"$bg\"," +
+                "\"onSurface\":\"$on\",\"onSurfaceVariant\":\"$on\",\"outline\":\"$on\",\"outlineVariant\":\"$on\"}"
+        }
+        assertThrows(IOException::class.java) {
+            read(root, """"app":{"light":${seed("#FFFFFF", "#FFFFFF")},"dark":${seed("#000000", "#FFFFFF")}}""")
+        }
+        val ansi = (1..16).joinToString(",") { "\"#FFFFFF\"" }
+        assertThrows(IOException::class.java) {
+            read(root, """"terminal":{"background":"#FFFFFF","foreground":"#FFFFFF","cursor":"#FFFFFF","ansi":[$ansi]}""")
+        }
+        // 对比度达标的 App 配色照常接受。
+        val spec = read(root, """"app":{"light":${seed("#FFFFFF", "#111111")},"dark":${seed("#000000", "#FFFFFF")}}""")
+        assertTrue(spec.supplies(ThemePackSlot.APP))
+    }
+
     private fun editorBody(background: String) = """"editor":{"light":{"background":"$background","foreground":"#111111","comment":"#666666","string":"#008000","keyword":"#0000FF","number":"#A31515","function":"#795E26","type":"#267F99","variable":"#001080","constant":"#0070C1","operator":"#000000"}}"""
 
     private fun read(root: File, body: String): ThemePackSpec {

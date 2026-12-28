@@ -2,6 +2,7 @@ package com.hulicode.feature.backup.data
 
 import android.content.Context
 import com.hulicode.core.security.KeystoreCipher
+import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.backup.domain.AutoBackupDto
 import com.hulicode.feature.backup.domain.AutoBackupFrequency
@@ -455,17 +456,33 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
             runCatching {
                 val prefs = context.getSharedPreferences("im_bridge_prefs", Context.MODE_PRIVATE)
                 val editor = prefs.edit()
-                if (dto.configJson.isNotBlank()) {
+                // MERGE 只补充缺失：已有 config/bindings/秘密逐键保留，
+                // 不被备份覆盖（此前 IM 段无视 conflictPolicy 全量覆盖）。
+                val merge = conflictPolicy ==
+                    com.hulicode.feature.backup.domain.ConflictPolicy.MERGE
+                if (dto.configJson.isNotBlank() &&
+                    !(merge && prefs.contains("config"))
+                ) {
                     // 还原后账号一律禁用：避免与原设备同时在线抢登录，
-                    // 用户在 IM 桥接页逐个启用。
-                    editor.putString("config", disableImAccounts(dto.configJson))
-                    imAccounts = countImAccounts(dto.configJson)
+                    // 用户在 IM 桥接页逐个启用。禁用处理失败（畸形
+                    // JSON）fail-closed 跳过并计失败，不原样写入。
+                    val disabled = disableImAccounts(dto.configJson)
+                    if (disabled == null) {
+                        failures++
+                    } else {
+                        editor.putString("config", disabled)
+                        imAccounts = countImAccounts(disabled)
+                    }
                 }
-                if (dto.bindingsJson.isNotBlank()) {
+                if (dto.bindingsJson.isNotBlank() &&
+                    !(merge && prefs.contains("bindings"))
+                ) {
                     editor.putString("bindings", dto.bindingsJson)
                 }
                 dto.secrets.forEach { (key, value) ->
-                    if (IM_SECRET_PREFIXES.any { key.startsWith(it) } && value.isNotBlank()) {
+                    if (IM_SECRET_PREFIXES.any { key.startsWith(it) } && value.isNotBlank() &&
+                        !(merge && prefs.contains(key))
+                    ) {
                         editor.putString(key, KeystoreCipher.encryptString(value))
                     }
                 }
@@ -516,14 +533,20 @@ private fun encryptOrKeep(plain: String, existingCipher: String?): String = when
     else -> ""
 }
 
-private fun disableImAccounts(configJson: String): String = runCatching {
+/**
+ * 把 IM 桥接账号一律禁用后返回新 config；解析失败/结构异常返回 null。
+ * 此前 fail-open：畸形 JSON 原样还原，账号可能带着 enabled=true 直接
+ * 上线与原设备抢登录。调用方拿到 null 必须跳过写入并计失败。
+ */
+private fun disableImAccounts(configJson: String): String? = runCatching {
     val root = org.json.JSONObject(configJson)
-    val accounts = root.optJSONArray("accounts") ?: return@runCatching configJson
+    val accounts = root.optJSONArray("accounts") ?: return@runCatching null
     for (i in 0 until accounts.length()) {
-        accounts.optJSONObject(i)?.put("enabled", false)
+        val account = accounts.optJSONObject(i) ?: return@runCatching null
+        account.put("enabled", false)
     }
     root.toString()
-}.getOrDefault(configJson)
+}.getOrNull()
 
 private fun countImAccounts(configJson: String): Int = runCatching {
     org.json.JSONObject(configJson).optJSONArray("accounts")?.length() ?: 0
@@ -534,11 +557,14 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
     entryName: String,
     content: ByteArray
 ): Boolean {
-    val target = when {
+    // 与其它恢复段一致：先定基目录+相对路径，再经 safeRestoreTarget
+    // 做穿越与符号链接组件检查；此前直接 File(...).writeBytes 会跟随
+    // 预埋符号链接把群聊/字体/SSH 私钥写到目录外。
+    val (baseDir, relative) = when {
         entryName.startsWith(BackupManagerImpl.GROUPCHAT_PREFIX) -> {
-            val relative = entryName.removePrefix(BackupManagerImpl.GROUPCHAT_PREFIX)
-            if (!isSafeRelativePath(relative)) return false
-            File(File(context.filesDir, "group_chat"), relative)
+            val rel = entryName.removePrefix(BackupManagerImpl.GROUPCHAT_PREFIX)
+            if (!isSafeRelativePath(rel)) return false
+            File(context.filesDir, "group_chat") to rel
         }
         entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX) -> {
             val name = entryName.removePrefix(BackupManagerImpl.APPEARANCE_PREFIX)
@@ -546,28 +572,55 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
                 name.startsWith("background.") -> {
                     val ext = name.substringAfterLast('.').lowercase()
                     if (ext !in setOf("jpg", "jpeg", "png", "webp")) return false
-                    File(
-                        File(context.filesDir, "backgrounds"),
+                    File(context.filesDir, "backgrounds") to
                         "bg_${System.currentTimeMillis()}.$ext"
-                    )
                 }
                 name.startsWith("font.") -> {
                     val ext = name.substringAfterLast('.').lowercase()
                     if (ext !in setOf("ttf", "otf", "ttc")) return false
-                    File(File(context.filesDir, "fonts"), "custom.$ext")
+                    File(context.filesDir, "fonts") to "custom.$ext"
                 }
                 else -> return false
             }
         }
         entryName.startsWith(BackupManagerImpl.SSHKEYS_PREFIX) -> {
             val name = entryName.removePrefix(BackupManagerImpl.SSHKEYS_PREFIX)
-            if (name.isBlank() || name.contains('/') || name.contains('\\')) return false
-            File(File(context.filesDir, "ssh_keys"), name)
+            if (name.isBlank() || name.contains('/') || name.contains('\\') ||
+                name == "." || name == ".."
+            ) return false
+            File(context.filesDir, "ssh_keys") to name
         }
         else -> return false
     }
+    baseDir.mkdirs()
+    val target = safeRestoreTarget(baseDir, relative) ?: return false
     target.parentFile?.mkdirs()
-    target.writeBytes(content)
+    // mkdirs 后复查：父链任一组件是符号链接一律拒绝（与工作区段一致）。
+    if (SecureFileIo.hasSymlinkComponent(baseDir.absoluteFile, target)) return false
+    // 先写同目录随机临时文件再 rename，rename 不跟随目标链接。
+    val parent = target.parentFile ?: return false
+    val tmp = runCatching {
+        File.createTempFile(".hulicode-restore-", ".tmp", parent)
+    }.getOrNull() ?: return false
+    try {
+        tmp.writeBytes(content)
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(), target.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (e: java.nio.file.AtomicMoveNotSupportedException) {
+            if (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath())) {
+                target.delete()
+            }
+            if (!tmp.renameTo(target)) return false
+        }
+    } catch (e: Exception) {
+        return false
+    } finally {
+        if (tmp.exists()) runCatching { tmp.delete() }
+    }
     when {
         entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX + "background.") -> {
             // 路径登记在 restoreMeta 阶段做（需挂起调用），这里先记下待登记文件。

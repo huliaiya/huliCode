@@ -16,8 +16,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -267,6 +271,29 @@ class GroupChatCoordinator @Inject constructor(
         val error: String?
     )
 
+    /**
+     * 按设置的最大并发同时发言数执行一批成员，结果按入参顺序返回。
+     * maxConcurrent=1（默认）时与此前逐个发言完全一致（后发言者能看到
+     * 前者回复）；调大后同批成员并行、互看不到同批回复，属用户显式
+     * 选择的速度/上下文取舍。此前该设置只有模型字段与 AppControl
+     * 入口，协调器从不读取，调了也不生效。
+     */
+    private suspend fun runMembersConcurrently(
+        members: List<GroupAgentProfile>,
+        block: suspend (GroupAgentProfile) -> AgentOutcome
+    ): List<AgentOutcome> {
+        if (members.isEmpty()) return emptyList()
+        val limit = repository.snapshot.value.settings.normalized().maxConcurrent
+            .coerceIn(1, members.size)
+        if (limit == 1) return members.map { block(it) }
+        val semaphore = Semaphore(limit)
+        return coroutineScope {
+            members.map { member ->
+                async { semaphore.withPermit { block(member) } }
+            }.awaitAll()
+        }
+    }
+
     private suspend fun handleUserMessage(
         group: GroupChat,
         members: List<GroupAgentProfile>,
@@ -315,7 +342,7 @@ class GroupChatCoordinator @Inject constructor(
                 explicit.isNotEmpty() -> explicit
                 else -> emptyList()
             }
-            targets.forEach { member ->
+            runMembersConcurrently(targets) { member ->
                 runOne(group, member, members, currentMessages(group.id),
                     "用户在群里 @了你：\n$text\n\n请作为「${member.name}」回复。",
                     onStreaming, onStreamingEnd, onMessage)
@@ -329,19 +356,22 @@ class GroupChatCoordinator @Inject constructor(
                 else -> members.filter { it.id != commander.id && it.proactive && it.speakFrequency != GroupSpeakFrequency.LOW }
             }
             val outcomes = mutableListOf<AgentOutcome>()
-            first.forEach { member ->
-                spoken += member.id
-                outcomes += runOne(group, member, members, currentMessages(group.id),
+            first.forEach { spoken += it.id }
+            outcomes += runMembersConcurrently(first) { member ->
+                runOne(group, member, members, currentMessages(group.id),
                     "用户在群里发言：\n$text\n\n请作为「${member.name}」自由回复，直接给出你的观点。",
                     onStreaming, onStreamingEnd, onMessage)
             }
             // 主动补充：未发言、proactive 且高频的成员可补充一句
-            members.filter { it.id != commander.id && it.id !in spoken && it.proactive && it.speakFrequency == GroupSpeakFrequency.HIGH }
-                .forEach { member ->
-                    outcomes += runOne(group, member, members, currentMessages(group.id),
-                        "用户在群里发言：\n$text\n\n其他成员已回复，如有不同观点请作为「${member.name}」简短补充，没有就简短附议。",
-                        onStreaming, onStreamingEnd, onMessage)
-                }
+            val supplements = members.filter {
+                it.id != commander.id && it.id !in spoken && it.proactive &&
+                    it.speakFrequency == GroupSpeakFrequency.HIGH
+            }
+            outcomes += runMembersConcurrently(supplements) { member ->
+                runOne(group, member, members, currentMessages(group.id),
+                    "用户在群里发言：\n$text\n\n其他成员已回复，如有不同观点请作为「${member.name}」简短补充，没有就简短附议。",
+                    onStreaming, onStreamingEnd, onMessage)
+            }
             if (outcomes.isNotEmpty()) {
                 runOne(group, commander, members, currentMessages(group.id),
                     buildCommanderTask(text, outcomes, 1, false, members, commander) + "\n本轮为自由发言汇总：只汇总成员观点给用户，不要再派发（不要输出派发行）。",
@@ -354,7 +384,7 @@ class GroupChatCoordinator @Inject constructor(
             return
         }
         val initialOutcomes = if (directTargets.isNotEmpty()) {
-            directTargets.map { member ->
+            runMembersConcurrently(directTargets) { member ->
                 val transcript = currentMessages(group.id)
                 val task = directTaskPrefix + "「${member.name}」回复。"
                 runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
@@ -423,7 +453,7 @@ class GroupChatCoordinator @Inject constructor(
                     .distinctBy { it.id }
             }
             if (targets.isEmpty()) return
-            currentOutcomes = targets.map { member ->
+            currentOutcomes = runMembersConcurrently(targets) { member ->
                 val taskForMember = buildString {
                     appendLine("用户原始需求：")
                     appendLine(userText)

@@ -100,12 +100,21 @@ internal fun PluginManager.collectAllHooks(): List<PluginHook> {
     return _plugins.value.flatMap { it.content.hooks }
 }
 
-/** 当前生效的插件 MCP server：高危能力，须单独授权（默认关）。 */
+/**
+ * 当前生效的插件 MCP server：高危能力，须单独授权（默认关）。
+ * 远程 HTTP 与本地 stdio 分开授权，逐 server 按形态过滤：
+ * 只授远程时 stdio 命令不执行，只授 stdio 时远程端点不连接。
+ */
 internal fun PluginManager.collectActiveMcpServers(): List<PluginMcpServer> {
     ensureLoaded()
-    return _plugins.value
-        .filter { it.hasCapability(PluginCapability.MCP) }
-        .flatMap { it.content.mcp }
+    return _plugins.value.flatMap { plugin ->
+        plugin.content.mcp.filter { server ->
+            plugin.hasCapability(
+                if (server.config.isStdio) PluginCapability.MCP_STDIO
+                else PluginCapability.MCP
+            )
+        }
+    }
 }
 
 /** 全部插件声明的 MCP server，不论插件是否启用；供设置页展示。 */

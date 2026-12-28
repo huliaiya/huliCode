@@ -380,9 +380,15 @@ class MainActivity : ComponentActivity() {
                     // 此前背景图是盖在内容上的水印层，页面与卡片又叠白雾，
                     // 整页一层白色、间隙也看不到背景。
                     val pageBaseColor = MaterialTheme.colorScheme.background.copy(alpha = 1f)
-                    val glassBackdrop = rememberLayerBackdrop {
-                        drawRect(pageBaseColor)
-                        drawContent()
+                    // 切深浅色/换背景图时整层重建 Backdrop，避免旧 GraphicsLayer
+                    // 残留上一主题的底色/背景图被玻璃控件采样（深浅残留）。
+                    val glassBackdrop = androidx.compose.runtime.key(
+                        darkTheme, pageBaseColor, appearance.settings.backgroundPath
+                    ) {
+                        rememberLayerBackdrop {
+                            drawRect(pageBaseColor)
+                            drawContent()
+                        }
                     }
                     Box(modifier = Modifier.fillMaxSize()) {
                         Box(

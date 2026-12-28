@@ -556,7 +556,7 @@
     <string name="appearance_liquid_glass_global">Global liquid glass</string>
     <string name="appearance_liquid_glass_global_desc">When on, cards and navigation controls refract the background image as liquid glass, and gaps between cards show the background directly. Only the static background layer is sampled, not page content, so it stays smooth. Off by default.</string>
     <string name="appearance_card_transparency">Card transparency</string>
-    <string name="appearance_card_transparency_desc">Applies to semantic card surfaces across the app (settings groups, list cards, etc.); 0% is fully opaque.</string>
+    <string name="appearance_card_transparency_desc">Applies to semantic card surfaces across the app (settings groups, list cards, etc.); 0%% is fully opaque.</string>
     <string name="appearance_nav_bar_transparency">Navigation bar transparency</string>
     <string name="appearance_background_blur">Background image blur</string>
     <string name="appearance_card_corner">Card corner radius</string>
@@ -906,6 +906,7 @@
     <string name="chat_camera_file_failed">Cannot create camera file</string>
     <string name="chat_workspace_unavailable">Workspace unavailable</string>
     <string name="chat_interjection_queue_full">Interjection queue is full; this message could not be inserted into the current turn (saved to the conversation for the next turn)</string>
+    <string name="chat_interjection_persist_failed">Could not save the interjection to conversation history; this turn will still read it, but it may be missing from history</string>
     <string name="chat_interjection_too_large">This interjection is too large to insert into the current turn (saved to the conversation for the next turn)</string>
     <string name="chat_upload_failed">Upload failed</string>
     <string name="chat_attachment_too_large">Attachment exceeds %1$s, please choose again</string>
@@ -3052,8 +3053,10 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="plugins_capability_tools_desc">Tools the AI can call directly</string>
     <string name="plugins_capability_hooks">Event hooks</string>
     <string name="plugins_capability_hooks_desc">Observe app and agent runtime events</string>
-    <string name="plugins_capability_mcp">MCP servers</string>
-    <string name="plugins_capability_mcp_desc">MCP servers connected automatically when enabled</string>
+    <string name="plugins_capability_mcp">MCP servers (remote HTTP)</string>
+    <string name="plugins_capability_mcp_stdio">MCP servers (local command)</string>
+    <string name="plugins_capability_mcp_desc">Remote HTTP MCP servers declared by the plugin, connected automatically when enabled</string>
+    <string name="plugins_capability_mcp_stdio_desc">Local stdio MCP commands declared by the plugin, executed automatically in the container when enabled</string>
     <string name="plugins_capability_backends">Execution backends</string>
     <string name="plugins_capability_backends_desc">Take over file and command execution</string>
     <string name="plugins_capability_workflows">Workflows</string>
@@ -3181,7 +3184,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="generic_credential_approve">Approve injection</string>
     <string name="generic_credential_reject">Reject</string>
     <string name="git_credential_approve_title">Container requests Git credential</string>
-    <string name="git_credential_approve_body">A container process requested the saved credential for %1$s (account %2$s). Approving auto-allows the same host for 1 minute; reject if this is not your Git operation.</string>
+    <string name="git_credential_approve_body">A container process requested the saved credential for %1$s (account %2$s); approving hands the token to that container process. Approval covers this request only, then auto-allows the same host and account at most 2 more times within 20 seconds (any container process can reuse it in that window); reject if this is not your Git operation.</string>
     <string name="git_credential_approve">Approve</string>
     <string name="touch_lock_active_title">Touch lock active</string>
     <string name="touch_lock_hold_hint">Hold %1$d s to exit</string>
@@ -3461,6 +3464,10 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="group_chat_reply_mode_mention">Mention only</string>
     <string name="group_chat_settings_max_rounds">Max collaboration rounds</string>
     <string name="group_chat_settings_max_rounds_desc">How many dispatch rounds the commander may run</string>
+    <string name="group_chat_settings_max_concurrent">Max simultaneous speakers</string>
+    <string name="group_chat_settings_max_concurrent_desc">How many members may reply at once in one batch; 1 means one by one (later speakers see earlier replies)</string>
+    <string name="group_chat_agent_limit">Agent limit reached; not saved. Delete an unused agent first</string>
+    <string name="group_chat_group_limit">Group limit reached; not saved. Delete an unused group first</string>
     <string name="group_chat_settings_show_avatar">Show avatar and nickname</string>
     <string name="group_chat_settings_show_avatar_desc">Message bubbles carry avatar and nickname</string>
     <string name="group_chat_settings_agents">Agents</string>
@@ -3608,9 +3615,9 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_confirm_credentials_summary_list">List credentials</string>
     <string name="tool_confirm_credentials_details">Action: %1$s\nCredential: %2$s\nThe secret is never shown to the AI or written to logs.</string>
     <string name="tool_confirm_github_repo_title">Confirm GitHub repository action</string>
-    <string name="tool_confirm_github_repo_summary_create">Create GitHub repository: %1$s</string>
+    <string name="tool_confirm_github_repo_summary_create">Create GitHub repository: %1$s (%2$s)</string>
     <string name="tool_confirm_github_repo_summary_status">View GitHub authorization status</string>
-    <string name="tool_confirm_github_repo_details">Action: %1$s\nRepository: %2$s\nRuns on the host with your authorized GitHub token; the token is never shown to the AI.</string>
+    <string name="tool_confirm_github_repo_details">Action: %1$s\nRepository: %2$s\nVisibility: %3$s\nDescription: %4$s\n%5$s\nRuns on the host with your authorized GitHub token; the token is never shown to the AI.</string>
     <string name="tool_confirm_android_cli_title">Confirm Android CLI action</string>
     <string name="tool_confirm_android_cli_summary">Android CLI: %1$s %2$s</string>
     <string name="tool_confirm_android_cli_details">Action: %1$s\nTarget: %2$s\nRuns the official Google android CLI in the current execution environment; install downloads and runs the official install script, skills_add/update modify the skills directory.</string>

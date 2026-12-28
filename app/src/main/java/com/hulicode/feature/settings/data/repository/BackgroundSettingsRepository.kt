@@ -29,6 +29,9 @@ class BackgroundSettingsRepository @Inject constructor(
         /** 最小透明度：0 表示完全透明（背景不可见）。 */
         const val MIN_ALPHA = 0f
 
+        /** 背景图文件大小上限：无上限拷贝可被超大图片撑爆私有目录。 */
+        const val MAX_BACKGROUND_BYTES = 32L * 1024 * 1024
+
         /** 把 UI 百分比（0~100）线性映射为实际透明度（0~MAX_ALPHA）。 */
         fun sliderToAlpha(percent: Float): Float =
             MAX_ALPHA * (percent / 100f).coerceIn(0f, 1f)
@@ -53,13 +56,31 @@ class BackgroundSettingsRepository @Inject constructor(
         target.parentFile?.mkdirs()
         val copied = withContext(Dispatchers.IO) {
             runCatching {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: return@runCatching false
+                input.use { stream ->
+                    target.outputStream().use { output ->
+                        // 流式限量拷贝：超过上限立即中止，不先把整张
+                        // 超大图写满磁盘再判失败。
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = stream.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_BACKGROUND_BYTES) return@runCatching false
+                            output.write(buffer, 0, n)
+                        }
+                    }
                 }
-                target.length() > 0
+                target.length() in 1..MAX_BACKGROUND_BYTES
             }.getOrDefault(false)
         }
-        if (!copied) return
+        if (!copied) {
+            // 失败/超限不留半成品文件占私有目录，旧背景保持不变。
+            withContext(Dispatchers.IO) { runCatching { target.delete() } }
+            return
+        }
         var oldPath: String? = null
         themePacks.editAppearance {
             oldPath = it[BACKGROUND_IMAGE_KEY]
@@ -72,7 +93,8 @@ class BackgroundSettingsRepository @Inject constructor(
 
     /** 备份还原：登记已落盘的背景图文件为当前背景（文件须在私有 backgrounds/ 内）。 */
     suspend fun restoreBackgroundImage(file: File) {
-        if (!file.isFile) return
+        // 与选择新图同一上限：备份还原的超大背景图不登记为当前背景。
+        if (!file.isFile || file.length() !in 1..MAX_BACKGROUND_BYTES) return
         var oldPath: String? = null
         themePacks.editAppearance {
             oldPath = it[BACKGROUND_IMAGE_KEY]

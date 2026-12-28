@@ -9,6 +9,7 @@ import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
 import com.hulicode.feature.agent.domain.mcp.McpImportParser
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.mcp.McpPresets
+import com.hulicode.feature.agent.domain.mcp.McpProjectTrust
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpTransportType
@@ -49,25 +50,8 @@ class ManageMcpTool @Inject constructor(
         const val MAX_NAME_CHARS = 128
         const val MAX_VALUE_CHARS = 4096
 
-        /**
-         * 审批展示转义：双引号包裹，控制字符 / bidi 覆盖 / 零宽 / 行分隔符
-         * 一律写成 \uXXXX，杜绝伪造行、视觉欺骗与 args 边界混淆。
-         */
-        internal fun quoteForApproval(value: String): String = buildString {
-            append('"')
-            for (ch in value) {
-                when {
-                    ch == '"' -> append("\\\"")
-                    ch == '\\' -> append("\\\\")
-                    ch.isISOControl() || ch in '\u202A'..'\u202E' ||
-                        ch in '\u2066'..'\u2069' || ch in '\u200B'..'\u200F' ||
-                        ch == '\uFEFF' || ch == '\u2028' || ch == '\u2029' ->
-                        append("\\u%04x".format(ch.code))
-                    else -> append(ch)
-                }
-            }
-            append('"')
-        }
+        internal fun quoteForApproval(value: String): String =
+            McpProjectTrust.quoteForApproval(value)
     }
 
     override val name = "manageMcp"
@@ -147,7 +131,7 @@ class ManageMcpTool @Inject constructor(
         "scope" to ToolParameter(
             name = "scope",
             type = ParameterType.STRING,
-            description = "配置作用域：project（当前项目，仅当前工作区生效）或 global（全局，所有工作区生效）。添加时缺省 project；list 缺省同时列全局与项目；set_enabled/update/remove/set_disabled_tools 缺省按 server_name 在现有条目里自动定位作用域（全局条目不会误落项目级）",
+            description = "配置作用域：project（当前项目，仅当前工作区生效）或 global（全局，所有工作区生效）。添加时缺省 project；list 缺省同时列全局与项目；set_enabled/update/remove/set_disabled_tools 缺省按 server_name 在现有条目里自动定位作用域，同名条目在全局与项目同时存在时缺省 scope 会报错，必须显式传 scope 指明操作哪一个",
             enum = listOf("global", "project"),
             required = false
         ),
@@ -174,7 +158,17 @@ class ManageMcpTool @Inject constructor(
         val action = resolveAction(args)
         val server = quoteForApproval(args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()).trim('"')
         val scope = resolveScope(args)
-        val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
+        // 操作已有条目且未显式传 scope 时执行会按名称定位真实作用域，同步审批
+        // 不能先报「项目级」再让执行落到全局条目：此处明示自动定位规则，
+        // 异步审批（buildPermissionRequestAsync）会把标签改写为实际作用域；
+        // 同名双存时执行直接报错，绝不静默选一个。
+        val autoScope = !hasExplicitScope(args) &&
+            action in setOf("set_enabled", "update", "remove", "set_disabled_tools")
+        val scopeLabel = if (autoScope) {
+            "auto (resolved by name at approval; if the name exists in BOTH global and project, execution is rejected)"
+        } else {
+            appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
+        }
         val summaryRes = when (action) {
             "add_stdio" -> R.string.tool_confirm_manage_mcp_summary_add_stdio
             "add_http" -> R.string.tool_confirm_manage_mcp_summary_add_http
@@ -211,108 +205,167 @@ class ManageMcpTool @Inject constructor(
     ): PendingToolPermission {
         val base = buildPermissionRequest(callId, args, argsPreview)
         val action = resolveAction(args)
-        if (action == "list" || action == "remove") return base
-        if (action in setOf("set_enabled", "update", "set_disabled_tools")) {
-            // 启停/改配置的审批必须看得见现有端点：启用 stdio 等于执行其
-            // command，同步详情只有目标状态等于盲批。读不到现有配置也保留
-            // 强确认并明示，绝不降级。
-            val existingLines = runCatching {
-                val scope = resolveScope(args)
-                val current = if (scope == McpScope.PROJECT) {
-                    mcpConfigRepository.getProjectServers()
-                } else {
-                    mcpConfigRepository.getGlobalServers()
-                }
-                val name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val existing = current.firstOrNull { it.name == name }
-                if (existing == null) {
-                    listOf("existing: (not found in this scope, execution will fail)")
-                } else {
-                    listOf(
-                        "existing enabled: ${existing.enabled}",
-                        "existing disabledTools: " +
-                            existing.disabledTools.sorted().joinToString(", ")
-                                .ifBlank { "(none)" }
-                    ) + serverApprovalLines(existing).map { "existing $it" } +
-                        if (existing.auth != null) listOf("existing auth: oauth") else emptyList()
-                }
-            }.getOrElse {
-                listOf("existing: (read failed, verify in app before approving)")
-            }
-            val details = (base.detailsArgs.getOrNull(3).orEmpty() + "\n" +
-                existingLines.joinToString("\n"))
-                .let { if (it.length > MAX_DETAILS_CHARS) it.take(MAX_DETAILS_CHARS) else it }
-            return base.copy(
-                detailsArgs = base.detailsArgs.toMutableList().also {
-                    while (it.size < 4) it.add("-")
-                    it[3] = details
-                }
+        if (action == "list") return base
+        val name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        // 审批必须展示执行将作用的真实作用域与条目：缺省 scope 时按名称在
+        // 全局/项目两边定位（与 execute 同一规则），同名双存明示歧义且执行
+        // 将被拒绝，绝不让审批写项目级、执行却改全局条目。
+        val resolved = runCatching {
+            val project = mcpConfigRepository.getProjectServers()
+            val global = mcpConfigRepository.getGlobalServers()
+            Triple(project, global, resolveExistingScope(args, action, project, global))
+        }.getOrNull()
+        val extraLines = mutableListOf<String>()
+        var actualScopeLabel: String? = null
+        if (resolved == null) {
+            extraLines += "existing: (read failed, verify in app before approving)"
+        } else {
+            val (project, global, targetScope) = resolved
+            actualScopeLabel = appContext.getString(
+                if (targetScope == McpScope.PROJECT) R.string.mcp_scope_project
+                else R.string.mcp_scope_global
             )
-        }
-        // 同名覆盖且端点未变时旧 env/headers/OAuth 会被保留：审批详情必须
-        // 明示将保留的键名，否则用户看不到继承的凭据面。
-        val retained = runCatching {
-            val scope = resolveScope(args)
-            val current = if (scope == McpScope.PROJECT) {
-                mcpConfigRepository.getProjectServers()
+            val inProject = project.firstOrNull { it.name == name }
+            val inGlobal = global.firstOrNull { it.name == name }
+            if (!hasExplicitScope(args) &&
+                action in setOf("set_enabled", "update", "remove", "set_disabled_tools") &&
+                inProject != null && inGlobal != null
+            ) {
+                extraLines += "AMBIGUOUS: \"$name\" exists in BOTH global and project scope; " +
+                    "execution will be REJECTED unless scope is passed explicitly"
+            }
+            if (action in setOf("set_enabled", "update", "remove", "set_disabled_tools")) {
+                // 启停/改配置/删除的审批必须看得见现有端点：启用 stdio 等于
+                // 执行其 command，只报目标状态等于盲批。
+                val existing = if (targetScope == McpScope.PROJECT) inProject else inGlobal
+                if (existing == null) {
+                    extraLines += "existing: (not found in the resolved scope, execution will fail)"
+                } else {
+                    extraLines += "existing scope: $actualScopeLabel"
+                    extraLines += "existing enabled: ${existing.enabled}"
+                    extraLines += "existing disabledTools: " +
+                        existing.disabledTools.sorted().joinToString(", ").ifBlank { "(none)" }
+                    extraLines += serverApprovalLines(existing).map { "existing $it" }
+                    if (approvalVisibleChars(existing) > MAX_DETAILS_CHARS) {
+                        extraLines += "existing entry exceeds the approval display limit; " +
+                            "execution will be REJECTED, use the settings page instead"
+                    }
+                }
             } else {
-                mcpConfigRepository.getGlobalServers()
-            }
-            proposedServers(action, args).flatMap { proposed ->
-                val existing = current.firstOrNull { it.name == proposed.name }
-                    ?: return@flatMap emptyList<String>()
-                if (endpointIdentity(existing) != endpointIdentity(proposed)) {
-                    return@flatMap listOf(
-                        "overwrite: endpoint changed, old env/headers/auth will NOT be inherited"
-                    )
-                }
-                buildList {
-                    if (proposed.env.isEmpty() && existing.env.isNotEmpty()) {
-                        add(
-                            "retained env keys (from existing entry): " +
-                                existing.env.keys.joinToString(", ") { quoteForApproval(it) }
-                        )
+                // add/import 覆盖同作用域同名条目、且另一作用域同名条目仍在
+                // 生效合并中遮蔽/被遮蔽，都必须在审批里明示。
+                proposedServers(action, args).forEach { proposed ->
+                    val sameScopeExisting =
+                        (if (targetScope == McpScope.PROJECT) project else global)
+                            .firstOrNull { it.name == proposed.name }
+                    val otherScopeExisting =
+                        (if (targetScope == McpScope.PROJECT) global else project)
+                            .firstOrNull { it.name == proposed.name }
+                    if (sameScopeExisting != null) {
+                        extraLines += "overwrite: existing $actualScopeLabel entry " +
+                            "${quoteForApproval(proposed.name)} will be replaced and saved DISABLED"
+                        if (endpointIdentity(sameScopeExisting) != endpointIdentity(proposed)) {
+                            extraLines += "overwrite: endpoint changed, old env/headers/auth will NOT be inherited"
+                        } else {
+                            if (proposed.env.isEmpty() && sameScopeExisting.env.isNotEmpty()) {
+                                extraLines += "retained env keys (from existing entry): " +
+                                    sameScopeExisting.env.keys.joinToString(", ") { quoteForApproval(it) }
+                            }
+                            if (proposed.headers.isEmpty() && sameScopeExisting.headers.isNotEmpty()) {
+                                extraLines += "retained header keys (from existing entry): " +
+                                    sameScopeExisting.headers.keys.joinToString(", ") { quoteForApproval(it) }
+                            }
+                            if (sameScopeExisting.auth != null) {
+                                extraLines += "retained auth: oauth (from existing entry)"
+                            }
+                        }
                     }
-                    if (proposed.headers.isEmpty() && existing.headers.isNotEmpty()) {
-                        add(
-                            "retained header keys (from existing entry): " +
-                                existing.headers.keys.joinToString(", ") { quoteForApproval(it) }
-                        )
+                    if (otherScopeExisting != null) {
+                        val otherLabel = if (targetScope == McpScope.PROJECT) "global" else "project"
+                        extraLines += "note: a same-name entry also exists in $otherLabel scope; " +
+                            "project scope wins in the effective merge, the other entry is NOT modified"
                     }
-                    if (existing.auth != null) add("retained auth: oauth (from existing entry)")
                 }
             }
-        }.getOrDefault(emptyList())
-        if (retained.isEmpty()) return base
-        val details = (base.detailsArgs.getOrNull(3).orEmpty() + "\n" + retained.joinToString("\n"))
+        }
+        if (extraLines.isEmpty() && actualScopeLabel == null) return base
+        val details = (base.detailsArgs.getOrNull(3).orEmpty() + "\n" +
+            extraLines.joinToString("\n"))
             .let { if (it.length > MAX_DETAILS_CHARS) it.take(MAX_DETAILS_CHARS) else it }
         return base.copy(
+            // 摘要与详情的作用域标签都改写为实际作用域，与执行一致。
+            summaryArgs = base.summaryArgs.map { arg ->
+                if (actualScopeLabel != null &&
+                    (arg == appContext.getString(R.string.mcp_scope_project) ||
+                        arg == appContext.getString(R.string.mcp_scope_global) ||
+                        arg.startsWith("auto ("))
+                ) actualScopeLabel else arg
+            },
             detailsArgs = base.detailsArgs.toMutableList().also {
                 while (it.size < 4) it.add("-")
+                if (actualScopeLabel != null) it[2] = actualScopeLabel
                 it[3] = details
             }
         )
+    }
+
+    private fun hasExplicitScope(args: Map<String, JsonElement>): Boolean =
+        args["scope"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase() in setOf("global", "project")
+
+    /**
+     * 已有条目操作的真实作用域（审批与执行共用同一判定）：显式 scope 优先；
+     * 缺省时只在一边存在才定位到那一边；两边都有返回 null 表示歧义（执行拒绝）；
+     * 两边都没有回落缺省 project（执行报未找到）。添加类操作用缺省作用域。
+     */
+    private fun resolveExistingScope(
+        args: Map<String, JsonElement>,
+        action: String,
+        project: List<McpServerConfig>,
+        global: List<McpServerConfig>
+    ): McpScope {
+        if (hasExplicitScope(args) ||
+            action !in setOf("set_enabled", "update", "remove", "set_disabled_tools")
+        ) {
+            return resolveScope(args)
+        }
+        val targetName = args["server_name"]?.jsonPrimitive?.contentOrNull
+            ?: return resolveScope(args)
+        val inProject = project.any { it.name == targetName }
+        val inGlobal = global.any { it.name == targetName }
+        return when {
+            inProject && !inGlobal -> McpScope.PROJECT
+            inGlobal && !inProject -> McpScope.GLOBAL
+            else -> resolveScope(args)
+        }
     }
 
     /** 本次调用拟写入的 server 配置（审批展示与保留键提示共用同一解析）。 */
     private fun proposedServers(action: String, args: Map<String, JsonElement>): List<McpServerConfig> =
         when (action) {
             "add_stdio", "add_http" -> {
+                // 与 execute 的落盘形态逐项一致：add_http 只写 url/headers
+                // （env/command/args 即使传了也不落盘），add_stdio 还原为远程
+                // HTTP 时只写 headers 不写 env。审批展示不得多报不会写入的
+                // env 键、也不得漏报会写入的 headers。
                 val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }
                     ?: emptyList()
                 val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                val remoteUrl = url.takeIf { isHttpUrl(it) } ?: extractRemoteUrl(command, commandArgs)
+                val remoteUrl = if (action == "add_http") {
+                    url.takeIf { isHttpUrl(it) }
+                } else {
+                    url.takeIf { isHttpUrl(it) } ?: extractRemoteUrl(command, commandArgs)
+                }
                 listOf(
                     McpPresets.withDefaultGitHubAuth(
                         McpServerConfig(
                             name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                             url = remoteUrl,
-                            type = inferTransport(args, commandArgs),
-                            headers = parseStringMap(args["headers"]),
+                            type = inferTransport(args, if (action == "add_http") emptyList() else commandArgs),
+                            headers = if (remoteUrl != null) parseStringMap(args["headers"]) else emptyMap(),
                             command = command.takeIf { remoteUrl == null },
                             args = if (remoteUrl == null) commandArgs else emptyList(),
-                            env = parseStringMap(args["env"]),
+                            env = if (remoteUrl == null) parseStringMap(args["env"]) else emptyMap(),
                             enabled = false
                         )
                     )
@@ -366,20 +419,45 @@ class ManageMcpTool @Inject constructor(
         return try {
             // 操作已有条目且未显式传 scope：按名称在项目/全局里定位真实作用域，
             // 全局条目（如已启用的 bt-panel）不再因缺省 project 查不到/误操作。
-            val explicitScope = args["scope"]?.jsonPrimitive?.contentOrNull
-                ?.trim()?.lowercase() in setOf("global", "project")
+            val explicitScope = hasExplicitScope(args)
             if (!explicitScope && action in setOf("set_enabled", "update", "remove", "set_disabled_tools")) {
                 val targetName = args["server_name"]?.jsonPrimitive?.contentOrNull
                 if (targetName != null) {
-                    val inProject = mcpConfigRepository.getProjectServers().any { it.name == targetName }
-                    val inGlobal = mcpConfigRepository.getGlobalServers().any { it.name == targetName }
-                    scope = when {
-                        inProject -> McpScope.PROJECT
-                        inGlobal -> McpScope.GLOBAL
-                        else -> scope
+                    val projectServers = mcpConfigRepository.getProjectServers()
+                    val globalServers = mcpConfigRepository.getGlobalServers()
+                    val inProject = projectServers.any { it.name == targetName }
+                    val inGlobal = globalServers.any { it.name == targetName }
+                    if (inProject && inGlobal) {
+                        // 同名双存且未指明 scope：静默选项目级会改错对象
+                        // （审批也无法对应），直接拒绝并要求显式 scope。
+                        return ToolResult.Error(
+                            "MCP server $targetName 在全局与项目作用域同时存在，未指明 scope 时拒绝操作以免改错对象；" +
+                                "请显式传 scope=global 或 scope=project 指明要操作哪一个"
+                        )
                     }
+                    scope = resolveExistingScope(args, action, projectServers, globalServers)
                     scopeLabel = appContext.getString(
                         if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global
+                    )
+                    // 现有条目超出审批展示上限时审批看不全端点，拒绝经工具
+                    // 操作（设置页可审阅全量），不做盲批执行。
+                    val existingEntry = (if (scope == McpScope.PROJECT) projectServers else globalServers)
+                        .firstOrNull { it.name == targetName }
+                    if (existingEntry != null && approvalVisibleChars(existingEntry) > MAX_DETAILS_CHARS) {
+                        return ToolResult.Error(
+                            "MCP server $targetName 现有配置超出审批展示上限，拒绝经工具盲批操作；请用户在设置页 MCP 列表审阅后处理"
+                        )
+                    }
+                }
+            }
+            if (explicitScope && action in setOf("set_enabled", "update", "remove", "set_disabled_tools")) {
+                val targetName = args["server_name"]?.jsonPrimitive?.contentOrNull
+                val existingEntry = targetName?.let { name ->
+                    readServers().firstOrNull { it.name == name }
+                }
+                if (existingEntry != null && approvalVisibleChars(existingEntry) > MAX_DETAILS_CHARS) {
+                    return ToolResult.Error(
+                        "MCP server ${existingEntry.name} 现有配置超出审批展示上限，拒绝经工具盲批操作；请用户在设置页 MCP 列表审阅后处理"
                     )
                 }
             }
@@ -640,6 +718,11 @@ class ManageMcpTool @Inject constructor(
                     if (tools.size > 256) {
                         return ToolResult.Error("disabled_tools 最多 256 个")
                     }
+                    // 审批详情全量展示禁用名单：总长超展示上限即拒绝，
+                    // 不截断展示后照常写入尾部条目。
+                    if (tools.sumOf { it.length + 3 } > MAX_DETAILS_CHARS) {
+                        return ToolResult.Error("disabled_tools 总长超过审批展示上限，拒绝写入；请分批缩短名单")
+                    }
                     val invalid = tools.firstOrNull {
                         it.length > 128 || !it.matches(Regex("[A-Za-z0-9_.\\-]+"))
                     }
@@ -827,6 +910,7 @@ class ManageMcpTool @Inject constructor(
         } else {
             add("url: ${quoteForApproval(safeUrlForApproval(server.url.orEmpty()))}")
             add("transport: ${server.type.name}")
+            McpProjectTrust.httpUrlWarnings(server.url.orEmpty()).forEach { add("WARNING: $it") }
         }
         if (server.env.isNotEmpty()) {
             add("env keys: " + server.env.keys.take(MAX_MAP_ENTRIES)
@@ -836,7 +920,11 @@ class ManageMcpTool @Inject constructor(
             add("header keys: " + server.headers.keys.take(MAX_MAP_ENTRIES)
                 .joinToString(", ") { quoteForApproval(it) })
         }
-        if (server.auth != null) {
+        if (server.disabledTools.isNotEmpty()) {
+            add("disabledTools[${server.disabledTools.size}]: " +
+                server.disabledTools.sorted().joinToString(", ") { quoteForApproval(it) })
+        }
+        server.auth?.let { auth ->
             add(
                 if (McpPresets.usesGitHubCredentialReuse(server)) {
                     "auth: oauth (GitHub 官方端点，复用凭证页 GitHub 一键授权令牌连接)"
@@ -844,6 +932,19 @@ class ManageMcpTool @Inject constructor(
                     "auth: oauth"
                 }
             )
+            // OAuth 授权面必须可见：client_id / 授权服务器 / scope 决定令牌
+            // 发给谁、能做什么，只写「oauth」等于盲批。
+            auth.clientId?.takeIf { it.isNotBlank() }?.let {
+                add("auth clientId: ${quoteForApproval(it)}")
+            }
+            auth.authServer?.takeIf { it.isNotBlank() }?.let {
+                add("auth server: ${quoteForApproval(safeUrlForApproval(it))}")
+                McpProjectTrust.httpUrlWarnings(it).forEach { warning -> add("WARNING: auth server $warning") }
+            }
+            auth.scopes?.takeIf { it.isNotEmpty() }?.let { scopes ->
+                add("auth scopes[${scopes.size}]: " +
+                    scopes.joinToString(", ") { quoteForApproval(it) })
+            }
         }
     }
 
@@ -872,6 +973,7 @@ class ManageMcpTool @Inject constructor(
                 add("server: ${quoteForApproval(serverName)}")
                 args["url"]?.jsonPrimitive?.contentOrNull?.let {
                     add("new url: ${quoteForApproval(safeUrlForApproval(it.trim()))}")
+                    McpProjectTrust.httpUrlWarnings(it.trim()).forEach { warning -> add("WARNING: $warning") }
                 }
                 args["command"]?.jsonPrimitive?.contentOrNull?.let {
                     add("new command: ${quoteForApproval(it.trim())}")
@@ -905,7 +1007,7 @@ class ManageMcpTool @Inject constructor(
                 listOf(
                     "server: ${quoteForApproval(serverName)}",
                     "set disabledTools[${tools.size}]: " +
-                        tools.take(64).joinToString(", ") { quoteForApproval(it) }
+                        tools.joinToString(", ") { quoteForApproval(it) }
                             .ifBlank { "(none)" }
                 )
             }

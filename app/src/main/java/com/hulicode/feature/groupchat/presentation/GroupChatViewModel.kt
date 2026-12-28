@@ -159,6 +159,12 @@ class GroupChatViewModel @Inject constructor(
     fun saveAgent(profile: GroupAgentProfile, onSaved: (GroupAgentProfile) -> Unit = {}) {
         viewModelScope.launch {
             val saved = repository.saveAgent(profile)
+            // 仓储在数量达上限时拒绝新增但仍返回入参对象：回读快照确认
+            // 真的落盘才回调成功，否则编辑器会假报保存并关闭、内容丢失。
+            if (snapshot.value.agents.none { it.id == saved.id }) {
+                _message.value = context.getString(R.string.group_chat_agent_limit)
+                return@launch
+            }
             onSaved(saved)
         }
     }
@@ -194,6 +200,11 @@ class GroupChatViewModel @Inject constructor(
             }
             val previous = snapshot.value.groups.firstOrNull { it.id == group.id }
             val saved = repository.saveGroup(group)
+            // 同 saveAgent：达上限被拒时不选中不存在的群、不回调成功。
+            if (snapshot.value.groups.none { it.id == saved.id }) {
+                _message.value = context.getString(R.string.group_chat_group_limit)
+                return@launch
+            }
             _selectedGroupId.value = saved.id
             onSaved(saved)
             val addedIds = if (previous == null) {
@@ -242,6 +253,14 @@ class GroupChatViewModel @Inject constructor(
     }
 
     fun deleteGroup(id: String) {
+        // 先清选中与草稿再删：删最后一个群时快照 groups 变空，界面层
+        // 靠 groups 非空才清残留的兜底不会触发，selectedGroupId 会
+        // 残留指向已删群（详情态/输入草稿都挂在它上面）。
+        if (_selectedGroupId.value == id) {
+            _selectedGroupId.value = null
+            _inputText.value = ""
+        }
+        drafts.remove(id)
         viewModelScope.launch {
             runManager.deleteGroup(id)
             if (_selectedGroupId.value == id) _selectedGroupId.value = null

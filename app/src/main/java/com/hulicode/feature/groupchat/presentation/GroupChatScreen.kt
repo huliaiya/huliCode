@@ -157,7 +157,9 @@ internal fun GroupChatScreen(
         onDispose { onDetailOpenChanged(false) }
     }
     LaunchedEffect(snapshot.groups, selectedGroupId) {
-        if (selectedGroupId != null && selectedGroup == null && snapshot.groups.isNotEmpty()) {
+        // 选中群已不存在（含删掉最后一个群、groups 变空）即清残留；
+        // 此前要求 groups 非空，删最后群时 selectedGroupId 永久残留。
+        if (selectedGroupId != null && selectedGroup == null) {
             viewModel.selectGroup(null)
         }
     }
@@ -179,6 +181,7 @@ internal fun GroupChatScreen(
         state = groupMenuDrawerState,
         gesturesEnabled = false,
         drawerWidth = groupMenuDrawerWidth,
+        paneTitle = stringResource(R.string.group_chat_manage_menu),
         drawerContent = {
             selectedGroup?.let { group ->
                 GroupChatMenuDrawer(

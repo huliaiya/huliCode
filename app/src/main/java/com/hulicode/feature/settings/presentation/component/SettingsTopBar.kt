@@ -58,7 +58,6 @@ import com.hulicode.feature.settings.presentation.SponsorUiState
 import com.hulicode.feature.settings.presentation.SponsorViewModel
 import com.hulicode.feature.settings.presentation.StorageViewModel
 import androidx.compose.runtime.getValue
-import com.hulicode.core.ui.settingsPageBackground
 
 /** 插件包选择器接受的类型：部分文件管理器会把 .zip 报成 octet-stream。 */
 private val PluginPackageMimeTypes = arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
@@ -125,7 +124,7 @@ internal fun SettingsTopBar(state: SettingsTopBarState, ui: SettingsUiState) {
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = com.hulicode.core.ui.topBarContainerColor(),
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

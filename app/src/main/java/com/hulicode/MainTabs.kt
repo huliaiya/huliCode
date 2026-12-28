@@ -126,7 +126,11 @@ internal fun MainBottomBar(
     onSelect: (MainTab) -> Unit,
     backdrop: com.kyant.backdrop.Backdrop? = null
 ) {
-    when (style) {
+    // 全局液态玻璃强制主底部导航走液态玻璃（此前只强制子栏/分段，主栏仍按风格走）。
+    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
+        NavBarStyle.LIQUID_GLASS
+    } else style
+    when (effectiveStyle) {
         NavBarStyle.LIQUID_GLASS -> {
             // 真液态玻璃：Backdrop 库采样页面背景折射（见 LiquidGlassBottomBar）。
             // backdrop 由 AppNavigation 在内容层录入；为空时退回普通胶囊不假装玻璃。
@@ -170,7 +174,7 @@ private fun FloatingCapsuleBottomBar(
         Row(
             modifier = Modifier
                 .width(floatingNavBarWidth(maxWidth))
-                .height(62.dp)
+                .height(62.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.3f))
                 .shadow(
                     elevation = 14.dp,
                     shape = RoundedCornerShape(50),
@@ -178,10 +182,17 @@ private fun FloatingCapsuleBottomBar(
                     spotColor = Color.Black.copy(alpha = 0.18f)
                 )
                 .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f * com.hulicode.core.theme.LocalNavBarAlpha.current))
+                .background(
+                    com.hulicode.core.ui.navBarContainerColor(
+                        if (miui) com.hulicode.core.ui.FloatingTabBarStyle.MIUI
+                        else com.hulicode.core.ui.FloatingTabBarStyle.DEFAULT,
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                    )
+                )
                 .border(
-                    width = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    width = if (miui) 1.dp else 0.5.dp,
+                    color = if (miui) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
                     shape = RoundedCornerShape(50)
                 )
                 .padding(4.dp)
@@ -199,7 +210,7 @@ private fun FloatingCapsuleBottomBar(
                 val pillColor by animateColorAsState(
                     targetValue = when {
                         !selected -> Color.Transparent
-                        miui -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        miui -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                     },
                     label = "capsule-tab-pill"
@@ -236,7 +247,9 @@ private fun FloatingCapsuleBottomBar(
                             selected -> FontWeight.SemiBold
                             else -> FontWeight.Normal
                         },
-                        color = contentColor
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }

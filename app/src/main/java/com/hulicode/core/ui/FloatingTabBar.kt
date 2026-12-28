@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -107,10 +108,11 @@ private fun StyledFloatingTabBar(
     onSelect: (Int) -> Unit
 ) {
     val miui = style == FloatingTabBarStyle.MIUI
-    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -262,12 +264,13 @@ fun FloatingTabBar(
     // 果冻拉伸：在位移时根据 offsetFraction 产生平滑微拉伸
     val stretchScaleX = 1f + 0.14f * (1f - abs(fraction - 0.5f) * 2f)
 
-    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     // 不再垫 maskColor 渐变遮罩：胶囊悬在内容上，背景从两侧/下方透出，
     // 与主导航悬浮胶囊一致（maskColor 参数保留兼容调用方，不再使用）。
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -277,7 +280,7 @@ fun FloatingTabBar(
                 .width(floatingSubTabBarWidth(maxWidth, items.size))
                 .height(capsuleHeight)
                 .graphicsLayer { alpha = contentAlpha }
-                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f)
+                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false)
                 .padding(4.dp)
                 .pointerInput(items) {
                     detectDragGesturesAfterLongPress(
@@ -344,7 +347,8 @@ fun FloatingTabBar(
                         .liquidGlassSurface(
                             RoundedCornerShape(Radius.pill),
                             tintAlpha = 0.38f,
-                            lensScale = 1.4f
+                            lensScale = 1.4f,
+                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current
                         )
                 )
             }
@@ -490,12 +494,13 @@ fun FloatingTabBar(
         )
     }
 
-    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
     // 不再垫 maskColor 渐变遮罩：胶囊悬在内容上，背景从两侧/下方透出，
     // 与主导航悬浮胶囊一致（maskColor 参数保留兼容调用方，不再使用）。
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .navigationBarsPadding()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
@@ -505,7 +510,7 @@ fun FloatingTabBar(
                 .width(floatingSubTabBarWidth(maxWidth, items.size))
                 .height(capsuleHeight)
                 .graphicsLayer { alpha = contentAlpha }
-                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f)
+                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false)
                 .padding(4.dp)
                 .pointerInput(items) {
                     detectDragGesturesAfterLongPress(
@@ -553,7 +558,8 @@ fun FloatingTabBar(
                         .liquidGlassSurface(
                             RoundedCornerShape(Radius.pill),
                             tintAlpha = 0.38f,
-                            lensScale = 1.4f
+                            lensScale = 1.4f,
+                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current
                         )
                 )
             }

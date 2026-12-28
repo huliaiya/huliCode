@@ -21,6 +21,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | AI Vendors | Add vendors and models, multi-key, reasoning effort | [AI Vendors & Models](/en/guide/providers) |
 | Default Models | Which model vision / compaction / titles / image generation use (the chat default is remembered when you switch models in an empty session; subagent tiers live in Subagent Settings) | [Default & Dedicated Models](/en/guide/default-models) |
 | MCP Servers | Add local stdio and remote HTTP MCP servers, project-level trust | [MCP Servers](/en/guide/mcp) |
+| Credentials | General credentials, Git credentials and one-tap authorization (GitHub/GitLab/Gitee, etc.) | [Credentials](/en/guide/credentials) |
 | Message Bridge | QQ, WeChat, Feishu, DingTalk, Telegram and other channels, sender allowlist | [Message Bridge](/en/guide/im-bridge) |
 | AI Group Chat | Group-chat default model, commander supervision, announcements and group files | [AI Group Chat](/en/guide/group-chat) |
 | Skills | Add, edit, enable/disable skills, skill tag injection | [Skills](/en/guide/skills) |
@@ -67,7 +68,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 
 ## Entries not on the Settings home
 
-- **Credentials**: not in Settings. Use "Credentials" in the chat page's top-right "⋮" menu, or the key icon "Credentials & Identity" at the top-right of the Git page; see [Credentials](/en/guide/credentials).
+- **Credentials**: the main entry is Settings → AI Configuration → Credentials; "Credentials" in the chat page's top-right "⋮" menu and the key icon "Credentials & Identity" at the top-right of the Git page also lead there; see [Credentials](/en/guide/credentials).
 - **Theme packs**: install and enable them under "Settings → AI Configuration → Plugins" first, then pick one under "Settings → General → Appearance → Theme Packs"; see [Appearance & Language](/en/guide/appearance#theme-packs).
 - **Download images**: reached from inside the "Containers & Images" page, not a separate row on the Settings home; see [Containers & Images](/en/guide/container#switching-distribution-downloading-images).
 - **Plugin settings pages**: plugins can add their own pages to the settings groups; the position is up to the plugin, and searching the plugin name finds it in settings search. To build one, see [Plugin Development](/en/advanced/plugin/).
@@ -76,8 +77,8 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 
 All configurable options can be read and written by the AI through the built-in [app-control skill](/en/guide/skills#built-in-app-control-skill) (the `appControl` tool), including Super Island / fox floating window, deep-thinking detection, goal Pro mode, tool/skill toggles, execution mode, built-in FTP server parameters, browser UA, theme-pack slots, prompt fragments, group-chat agents, and providers/models (multi-key write-only); MCP servers are added, removed, enabled/disabled, updated and per-tool disabled via `manageMcp`. Secret-type settings are write-only and never echoed. Writes pop a confirmation every time and cannot be "Always allowed"; sensitive items (proxy/push/FTP/execution mode/theme packs, etc.) require in-app strong confirmation. System permissions, plugin grants, backup passphrases and permission ALLOW rules cannot be done by the AI and still need manual action; see [Super Island & Fox Floating Window](/en/guide/super-island#let-the-ai-change-the-configuration).
 
-## Account entry and overview notes
+## Overview notes
 
-- Below the Settings search box is the account entry: Sign in when signed out, avatar and today quota when signed in (see Providers).
+- The free model needs no sign-up or sign-in and there is no account quota; the sign-in entry currently shows "Not yet available" (see [Free Vendors](/en/guide/free-providers)).
 - Appearance includes navigation bar style (Default / iOS Liquid Glass / MIUI); Preferences include Goal Pro, run/token budgets, SFTP channel limit, InstaBox keepalive, sidebar defaults, sendFile limit, auto-remove invalid models, etc.
-- Settings search covers all sections, groups and in-page options (including provider/model names and sheet items such as terminal cursor style and background opacity), supports multi-word and full-width input, and ranks results by relevance; editor settings are still opened from inside the code editor.
+- Settings search covers all sections, groups and in-page options (including provider/model names, backup export categories such as appearance assets/model parameters, and sheet items such as terminal cursor style and background opacity), supports multi-word and full-width input, and ranks results by relevance; editor settings are still opened from inside the code editor.

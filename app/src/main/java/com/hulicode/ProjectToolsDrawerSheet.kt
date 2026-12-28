@@ -16,7 +16,7 @@ import com.hulicode.core.ui.EndDrawerState
 import com.hulicode.core.ui.drawerWidth
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsDrawer
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsViewModel
-import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.drawerContainerColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -32,7 +32,7 @@ internal fun ProjectToolsDrawerSheet(
 ) {
     ModalDrawerSheet(
         drawerShape = RectangleShape,
-        drawerContainerColor = settingsPageBackground(),
+        drawerContainerColor = drawerContainerColor(), // 右抽屉不透明，防透明底重叠
         drawerTonalElevation = 0.dp,
         modifier = Modifier.width(drawerWidth())
     ) {

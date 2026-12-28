@@ -178,8 +178,11 @@ class AppearanceSettingsStateHolder @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) { pluginManager.ensureLoaded() }
     }
 
-    internal suspend fun applyThemePack(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean =
-        pluginManager.applyTheme(theme, slots)
+    internal suspend fun applyThemePack(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean {
+        // 防抖中未落盘的旧值不能在主题包应用后才写入、把包的值覆盖掉。
+        discardPendingWrites()
+        return pluginManager.applyTheme(theme, slots)
+    }
 
     internal suspend fun selectAppearancePreset(id: String): Boolean = updateThemeSource {
         themeSettingsRepository.setThemePresetId(id)
@@ -202,16 +205,17 @@ class AppearanceSettingsStateHolder @Inject constructor(
     }
 
     internal suspend fun useDefaultPersonalization(): Boolean = updateThemeSource {
+        discardPendingWrites()
         themePacks.useDefaultPersonalization()
     }
 
     internal suspend fun selectAppearanceBackground(usePersonal: Boolean): Boolean = updateThemeSource {
-        backgroundAlphaWriteJob?.cancel()
+        discardPendingWrites()
         themePacks.selectBackground(usePersonal)
     }
 
     internal suspend fun resetAppearanceSources(): Boolean = updateThemeSource {
-        backgroundAlphaWriteJob?.cancel()
+        discardPendingWrites()
         themePacks.resetSources()
     }
 
@@ -250,23 +254,70 @@ class AppearanceSettingsStateHolder @Inject constructor(
         }
     }
 
-    // ── 个性化调节 / 自定义配色：与背景透明度同款防抖落盘，拖动实时预览靠 appearanceFlow 回读 ──
+    // ── 个性化调节 / 自定义配色：防抖落盘，拖动实时预览靠 appearanceFlow 回读 ──
+    // 待写项按设置键分别保留：此前共用一个 job，80ms 内先调卡片透明度再调模糊，
+    // 前一项会被后一项的 cancel() 直接丢掉（自定义四色连改同样丢色）。
+    // 现在新值只覆盖同键旧值，不同键排队在同一轮防抖结束后依次落盘。
+    private val pendingPersonalizationWrites = LinkedHashMap<String, suspend () -> Unit>()
     private var personalizationWriteJob: Job? = null
-    private fun writePersonalization(block: suspend () -> Unit) {
+    // 恢复默认/应用主题包时递增：已在执行的旧一轮落盘逐项核对代次，
+    // 代次变了就停手，避免旧值在重置之后写回「复活」。
+    private var personalizationWriteGeneration = 0
+
+    private var personalizationFlushing = false
+
+    private fun writePersonalization(key: String, block: suspend () -> Unit) {
+        pendingPersonalizationWrites[key] = block
+        // 正在落盘时不 cancel（会打断进行中的 DataStore 写）：flush 循环会带上新项。
+        if (personalizationFlushing) return
         personalizationWriteJob?.cancel()
+        val generation = personalizationWriteGeneration
         personalizationWriteJob = viewModelScope.launch {
             delay(BACKGROUND_ALPHA_WRITE_DEBOUNCE_MS)
-            block()
+            flushPendingPersonalization(generation)
         }
     }
-    fun setCardAlpha(alpha: Float) = writePersonalization { backgroundSettingsRepository.setCardAlpha(alpha) }
-    fun setBackgroundBlurDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setBackgroundBlurDp(dp) }
-    fun setNavBarAlpha(alpha: Float) = writePersonalization { backgroundSettingsRepository.setNavBarAlpha(alpha) }
-    fun setCardCornerRadiusDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setCardCornerRadiusDp(dp) }
+
+    private suspend fun flushPendingPersonalization(generation: Int) {
+        personalizationFlushing = true
+        try {
+            while (generation == personalizationWriteGeneration &&
+                pendingPersonalizationWrites.isNotEmpty()
+            ) {
+                val batch = pendingPersonalizationWrites.values.toList()
+                pendingPersonalizationWrites.clear()
+                for (block in batch) {
+                    if (generation != personalizationWriteGeneration) return
+                    block()
+                }
+            }
+        } finally {
+            personalizationFlushing = false
+        }
+    }
+
+    /** 丢弃全部未落盘的防抖写入（背景不透明度 + 个性化），供恢复默认/换整套前调用。 */
+    private fun discardPendingWrites() {
+        personalizationWriteGeneration++
+        pendingPersonalizationWrites.clear()
+        personalizationWriteJob?.cancel()
+        personalizationWriteJob = null
+        backgroundAlphaWriteJob?.cancel()
+        backgroundAlphaWriteJob = null
+    }
+
+    fun setCardAlpha(alpha: Float) =
+        writePersonalization("cardAlpha") { backgroundSettingsRepository.setCardAlpha(alpha) }
+    fun setBackgroundBlurDp(dp: Float) =
+        writePersonalization("backgroundBlurDp") { backgroundSettingsRepository.setBackgroundBlurDp(dp) }
+    fun setNavBarAlpha(alpha: Float) =
+        writePersonalization("navBarAlpha") { backgroundSettingsRepository.setNavBarAlpha(alpha) }
+    fun setCardCornerRadiusDp(dp: Float) =
+        writePersonalization("cardCornerRadiusDp") { backgroundSettingsRepository.setCardCornerRadiusDp(dp) }
     fun setLiquidGlassGlobal(enabled: Boolean) =
-        writePersonalization { backgroundSettingsRepository.setLiquidGlassGlobal(enabled) }
+        writePersonalization("liquidGlassGlobal") { backgroundSettingsRepository.setLiquidGlassGlobal(enabled) }
     fun setPopupMenuMaterial(material: com.hulicode.core.theme.PopupMenuMaterial) =
-        writePersonalization { backgroundSettingsRepository.setPopupMenuMaterial(material.name) }
+        writePersonalization("popupMenuMaterial") { backgroundSettingsRepository.setPopupMenuMaterial(material.name) }
     fun setCustomThemeColor(slot: String, hex: String) =
-        writePersonalization { backgroundSettingsRepository.setCustomThemeColor(slot, hex) }
+        writePersonalization("custom:$slot") { backgroundSettingsRepository.setCustomThemeColor(slot, hex) }
 }

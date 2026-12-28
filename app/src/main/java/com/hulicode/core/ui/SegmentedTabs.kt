@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -75,12 +76,17 @@ fun SegmentedTabs(
     val thumbShape = RoundedCornerShape(50)
 
     val liquid = style == FloatingTabBarStyle.LIQUID_GLASS
+    val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp)
+            // 大字体：高度随 fontScale 放大（上限 1.6），固定 42dp 会裁字/压触控区。
+            .height(42.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f))
             .then(
-                if (liquid) Modifier.liquidGlassSurface(trackShape, tintAlpha = 0.18f)
+                if (liquid) Modifier.liquidGlassSurface(
+                    trackShape, tintAlpha = 0.18f, alphaScale = navAlpha,
+                    strongRefraction = false
+                )
                 else Modifier.clip(trackShape).background(trackColor)
                     .navBarBorder(style, trackShape)
             )
@@ -102,7 +108,8 @@ fun SegmentedTabs(
                     .then(
                         if (liquid) {
                             Modifier.liquidGlassSurface(
-                                thumbShape, tintAlpha = 0.38f, lensScale = 1.4f
+                                thumbShape, tintAlpha = 0.38f, lensScale = 1.4f,
+                                alphaScale = navAlpha
                             )
                         } else {
                             Modifier.clip(thumbShape).background(thumbColor)
@@ -143,7 +150,9 @@ fun SegmentedTabs(
                             resolvedSelectedColor
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        },
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }

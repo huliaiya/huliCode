@@ -41,8 +41,15 @@ enum class PluginCapability(val key: String, val highRisk: Boolean) {
     /** transform / review hook：可改写工具参数、结果、provider HTTP 请求或代审核权限。 */
     HOOK_TRANSFORM("hook_transform", highRisk = true),
 
-    /** 插件声明的 MCP server（本地 stdio 命令或远程连接）。 */
+    /** 插件声明的远程 HTTP MCP server（连接插件指定的端点）。 */
     MCP("mcp", highRisk = true),
+
+    /**
+     * 插件声明的本地 stdio MCP server（在容器内执行插件指定的命令）。
+     * 与远程 MCP 分开授权：批准连接远程端点不等于批准执行本地命令；
+     * 旧版已授的 "mcp" 只覆盖远程项，stdio 项需重新逐项打开。
+     */
+    MCP_STDIO("mcp_stdio", highRisk = true),
 
     /** 调用使用者已配置的 AI 供应商（消耗其额度）。 */
     MODEL_ACCESS("model_access", highRisk = true),
@@ -81,7 +88,8 @@ fun declaredCapabilities(content: PluginContent): List<PluginCapability> = build
     if (content.hooks.any { it.mode != PluginHookModes.OBSERVE }) {
         add(PluginCapability.HOOK_TRANSFORM)
     }
-    if (content.mcp.isNotEmpty()) add(PluginCapability.MCP)
+    if (content.mcp.any { !it.config.isStdio }) add(PluginCapability.MCP)
+    if (content.mcp.any { it.config.isStdio }) add(PluginCapability.MCP_STDIO)
     if (content.modelAccess != null) add(PluginCapability.MODEL_ACCESS)
     if (content.executionBackends.isNotEmpty()) add(PluginCapability.EXECUTION_BACKEND)
     if (content.workflows.isNotEmpty()) add(PluginCapability.WORKFLOW)

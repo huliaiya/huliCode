@@ -145,8 +145,14 @@ class PluginManager internal constructor(
 
     override val activeServerConfigChanges: Flow<List<McpServerConfig>> = plugins
         .map { list ->
-            list.filter { it.hasCapability(PluginCapability.MCP) }
-                .flatMap { it.content.mcp }.map { it.config }
+            list.flatMap { plugin ->
+                plugin.content.mcp.filter { server ->
+                    plugin.hasCapability(
+                        if (server.config.isStdio) PluginCapability.MCP_STDIO
+                        else PluginCapability.MCP
+                    )
+                }
+            }.map { it.config }
         }
         .distinctUntilChanged()
 

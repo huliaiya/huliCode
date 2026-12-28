@@ -131,9 +131,22 @@ class GitHubRepoService @Inject constructor(
         var (code, obj) = request(auth, "POST", "/user/repos", body)
         var created = code == 201
         if (code == 422) {
-            // 多半是同名仓库已存在：查现有仓库直接复用，不报错中断上传流程。
+            // 多半是同名仓库已存在：查现有仓库，仅当可见性与本次请求一致
+            // 才复用。请求私有却复用公开仓会让随后 push 的代码公开，
+            // 请求公开却复用私有仓也会误导用户；不一致直接拒绝，且不
+            // 扩大 App 安装范围、不做任何修改。
             val (getCode, getObj) = request(auth, "GET", "/repos/${auth.username}/$repoName")
             if (getCode == 200 && getObj != null) {
+                val existingPrivate = getObj.get("private")
+                    ?.let { runCatching { it.asBoolean }.getOrNull() }
+                if (existingPrivate != null && existingPrivate != privateRepo) {
+                    throw IllegalStateException(
+                        "同名仓库 ${auth.username}/$repoName 已存在且为" +
+                            (if (existingPrivate) "私有" else "公开") +
+                            "，与本次请求的" + (if (privateRepo) "私有" else "公开") +
+                            "不一致，已拒绝复用且未做任何修改；请换仓库名，或先在 GitHub 上确认该仓库可见性后再重试。"
+                    )
+                }
                 code = 200; obj = getObj; created = false
             }
         }

@@ -129,7 +129,7 @@ internal fun SettingsGroup(
         modifier = modifier.fillMaxWidth().then(
             // 全局液态玻璃：卡片采样背景层真折射，只留低透明提亮，
             // 间隙无覆盖直接露出背景图；不再整卡白雾。
-            if (glass) Modifier.liquidGlassSurface(RoundedCornerShape(corner), tintAlpha = 0.22f)
+            if (glass) Modifier.liquidGlassSurface(RoundedCornerShape(corner), tintAlpha = 0.22f, strongRefraction = false)
             else Modifier
         ),
         shape = RoundedCornerShape(corner),
@@ -158,7 +158,7 @@ internal fun LazyGroupItem(
             .fillMaxWidth()
             .then(
                 if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-                    Modifier.liquidGlassSurface(corner, tintAlpha = 0.22f)
+                    Modifier.liquidGlassSurface(corner, tintAlpha = 0.22f, strongRefraction = false)
                 } else {
                     Modifier.clip(corner).background(MaterialTheme.semanticColors.cardSurface)
                 }

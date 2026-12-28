@@ -86,7 +86,8 @@ fun AdaptiveModalBottomSheet(
     modifier: Modifier = Modifier,
     sheetState: SheetState = rememberModalBottomSheetState(),
     shape: Shape = BottomSheetDefaults.ExpandedShape,
-    containerColor: Color = MaterialTheme.colorScheme.surface,
+    // 弹层默认面色不透明兜底：不吃全局玻璃半透明 surface，避免透字。
+    containerColor: Color = opaqueOverlayColor(),
     contentColor: Color = contentColorFor(containerColor),
     tonalElevation: Dp = BottomSheetDefaults.Elevation,
     scrimColor: Color = BottomSheetDefaults.ScrimColor,
@@ -105,7 +106,7 @@ fun AdaptiveModalBottomSheet(
             modifier = modifier,
             sheetState = sheetState,
             shape = shape,
-            containerColor = containerColor,
+            containerColor = containerColor.copy(alpha = maxOf(containerColor.alpha, 0.96f)),
             contentColor = contentColor,
             tonalElevation = tonalElevation,
             scrimColor = scrimColor,
@@ -137,8 +138,11 @@ fun AdaptiveModalBottomSheet(
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.lg, vertical = Spacing.xl)
                     .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp),
-                shape = RoundedCornerShape(16.dp),
-                color = containerColor,
+                // 弹窗圆角跟随卡片圆角设置（下限 16dp 保弹层辨识）。
+                shape = RoundedCornerShape(
+                    maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+                ),
+                color = containerColor.copy(alpha = maxOf(containerColor.alpha, 0.96f)),
                 contentColor = contentColor,
                 tonalElevation = tonalElevation
             ) {

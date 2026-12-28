@@ -73,6 +73,24 @@ class GitHubRepoTool @Inject constructor(
         val action = normalizeAction(args).ifBlank { "status" }
         val repoName = args["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             .filterNot { it.isISOControl() }.take(100)
+        // 审批与执行同一解析口径：private 非布尔值时执行默认私有，审批
+        // 也必须报私有；描述全量展示（执行超 350 字直接拒绝，不截断落盘）。
+        val privateRepo = args["private"]?.jsonPrimitive?.booleanOrNull ?: true
+        val visibility = if (action == "create") {
+            if (privateRepo) "private" else "PUBLIC (anyone can see this repository)"
+        } else {
+            "-"
+        }
+        val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            .filterNot { it.isISOControl() && it != '\n' }
+        val scopeNote = if (action == "create") {
+            "If a same-name repository already exists it is reused ONLY when its " +
+                "visibility matches the request above (mismatch is rejected, nothing is changed); " +
+                "the repository may be added to the hulicode-app installation scope, " +
+                "expanding which repositories the app token can access."
+        } else {
+            "-"
+        }
         return PendingToolPermission(
             id = callId,
             toolName = name,
@@ -82,10 +100,12 @@ class GitHubRepoTool @Inject constructor(
             } else {
                 com.hulicode.R.string.tool_confirm_github_repo_summary_status
             },
-            summaryArgs = listOf(repoName),
+            summaryArgs = listOf(repoName, visibility),
             detailsRes = com.hulicode.R.string.tool_confirm_github_repo_details,
-            detailsArgs = listOf(action, repoName),
-            argsPreview = argsPreview
+            detailsArgs = listOf(action, repoName, visibility, description.ifBlank { "-" }, scopeNote),
+            argsPreview = argsPreview,
+            // 建仓/扩大安装范围必须 App 内看完可见性再批准，通知不得盲批。
+            requiresInAppConfirmation = action == "create"
         )
     }
 
@@ -99,6 +119,9 @@ class GitHubRepoTool @Inject constructor(
                     if (repoName.isBlank()) return ToolResult.Error("create 缺少必需参数：name")
                     val privateRepo = args["private"]?.jsonPrimitive?.booleanOrNull ?: true
                     val description = args["description"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (description.length > 350) {
+                        return ToolResult.Error("description 超过 350 字符上限，拒绝建仓（审批展示与落盘必须一致，不截断）")
+                    }
                     val r = port.createRepo(repoName, privateRepo, description)
                     ToolResult.Success(JsonPrimitive(buildString {
                         appendLine(if (r.created) "已创建仓库 ${r.fullName}" else "仓库已存在 ${r.fullName}")

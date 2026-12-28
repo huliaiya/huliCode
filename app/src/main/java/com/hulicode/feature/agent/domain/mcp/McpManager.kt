@@ -113,7 +113,10 @@ class McpManager @Inject constructor(
     private data class EffectiveServer(
         val cfg: McpServerConfig,
         val scope: McpScope?,
-        val trusted: Boolean
+        val trusted: Boolean,
+        /** 读取配置与判定信任时的工作区路径快照：连接/写信任都以它为准，
+         *  中途切换工作区不得把 A 项目的配置按 B 项目信任或在 B 目录执行。 */
+        val workspacePath: String = ""
     ) {
         val name: String get() = cfg.name
         val connectable: Boolean get() = cfg.enabled && trusted
@@ -136,6 +139,18 @@ class McpManager @Inject constructor(
     private val registeredToolOwners = mutableMapOf<String, String>()
     /** 每 server 最近一次生效配置（重连重注册时仍要尊重 disabledTools）。 */
     private val activeConfigs = mutableMapOf<String, McpServerConfig>()
+    /** 每 server 已连接实例的身份（配置指纹+作用域+项目工作区/后端）：增量重载据此保留未变连接。 */
+    private val activeIdentities = mutableMapOf<String, String>()
+
+    private fun identityOf(server: EffectiveServer): String {
+        val backend = if (server.scope == McpScope.PROJECT) {
+            executionModeHolder.currentBackend().instanceId
+        } else {
+            ""
+        }
+        val workspace = if (server.scope == McpScope.PROJECT) server.workspacePath else ""
+        return "${server.scope}|$workspace|$backend|${McpProjectTrust.fingerprint(server.cfg)}"
+    }
 
     /**
      * 按当前 client.tools 重注册某 server 的工具（调用方须持有 activeClients 锁）。
@@ -251,7 +266,20 @@ class McpManager @Inject constructor(
 
         // 连接已开始拆除，目标不再是已应用状态；被取消时下一次自动重载会重做。
         lastReloadTarget = null
-        teardown()
+        if (force) {
+            teardown()
+        } else {
+            // 增量重载：切换工作区/外部改配置时，只断开已删除、已停用、
+            // 已变未信任或身份（配置/作用域/项目工作区/后端）变化的连接；
+            // 全局与插件 server 身份不含工作区，未变则保留连接与工具注册，
+            // 不再因切工作区全量重连、打断在途工具调用。
+            val keep = servers.filter { it.connectable }
+                .associate { it.name to identityOf(it) }
+            val stale = synchronized(activeClients) {
+                activeClients.keys.filter { name -> activeIdentities[name] != keep[name] }
+            }
+            stale.forEach { teardownServer(it) }
+        }
 
         if (servers.isEmpty()) {
             _statuses.value = emptyList()
@@ -259,9 +287,15 @@ class McpManager @Inject constructor(
             return
         }
 
-        // 先把所有 server 置为「连接中/禁用/未信任」，UI 立即有反馈。
+        val alreadyConnected = synchronized(activeClients) { activeClients.keys.toSet() }
+        // 先把所有 server 置为「连接中/禁用/未信任」，已保留连接的保持已连接。
         _statuses.value = servers.map { server ->
-            McpServerStatus(name = server.name, state = idleState(server))
+            if (server.name in alreadyConnected) {
+                _statuses.value.firstOrNull { it.name == server.name }
+                    ?: McpServerStatus(name = server.name, state = McpServerStatus.State.CONNECTED)
+            } else {
+                McpServerStatus(name = server.name, state = idleState(server))
+            }
         }
         val untrusted = servers.filter { it.cfg.enabled && !it.trusted }
         if (untrusted.isNotEmpty()) {
@@ -271,17 +305,20 @@ class McpManager @Inject constructor(
             )
         }
 
-        // 并行连接所有启用且已信任的 server；各自独立失败。未信任的项目级绝不自动连接。
+        // 并行连接启用、已信任且尚未连接的 server；各自独立失败。未信任的项目级绝不自动连接。
         val results = withContext(Dispatchers.IO) {
-            servers.filter { it.connectable }.map { server ->
+            servers.filter { it.connectable && it.name !in alreadyConnected }.map { server ->
                 async { connectOne(server) }
             }.awaitAll()
         }
 
-        // 合并禁用/未信任项与连接结果，保持原始顺序。
+        // 合并禁用/未信任/保留连接项与新连接结果，保持原始顺序。
         val byName = results.associateBy { it.name }
+        val previous = _statuses.value.associateBy { it.name }
         _statuses.value = servers.map { server ->
-            byName[server.name] ?: McpServerStatus(server.name, idleState(server))
+            byName[server.name]
+                ?: previous[server.name]?.takeIf { server.name in alreadyConnected }
+                ?: McpServerStatus(server.name, idleState(server))
         }
         lastReloadTarget = target
     }
@@ -314,7 +351,14 @@ class McpManager @Inject constructor(
                 // 用户点登录会得到去凭证页授权的明确引导而非动态注册报错。
                 gitHubCredentialToken(cfg)
             }
-            val projectPath = workspaceRepository.currentPath()
+            // 以读取配置/判定信任时的工作区快照为准：中途已切走则放弃连接，
+            // 不把旧项目的 stdio 在新工作区目录执行、也不按新项目信任旧配置。
+            val projectPath = server.workspacePath
+            if (server.scope == McpScope.PROJECT &&
+                workspaceRepository.currentPath() != projectPath
+            ) {
+                throw IllegalStateException("工作区已切换，取消连接项目级 MCP server：${cfg.name}")
+            }
             val backendInstanceId = executionModeHolder.currentBackend().instanceId
             if (!cfg.isStdio) {
                 val url = cfg.url.orEmpty()
@@ -335,7 +379,10 @@ class McpManager @Inject constructor(
                         engine = containerEngine,
                         program = cfg.command!!,
                         programArgs = cfg.args,
-                        projectPath = projectPath,
+                        // 全局/插件 stdio 不绑当前工作区目录：切工作区后
+                        // 工作目录漂移会让相对路径/本地文件语义悄悄变化；
+                        // 只有项目级 server 在其项目目录运行。
+                        projectPath = projectPath.takeIf { server.scope == McpScope.PROJECT },
                         // MCP env 进宿主 proot 前清洗：LD_*/PROOT_*/PATH/HOME 等黑名单键丢弃，
                         // 否则被信任的项目级 MCP 可劫持 proot loader 在宿主侧执行。
                         extraEnv = ContainerProfileSafety.sanitizeEnv(cfg.env).also { safe ->
@@ -415,6 +462,7 @@ class McpManager @Inject constructor(
                 activeClients.put(cfg.name, client)?.takeIf { it !== client }
                     ?.let { old -> runCatching { old.close() } }
                 activeConfigs[cfg.name] = cfg
+                activeIdentities[cfg.name] = identityOf(server)
                 registerToolsLocked(cfg, client)
             }
             FileLogger.i(TAG, "[${cfg.name}] 连接成功，注册 $registeredCount/${client.tools.size} 个工具（${System.currentTimeMillis() - t0}ms）")
@@ -452,10 +500,26 @@ class McpManager @Inject constructor(
      * 等用户点开条目审阅命令/端点后显式信任（此前启用/重连即隐式信任，
      * 仓库塞一条 enabled=false 的恶意配置，用户批量启用就会直接执行）。
      */
-    suspend fun reloadServer(name: String, explicitTrust: Boolean = false) = reloadMutex.withLock {
+    suspend fun reloadServer(
+        name: String,
+        explicitTrust: Boolean = false,
+        expectedFingerprint: String? = null
+    ) = reloadMutex.withLock {
         var server = effectiveServers().firstOrNull { it.name == name } ?: return@withLock
         if (explicitTrust && server.scope == McpScope.PROJECT && !server.trusted) {
-            configRepository.trustProjectServers(workspaceRepository.currentPath(), listOf(server.cfg))
+            // 信任绑定用户审阅时看到的那份配置指纹：弹窗后配置被改（仓库
+            // 后台写入/外部编辑）则不信任新配置，等用户重新审阅。
+            if (expectedFingerprint != null &&
+                McpProjectTrust.fingerprint(server.cfg) != expectedFingerprint
+            ) {
+                FileLogger.w(TAG, "项目级 MCP 配置在审阅后已变化，未信任：$name")
+                teardownServer(name)
+                _statuses.value = _statuses.value.map {
+                    if (it.name == name) McpServerStatus(name, idleState(server)) else it
+                }.ifEmpty { listOf(McpServerStatus(name, idleState(server))) }
+                return@withLock
+            }
+            configRepository.trustProjectServers(server.workspacePath, listOf(server.cfg))
             server = server.copy(trusted = true)
         }
         teardownServer(name)
@@ -471,16 +535,17 @@ class McpManager @Inject constructor(
         reconnectOne(server)
     }
 
-    /** 用户在设置页审阅后信任某个项目级 server 并立即连接。 */
-    suspend fun trustProjectServer(name: String) = reloadServer(name, explicitTrust = true)
+    /** 用户在设置页审阅后信任某个项目级 server 并立即连接（绑定审阅时的配置指纹）。 */
+    suspend fun trustProjectServer(name: String, expectedFingerprint: String? = null) =
+        reloadServer(name, explicitTrust = true, expectedFingerprint = expectedFingerprint)
 
     /** 用户亲自导入到项目级的 server 批量记为已信任（不连带信任仓库原有的其它条目）。 */
     suspend fun trustProjectServers(names: Collection<String>) {
-        val targets = effectiveServers()
+        val servers = effectiveServers()
             .filter { it.scope == McpScope.PROJECT && it.name in names }
-            .map { it.cfg }
-        if (targets.isNotEmpty()) {
-            configRepository.trustProjectServers(workspaceRepository.currentPath(), targets)
+        // 信任写回读取配置时的工作区快照，不写当前（可能已切换的）工作区。
+        servers.groupBy { it.workspacePath }.forEach { (path, group) ->
+            configRepository.trustProjectServers(path, group.map { it.cfg })
         }
     }
 
@@ -634,7 +699,7 @@ class McpManager @Inject constructor(
                     )
                 if (server.scope == McpScope.PROJECT && !server.trusted) {
                     configRepository.trustProjectServers(
-                        workspaceRepository.currentPath(), listOf(server.cfg)
+                        server.workspacePath, listOf(server.cfg)
                     )
                 }
                 reloadServer(name)
@@ -667,7 +732,7 @@ class McpManager @Inject constructor(
             oauthMutex(name).withLock { oauthManager.authorize(server.cfg) }
             if (server.scope == McpScope.PROJECT && !server.trusted) {
                 configRepository.trustProjectServers(
-                    workspaceRepository.currentPath(), listOf(server.cfg)
+                    server.workspacePath, listOf(server.cfg)
                 )
             }
             reloadServer(name)
@@ -703,9 +768,12 @@ class McpManager @Inject constructor(
      * 须命中信任记录（工作区路径 + 配置指纹）才可连接，打开不可信仓库不自动执行。
      */
     private suspend fun effectiveServers(): List<EffectiveServer> {
-        val entries = configRepository.getEffectiveEntries()
+        // 路径只捕获一次：配置读取、信任判定、后续连接/写信任共用同一
+        // 快照，中途切换工作区不会把 A 的配置按 B 的信任记录放行。
+        val workspacePath = workspaceRepository.currentPath()
+        val entries = configRepository.getEffectiveEntries(workspacePath)
         val trusted = if (entries.any { it.scope == McpScope.PROJECT }) {
-            configRepository.trustedProjectFingerprints(workspaceRepository.currentPath())
+            configRepository.trustedProjectFingerprints(workspacePath)
         } else {
             emptySet()
         }
@@ -714,7 +782,8 @@ class McpManager @Inject constructor(
                 cfg = entry.server,
                 scope = entry.scope,
                 trusted = entry.scope != McpScope.PROJECT ||
-                    McpProjectTrust.isTrusted(entry.server, trusted)
+                    McpProjectTrust.isTrusted(entry.server, trusted),
+                workspacePath = workspacePath
             )
         }
         val userNames = userServers.map { it.name }.toSet()
@@ -725,7 +794,7 @@ class McpManager @Inject constructor(
         }
         // 同名配置只保留首个：重复连接会互相覆盖 activeClients 并泄漏旧连接。
         return (userServers + pluginServers.filter { it.name !in userNames }
-            .map { EffectiveServer(it, scope = null, trusted = true) })
+            .map { EffectiveServer(it, scope = null, trusted = true, workspacePath = workspacePath) })
             .distinctBy { it.name }
     }
 
@@ -734,6 +803,7 @@ class McpManager @Inject constructor(
         synchronized(activeClients) {
             val client = activeClients.remove(name)
             activeConfigs.remove(name)
+            activeIdentities.remove(name)
             // 按登记表反注册（工具表重连变更后 client.tools 已不是注册时的表）。
             registeredToolsByServer.remove(name)?.forEach { toolName ->
                 if (registeredToolOwners[toolName] == name) {
@@ -752,6 +822,7 @@ class McpManager @Inject constructor(
             registeredToolOwners.clear()
             registeredToolsByServer.clear()
             activeConfigs.clear()
+            activeIdentities.clear()
             activeClients.values.forEach { runCatching { it.close() } }
             activeClients.clear()
         }

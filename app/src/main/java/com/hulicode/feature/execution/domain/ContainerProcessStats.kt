@@ -121,8 +121,14 @@ internal object ContainerProcessStats {
 
     /**
      * 解析 /proc/<pid>/stat：comm 可能含空格/括号，从最后一个右括号后数。
-     * 右括号后首字段是 state（总第 3 字段），ppid/utime/stime/rss 为
-     * 总第 4/14/15/24 字段，即 rest 下标 1/11/12/21。
+     * 右括号后首字段是 state（总第 3 字段），ppid/utime/stime/cutime/
+     * cstime/rss 为总第 4/14/15/16/17/24 字段，即 rest 下标 1/11/12/13/14/21。
+     *
+     * cpuTicks 含 cutime/cstime（已 wait 的子进程累计）：短命进程在两次
+     * 5 秒采样之间出生又退出时从不出现在任何一次采样里，只算
+     * utime+stime 会系统性偏低；父进程 wait 后其 cutime 包含该子进程
+     * 全量，补回这部分。存活子进程尚未被 wait、不在父 cutime 里且被
+     * 单独采样，不会重复计。
      */
     fun parseStat(stat: String): ParsedStat? {
         val rest = stat.substringAfterLast(") ", missingDelimiterValue = "")
@@ -131,8 +137,14 @@ internal object ContainerProcessStats {
         val ppid = fields.getOrNull(1)?.toIntOrNull() ?: return null
         val utime = fields.getOrNull(11)?.toLongOrNull() ?: return null
         val stime = fields.getOrNull(12)?.toLongOrNull() ?: return null
+        val cutime = fields.getOrNull(13)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val cstime = fields.getOrNull(14)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         val rssPages = fields.getOrNull(21)?.toLongOrNull() ?: 0L
-        return ParsedStat(ppid = ppid, cpuTicks = utime + stime, rssPages = rssPages)
+        return ParsedStat(
+            ppid = ppid,
+            cpuTicks = utime + stime + cutime + cstime,
+            rssPages = rssPages
+        )
     }
 
     /**

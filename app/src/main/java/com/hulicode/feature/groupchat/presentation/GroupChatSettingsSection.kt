@@ -164,6 +164,32 @@ internal fun GroupChatSettingsSection(
             )
             SettingsDivider()
             SettingsRow(
+                title = stringResource(R.string.group_chat_settings_max_concurrent),
+                subtitle = stringResource(R.string.group_chat_settings_max_concurrent_desc),
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { viewModel.updateSettings { it.copy(maxConcurrent = it.maxConcurrent - 1) } },
+                            enabled = settings.maxConcurrent > 1
+                        ) {
+                            Icon(FeatherIcons.Minus, contentDescription = stringResource(R.string.group_chat_settings_max_concurrent), modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = settings.maxConcurrent.toString(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        IconButton(
+                            onClick = { viewModel.updateSettings { it.copy(maxConcurrent = it.maxConcurrent + 1) } },
+                            enabled = settings.maxConcurrent < 8
+                        ) {
+                            Icon(FeatherIcons.Plus, contentDescription = stringResource(R.string.group_chat_settings_max_concurrent), modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
                 title = stringResource(R.string.group_chat_settings_show_avatar),
                 subtitle = stringResource(R.string.group_chat_settings_show_avatar_desc),
                 trailing = {

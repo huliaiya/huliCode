@@ -78,10 +78,11 @@ class ToolPermissionPolicyEngine @Inject constructor(
             // fetch_model_config 带密钥发网络请求，不是纯只读：AUTO 下也逐次确认。
             "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config"),
             // androidCli 的 install/skills_add/skills_update 会下载并执行官方脚本/改技能目录，
-            // AUTO 下逐次确认；预览渲染与只读查询不随 AUTO 静默拦截。
+            // preview_list/preview_render 会经 Gradle 执行工作区构建脚本
+            // （仓库代码），AUTO 下都逐次确认；status/查询只执行受信安装
+            // 路径的 android 二进制，不随 AUTO 静默拦截。
             "androidCli" to setOf(
-                "status", "preview_list", "preview_render",
-                "skills_list", "skills_find", "analyze", "docs_search"
+                "status", "skills_list", "skills_find", "analyze", "docs_search"
             )
         )
 
@@ -152,7 +153,12 @@ class ToolPermissionPolicyEngine @Inject constructor(
          *  use/use_local 切换执行环境到远程服务器。 */
         private val ACTION_NEVER_REMEMBER = mapOf(
             TERMINAL_TOOL to setOf("key", "close"),
-            "remoteConnection" to setOf("use", "use_local")
+            "remoteConnection" to setOf("use", "use_local"),
+            // androidCli 执行面动作不可记忆：批准一次 preview/install
+            // 不得长期放行后续工作区构建脚本执行或脚本下载。
+            "androidCli" to setOf(
+                "preview_list", "preview_render", "install", "skills_add", "skills_update"
+            )
         )
 
         /**

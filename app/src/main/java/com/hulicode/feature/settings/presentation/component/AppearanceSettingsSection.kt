@@ -42,7 +42,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.AppThemePreset
@@ -315,6 +320,7 @@ internal fun AppearanceSettingsSection(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
+                            // 背景不透明度口径：0% 完全透明、100% 最浓（实际 alpha 上限 20%）。
                             text = "${backgroundSliderPercent.toInt()}%",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
@@ -323,10 +329,10 @@ internal fun AppearanceSettingsSection(
                     }
                     Slider(
                         value = backgroundSliderPercent,
-                        onValueChange = { percent ->
-                            backgroundSliderPercent = percent
+                        onValueChange = { opacityPercent ->
+                            backgroundSliderPercent = opacityPercent
                             onBackgroundAlphaChanged(
-                                BackgroundSettingsRepository.sliderToAlpha(percent)
+                                BackgroundSettingsRepository.sliderToAlpha(opacityPercent)
                             )
                         },
                         valueRange = 0f..100f
@@ -518,7 +524,8 @@ private fun PersonalizationSlider(
         Slider(
             value = local.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = { local = it; onChanged(it) },
-            valueRange = valueRange
+            valueRange = valueRange,
+            modifier = Modifier.semantics { contentDescription = "$label ${valueText(local)}" }
         )
     }
 }
@@ -536,6 +543,11 @@ private fun CustomColorEditor(
     onChanged: (String) -> Unit
 ) {
     var text by remember(label) { mutableStateOf(value) }
+    // 外部变更同步（主题包/appControl/恢复默认改了四色）：本地文本与外部值
+    // 规范化后不一致才覆盖，避免用户输入 #fff 这类简写时被回读改写打断。
+    LaunchedEffect(value) {
+        if (normalizeHexColor(text) != normalizeHexColor(value)) text = value
+    }
     val parsed = parseHexColor(text)
     val invalid = text.isNotBlank() && parsed == null
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
@@ -562,7 +574,9 @@ private fun CustomColorEditor(
                 singleLine = true,
                 isError = invalid,
                 placeholder = { Text("#RRGGBB") },
-                modifier = Modifier.widthIn(max = 150.dp)
+                modifier = Modifier
+                    .widthIn(max = 150.dp)
+                    .semantics { contentDescription = label }
             )
         }
         Row(
@@ -570,12 +584,22 @@ private fun CustomColorEditor(
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             CustomColorPalette.forEach { hex ->
+                val isSelected = normalizeHexColor(text) == hex
                 Box(
                     modifier = Modifier
                         .size(26.dp)
                         .background(parseHexColor(hex) ?: Color.Transparent, CircleShape)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                        .clickable {
+                        .border(
+                            if (isSelected) 2.dp else 1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant,
+                            CircleShape
+                        )
+                        .semantics {
+                            contentDescription = "$label $hex"
+                            selected = isSelected
+                        }
+                        .clickable(role = Role.RadioButton) {
                             text = hex
                             onChanged(hex)
                         }
@@ -586,7 +610,8 @@ private fun CustomColorEditor(
             Text(
                 text = stringResource(R.string.theme_custom_hex_invalid),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
             )
         }
     }

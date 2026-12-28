@@ -110,7 +110,7 @@ class SkillRepositoryTest {
     }
 
     @Test
-    fun mergeAll_projectOverridesSameName() {
+    fun mergeAll_globalOverridesSameNameProject() {
         val merged = SkillRepository.mergeAll(
             global = listOf(skill("same")),
             project = listOf(skill("same"))
@@ -118,7 +118,7 @@ class SkillRepositoryTest {
 
         assertEquals(1, merged.size)
         assertEquals("same", merged[0].skill.name)
-        assertEquals(SkillScope.PROJECT, merged[0].scope)
+        assertEquals(SkillScope.GLOBAL, merged[0].scope)
     }
 
     @Test
@@ -129,7 +129,7 @@ class SkillRepositoryTest {
         )
 
         assertEquals(1, merged.size)
-        assertEquals(SkillScope.PROJECT, merged[0].scope)
+        assertEquals(SkillScope.GLOBAL, merged[0].scope)
     }
 
     @Test

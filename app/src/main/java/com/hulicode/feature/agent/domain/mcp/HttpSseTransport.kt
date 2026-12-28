@@ -259,7 +259,12 @@ class HttpSseTransport(
                     .headers(buildHeaders("text/event-stream"))
                     .get()
                     .build()
-                val call = client.newCall(request)
+                // 不跟随重定向，理由同 StreamableHttpTransport：自定义
+                // headers 会随跨主机/降级重定向外泄。
+                val call = client.newBuilder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build().newCall(request)
                 myCall = call
                 val registered = synchronized(stateLock) {
                     if (closed || generation.get() != gen) false
@@ -395,6 +400,8 @@ class HttpSseTransport(
             .post(bodyJson.toRequestBody(JSON_MEDIA))
             .build()
         val call = client.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .callTimeout(POST_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             .build().newCall(request)
         activePostCalls += call

@@ -122,8 +122,19 @@ object BackupSecurity {
             RestoreCategory.SESSION_ATTACHMENTS
         ).forEach { if (it in available) high += it }
         // 应用设置本身不高危，但带 AUTO 权限模式时按高危处理。
-        if (RestoreCategory.APP_SETTINGS in available && hasAutoPermissionMode(meta)) {
+        // goalProMode 同理：开启后目标运行遇错自动重试直到完成，属
+        // 自主执行面，恶意备份默认勾选即可悄悄打开，必须二次确认。
+        if (RestoreCategory.APP_SETTINGS in available &&
+            (hasAutoPermissionMode(meta) || meta.extraGeneralSettings?.goalProMode == true)
+        ) {
             high += RestoreCategory.APP_SETTINGS
+        }
+        // 自动备份设置带口令时按高危处理：还原会把备份里的口令设为
+        // 本机自动备份口令，攻击者随后拿到自动备份即可用已知口令解密。
+        if (RestoreCategory.BACKUP_SETTINGS in available &&
+            !meta.autoBackup?.password.isNullOrBlank()
+        ) {
+            high += RestoreCategory.BACKUP_SETTINGS
         }
         // 供应商带密钥、自定义 baseUrl 或仪表盘脚本时可把流量/Key 劫持到第三方，按高危处理。
         // 尤其 secretsStripped 备份会保留本地已有 Key：只改 baseUrl 不带 Key 同样能外发本地 Key，

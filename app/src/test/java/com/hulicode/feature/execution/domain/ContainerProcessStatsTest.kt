@@ -97,17 +97,20 @@ class ContainerProcessStatsTest {
 
     @Test
     fun parse_stat_handles_comm_with_spaces_and_parens() {
-        // comm 含空格与括号；ppid=100、utime=120、stime=30、rss=250 页。
+        // comm 含空格与括号；ppid=100、utime=120、stime=30、
+        // cutime=40、cstime=10（已退出短命子进程）、rss=250 页。
         val fields = MutableList(24) { "0" }
         fields[0] = "S"
         fields[1] = "100"
         fields[11] = "120"
         fields[12] = "30"
+        fields[13] = "40"
+        fields[14] = "10"
         fields[21] = "250"
         val stat = "123 (proot (worker) x) " + fields.joinToString(" ")
         val parsed = ContainerProcessStats.parseStat(stat)
         assertEquals(100, parsed?.ppid)
-        assertEquals(150L, parsed?.cpuTicks)
+        assertEquals(200L, parsed?.cpuTicks)
         assertEquals(250L, parsed?.rssPages)
         assertNull(ContainerProcessStats.parseStat("garbage"))
     }

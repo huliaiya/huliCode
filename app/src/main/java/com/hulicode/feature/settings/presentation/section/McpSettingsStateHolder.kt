@@ -328,11 +328,11 @@ class McpSettingsStateHolder @Inject constructor(
     }
 
     /** 用户审阅项目级配置后信任并连接（未信任时默认不自动执行其 command）。 */
-    fun trustMcpServer(name: String) {
+    fun trustMcpServer(name: String, fingerprint: String? = null) {
         viewModelScope.launch {
             _mcpReloading.value = true
             try {
-                mcpManager.trustProjectServer(name)
+                mcpManager.trustProjectServer(name, fingerprint)
             } finally {
                 _mcpReloading.value = false
             }

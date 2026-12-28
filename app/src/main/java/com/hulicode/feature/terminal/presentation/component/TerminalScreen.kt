@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,7 +77,9 @@ import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.rememberImeBottomInset
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
-import com.hulicode.core.ui.navBarContainerColor
+import com.hulicode.core.ui.effectiveNavBarStyle
+import com.hulicode.core.ui.navBarBarContainerColor
+import com.hulicode.core.ui.topBarContainerColor
 import com.hulicode.core.ui.navBarPillBorder
 import com.hulicode.core.ui.navBarPillColor
 import com.hulicode.feature.execution.domain.ContainerInitState
@@ -211,7 +214,7 @@ fun TerminalScreen(
                 TopAppBar(
                     title = { Text(stringResource(R.string.terminal_title)) },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = topBarContainerColor(),
                         titleContentColor = MaterialTheme.colorScheme.onBackground
                     ),
                     navigationIcon = {
@@ -351,7 +354,7 @@ private fun TabBar(
 
     val barStyle = LocalFloatingTabBarStyle.current
     Surface(
-        color = navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface),
+        color = navBarBarContainerColor(effectiveNavBarStyle(barStyle), MaterialTheme.colorScheme.surface),
         modifier = Modifier
             .fillMaxWidth()
             .onSizeChanged { barWidth = it.width }
@@ -428,11 +431,11 @@ private fun TabChip(
 
     Row(
         modifier = modifier
-            .height(36.dp)
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .then(
-                if (selected && tabStyle == FloatingTabBarStyle.LIQUID_GLASS) {
+                if (selected && effectiveNavBarStyle(tabStyle) == FloatingTabBarStyle.LIQUID_GLASS) {
                     Modifier.navBarPillBorder(tabStyle, RoundedCornerShape(8.dp), selected = true)
                 } else {
                     Modifier.border(

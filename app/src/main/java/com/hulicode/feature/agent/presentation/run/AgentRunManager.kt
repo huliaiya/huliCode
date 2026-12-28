@@ -72,6 +72,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
@@ -132,6 +134,9 @@ class AgentRunManager @Inject constructor(
     private val externalSessionIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val commandJobs = ConcurrentHashMap<String, Job>()
     private val localJobs = mutableMapOf<String, MutableSet<Job>>()
+
+    /** 插话投递串行锁（按会话）：先落库后入队时保住多条插话的先后序。 */
+    private val interjectionDeliveryLocks = ConcurrentHashMap<String, Mutex>()
     private val rewindingSessions = MutableStateFlow<Set<String>>(emptySet())
 
     /**
@@ -491,55 +496,63 @@ class AgentRunManager @Inject constructor(
     ) {
         val message = modelRequest.ifBlank { request }
         val id = UUID.randomUUID().toString()
-        // 先同步入队再异步落库：此前落库完成才入队，运行恰在落库期间结束时
-        // 收尾复查看到空队列、随后入队的插话无人消费（有时插入不生效的竞态）。
-        // dbId 预先分配，工作流注入与落库气泡用同一 id，不依赖落库先完成。
-        val enqueueResult = interjectionQueue.enqueueWithResult(
-            sessionId,
-            AgentInterjection(
-                message = request,
-                modelMessage = message,
-                inputImages = inputImages,
-                inputAttachments = inputAttachments,
-                dbId = id
-            )
-        )
-        if (!enqueueResult.accepted) {
-            // 队列已满/体量超限：不静默丢。气泡照常落库（下一轮历史里模型
-            // 仍能看到），但本轮插不进去，必须明确告诉用户。
-            FileLogger.w(
-                TAG,
-                "插话入队被拒: sid=$sessionId, reason=${enqueueResult.rejectReason}"
-            )
-            showInterjectionToast(
-                if (enqueueResult.rejectReason == "too_large") {
-                    R.string.chat_interjection_too_large
-                } else {
-                    R.string.chat_interjection_queue_full
+        // 先落库、后入队：此前同步入队再异步落库，工作流注入后 ack
+        // 移除队列时气泡可能还没落库；落库失败/进程被杀后历史里没有
+        // 这条插话，下一轮上下文重建即丢消息。落库是单条 Room 写入，
+        // 延迟可忽略。运行恰在落库期间结束的竞态由入队后的
+        // flushPendingInterjections 兜底（空闲即补发一轮），不再无人消费。
+        // 同会话多条插话经串行锁保序入队。
+        val deliveryJob = scope.launch(start = CoroutineStart.LAZY) {
+            interjectionDeliveryLocks.getOrPut(sessionId) { Mutex() }.withLock {
+                runCatching {
+                    messagePersistenceUseCase.persist(
+                        sessionId = sessionId,
+                        role = MessageRole.USER,
+                        content = request,
+                        id = id,
+                        attachments = inputAttachments
+                    )
+                    messagePersistenceUseCase.invalidateHistory(sessionId)
+                }.onFailure { e ->
+                    if (e is CancellationException) throw e
+                    // 落库失败仍入队让本轮模型读到，但必须告诉用户历史
+                    // 可能缺这条，不能静默假装已保存。
+                    FileLogger.w(TAG, "插话落库失败: sid=$sessionId", e)
+                    showInterjectionToast(R.string.chat_interjection_persist_failed)
                 }
-            )
-        }
-        val persistJob = scope.launch(start = CoroutineStart.LAZY) {
-            runCatching {
-                messagePersistenceUseCase.persist(
-                    sessionId = sessionId,
-                    role = MessageRole.USER,
-                    content = request,
-                    id = id,
-                    attachments = inputAttachments
+                val enqueueResult = interjectionQueue.enqueueWithResult(
+                    sessionId,
+                    AgentInterjection(
+                        message = request,
+                        modelMessage = message,
+                        inputImages = inputImages,
+                        inputAttachments = inputAttachments,
+                        dbId = id
+                    )
                 )
-                messagePersistenceUseCase.invalidateHistory(sessionId)
-            }.onFailure { e ->
-                // 落库失败不撤插话：模型仍能读到，只是历史里少一条气泡；撤掉等于消息被吞。
-                FileLogger.w(TAG, "插话落库失败: sid=$sessionId", e)
+                if (!enqueueResult.accepted) {
+                    // 队列已满/体量超限：不静默丢。气泡已落库（下一轮
+                    // 历史里模型仍能看到），但本轮插不进去，明确告知。
+                    FileLogger.w(
+                        TAG,
+                        "插话入队被拒: sid=$sessionId, reason=${enqueueResult.rejectReason}"
+                    )
+                    showInterjectionToast(
+                        if (enqueueResult.rejectReason == "too_large") {
+                            R.string.chat_interjection_too_large
+                        } else {
+                            R.string.chat_interjection_queue_full
+                        }
+                    )
+                }
+                // 忙时由工作流消费（生成阶段打断重发、工具阶段本批后
+                // 注入、或收尾续跑）；已空闲则立即补发一轮。
+                flushPendingInterjections(sessionId)
             }
         }
-        // 登记为本地 job：删会话/回滚会取消并等待 localJobs，插话落库不再游离，
-        // 不会在删除/截断之后迟到写回。
-        synchronized(sessionJobs) { trackLocalJob(sessionId, persistJob); persistJob.start() }
-        // 忙时由工作流消费（生成阶段打断重发、工具阶段本批后注入、或收尾续跑）；已空闲（命令/排队条目插入、
-        // 运行刚结束）则立即补发一轮，不能只入队干等下一次发送。
-        flushPendingInterjections(sessionId)
+        // 登记为本地 job：删会话/回滚会取消并等待 localJobs，插话投递
+        // 不再游离，不会在删除/截断之后迟到写回或入队复活。
+        synchronized(sessionJobs) { trackLocalJob(sessionId, deliveryJob); deliveryJob.start() }
     }
 
     /** 插话被拒/舍弃时在主线程 Toast 告知用户，不静默丢。 */

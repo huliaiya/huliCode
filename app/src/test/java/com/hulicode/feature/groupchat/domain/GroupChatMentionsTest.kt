@@ -56,6 +56,39 @@ class GroupChatMentionsTest {
     }
 
     @Test
+    fun parse_sameNameMembers_allHit() {
+        val members = listOf(agent("a", "工程师"), agent("b", "工程师"), agent("c", "架构师"))
+        assertEquals(
+            listOf("a", "b"),
+            GroupChatMentions.parse("@工程师 来处理", members).memberIds
+        )
+    }
+
+    @Test
+    fun parseDispatch_toleratesMarkdownDecorations() {
+        val members = listOf(agent("a", "架构师"), agent("b", "工程师"))
+        listOf(
+            "- 派发 @工程师：修复",
+            "1. 派发 @工程师：修复",
+            "> **派发** @工程师：修复",
+            "派发：@工程师 修复",
+            "请派发任务 @工程师：修复",
+            "- **DISPATCH** @工程师: fix"
+        ).forEach { text ->
+            assertEquals(text, listOf("b"), GroupChatMentions.parseDispatch(text, members).memberIds)
+        }
+        // 正文中间提到派发不触发，避免自循环。
+        assertEquals(
+            emptyList<String>(),
+            GroupChatMentions.parseDispatch("已派发 @工程师 处理", members).memberIds
+        )
+        assertEquals(
+            emptyList<String>(),
+            GroupChatMentions.parseDispatch("不要派发 @工程师", members).memberIds
+        )
+    }
+
+    @Test
     fun parse_noMention_returnsEmpty() {
         val members = listOf(agent("a", "架构师"))
         val result = GroupChatMentions.parse("帮我看一下这个需求", members)

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -57,7 +58,8 @@ import com.hulicode.core.theme.ThemeIcon
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
-import com.hulicode.core.ui.navBarContainerColor
+import com.hulicode.core.ui.effectiveNavBarStyle
+import com.hulicode.core.ui.navBarBarContainerColor
 import com.hulicode.core.ui.navBarPillBorder
 import com.hulicode.core.ui.navBarPillColor
 import compose.icons.FeatherIcons
@@ -130,7 +132,7 @@ internal fun EditorFileTabBar(
     }
 
     val barStyle = LocalFloatingTabBarStyle.current
-    Surface(color = navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface)) {
+    Surface(color = navBarBarContainerColor(effectiveNavBarStyle(barStyle), MaterialTheme.colorScheme.surface)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -212,7 +214,7 @@ private fun EditorFileTabChip(
     Box(modifier = modifier) {
         Row(
             modifier = Modifier
-                .height(32.dp)
+                .heightIn(min = 40.dp)
                 .clip(shape)
                 .background(background)
                 .then(

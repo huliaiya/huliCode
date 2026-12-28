@@ -45,7 +45,6 @@ import compose.icons.feathericons.FileText
 import compose.icons.feathericons.X
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.core.ui.settingsPageBackground
-import com.hulicode.core.ui.FloatingTabBarClearance
 import androidx.compose.foundation.layout.imePadding
 
 /**
@@ -135,7 +134,17 @@ internal fun LogViewerSection(
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
-                .padding(start = Spacing.lg, end = Spacing.lg, top = Spacing.xs, bottom = FloatingTabBarClearance),
+                // 底距取子栏留距（大字体版）与主栏留距较大者：固定 84dp 在大字体/
+                // 系统导航条下会被子胶囊吃穿，日志视口底部被挡。
+                .padding(
+                    start = Spacing.lg, end = Spacing.lg, top = Spacing.xs,
+                    bottom = maxOf(
+                        com.hulicode.core.ui.floatingTabBarClearance(
+                            androidx.compose.ui.platform.LocalDensity.current.fontScale
+                        ),
+                        com.hulicode.core.ui.LocalBottomBarClearance.current
+                    )
+                ),
             verticalArrangement = Arrangement.spacedBy(Spacing.xs)
         ) {
             // ── 1. 文件选择 + 记录等级药丸 ──
@@ -238,7 +247,7 @@ internal fun LogViewerSection(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp),
                 color = MaterialTheme.semanticColors.cardSurface,
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             ) {

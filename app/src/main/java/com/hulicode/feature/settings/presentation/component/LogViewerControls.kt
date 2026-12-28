@@ -286,18 +286,38 @@ internal fun FilterPillChip(
     accentColor: Color,
     onClick: () -> Unit
 ) {
+    // FilterChip 跟三风格：液态玻璃高光描边+磨砂面，MIUI 主题色浅底加粗，默认原样。
+    val chipStyle = com.hulicode.core.ui.effectiveNavBarStyle(
+        com.hulicode.core.ui.LocalFloatingTabBarStyle.current
+    )
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(Radius.pill),
-        color = if (selected) accentColor.copy(alpha = 0.16f) else MaterialTheme.semanticColors.cardSurface,
-        border = if (selected) BorderStroke(0.5.dp, accentColor.copy(alpha = 0.4f)) else null
+        color = when {
+            selected && chipStyle == com.hulicode.core.ui.FloatingTabBarStyle.MIUI ->
+                accentColor.copy(alpha = 0.24f)
+            selected -> accentColor.copy(alpha = 0.16f)
+            chipStyle == com.hulicode.core.ui.FloatingTabBarStyle.LIQUID_GLASS ->
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+            else -> MaterialTheme.semanticColors.cardSurface
+        },
+        border = when {
+            chipStyle == com.hulicode.core.ui.FloatingTabBarStyle.LIQUID_GLASS ->
+                BorderStroke(1.dp, com.hulicode.core.ui.navBarGlassBorderBrush(com.hulicode.core.ui.navBarIsLight()))
+            selected -> BorderStroke(0.5.dp, accentColor.copy(alpha = 0.4f))
+            else -> null
+        }
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = when {
+                selected && chipStyle == com.hulicode.core.ui.FloatingTabBarStyle.MIUI -> FontWeight.Bold
+                selected -> FontWeight.SemiBold
+                else -> FontWeight.Normal
+            },
             color = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             maxLines = 1
         )
     }

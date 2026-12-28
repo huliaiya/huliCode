@@ -49,31 +49,46 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 fun Modifier.liquidGlassSurface(
     shape: Shape,
     tintAlpha: Float = 0.25f,
-    lensScale: Float = 1f
+    lensScale: Float = 1f,
+    alphaScale: Float = 1f,
+    strongRefraction: Boolean = true
 ): Modifier {
     val backdrop = LocalGlassBackdrop.current
     val light = MaterialTheme.colorScheme.background.luminance() >= 0.5f
-    val tint = if (light) Color.White.copy(alpha = tintAlpha)
-    else Color.Black.copy(alpha = tintAlpha)
+    val tint = if (light) Color.White.copy(alpha = tintAlpha * alphaScale)
+    else Color.Black.copy(alpha = tintAlpha * alphaScale)
     return if (backdrop != null) {
+        // 性能分级：逐卡/轨道类传 strongRefraction=false，只做 vibrancy+blur，
+        // 不做 lens 折射与双阴影——列表里每卡一份 lens+shadow 是 Backdrop
+        // 叠加开销大头；滑块/水滴/主胶囊才保留强折射。
         drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
                 vibrancy()
-                blur(2f.dp.toPx())
-                lens(12f.dp.toPx() * lensScale, 24f.dp.toPx() * lensScale)
+                blur(if (strongRefraction) 2f.dp.toPx() else 6f.dp.toPx())
+                if (strongRefraction) {
+                    lens(12f.dp.toPx() * lensScale, 24f.dp.toPx() * lensScale)
+                }
             },
-            highlight = { Highlight.Default },
-            shadow = { Shadow(alpha = 0.35f) },
-            innerShadow = { InnerShadow(radius = 6.dp, alpha = 0.25f) },
+            highlight = {
+                if (strongRefraction) Highlight.Default
+                else Highlight.Default.copy(alpha = 0.5f)
+            },
+            shadow = { Shadow(alpha = if (strongRefraction) 0.35f else 0.12f) },
+            innerShadow = {
+                InnerShadow(radius = 6.dp, alpha = if (strongRefraction) 0.25f else 0.10f)
+            },
             onDrawSurface = { drawRect(tint) }
         )
     } else {
+        // 无 Backdrop 兜底（弹层/抽屉内）：高不透明主题面，不透字；
+        // 此前深色只给白 15% 左右，下层文字直接透上来。
         clip(shape)
             .background(
-                if (light) Color.White.copy(alpha = (tintAlpha + 0.35f).coerceAtMost(0.9f))
-                else Color.White.copy(alpha = tintAlpha * 0.6f)
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                    alpha = ((tintAlpha + 0.62f) * alphaScale).coerceIn(0.72f, 0.96f)
+                )
             )
             .border(1.dp, navBarGlassBorderBrush(light), shape)
     }

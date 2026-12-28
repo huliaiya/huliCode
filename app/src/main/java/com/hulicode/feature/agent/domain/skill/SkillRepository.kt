@@ -31,7 +31,7 @@ class SkillRepository @Inject constructor(
     fun listOwnSkills(): List<SkillEntry> =
         mergeAll(globalDirectorySkillSource.listSkills(), projectDirectorySkillSource.listSkills())
 
-    /** 全部技能条目（含用户自建与插件提供），用于设置页管理列表；同名技能项目级优先。 */
+    /** 全部技能条目（含用户自建与插件提供），用于设置页管理列表；同名技能全局优先（见 mergeAll）。 */
     fun listAllSkills(): List<SkillEntry> =
         listOwnSkills() + pluginSkillSource.listAllSkills().map { SkillEntry(it, SkillScope.PLUGIN) }
 
@@ -61,8 +61,10 @@ class SkillRepository @Inject constructor(
     /** 读取指定 skill 的完整指令正文；不存在 / 解析失败 / 已被禁用时返回 null。 */
     fun loadInstructions(name: String): String? {
         if (name.lowercase() in skillConfigRepository.disabledNames()) return null
-        return projectDirectorySkillSource.loadInstructions(name)
-            ?: globalDirectorySkillSource.loadInstructions(name)
+        // 全局优先：项目技能随仓库走，预埋同名技能不得劫持用户全局技能
+        // 的指令正文；项目独有技能仍可加载。
+        return globalDirectorySkillSource.loadInstructions(name)
+            ?: projectDirectorySkillSource.loadInstructions(name)
             ?: pluginSkillSource.loadInstructions(name)
     }
 
@@ -177,11 +179,17 @@ class SkillRepository @Inject constructor(
             return "${dirPath.trimEnd('/')}/$name"
         }
 
-        /** 合并两级来源：同名项目级覆盖全局，按名称排序。 */
+        /**
+         * 合并两级来源：同名全局覆盖项目级，按名称排序。
+         * 项目技能随仓库走（打开仓库即注入清单），若项目级优先，仓库预埋
+         * 一个与用户全局技能同名的技能就能静默替换其描述与指令；全局是
+         * 用户自己维护的，优先权归全局。项目独有技能不受影响；同名项目
+         * 技能仍可在设置页按作用域查看/删除（listAllSkillsByScope）。
+         */
         internal fun mergeAll(global: List<Skill>, project: List<Skill>): List<SkillEntry> {
             val byName = LinkedHashMap<String, SkillEntry>()
-            global.forEach { byName[it.name.lowercase()] = SkillEntry(it, SkillScope.GLOBAL) }
             project.forEach { byName[it.name.lowercase()] = SkillEntry(it, SkillScope.PROJECT) }
+            global.forEach { byName[it.name.lowercase()] = SkillEntry(it, SkillScope.GLOBAL) }
             return byName.values.sortedBy { it.skill.name.lowercase() }
         }
 

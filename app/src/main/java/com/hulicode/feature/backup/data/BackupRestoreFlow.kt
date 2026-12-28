@@ -1978,7 +1978,10 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
             metadata = metadata,
             currentRemote = executionBackendRegistry.activeBackendId.value ==
                 ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
-                workspaces.any { it.type == WorkspaceType.REMOTE }
+                workspaces.any { it.type == WorkspaceType.REMOTE },
+            currentInstanceIds = listOf(
+                executionBackendRegistry.currentBackend().instanceId
+            ) + workspaces.map { it.ref.backendInstanceId }
         )
     ) {
         // 跨环境（SSH<->本地容器）或同服务器换机 workspaceId 对不上：
@@ -2014,14 +2017,19 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
 
 /**
  * 会话是否应跨环境重映射到当前环境同名工作区。
- * 来源环境由 metadata 的 activeBackendId/executionMode 判断；来源与当前
- * 异类（SSH<->本地）或来源未知时重映射；同为 SSH 时只有实例身份能对上
- * 服务器（instanceId 含 host/port/用户/远程根）才重映射，防误绑他服。
+ * 来源与当前异类（SSH<->本地）时重映射；同为 SSH 时只有来源实例与
+ * 当前任一实例的服务器身份（host/port/用户/远程根）一致才重映射，
+ * 防误绑他服同名工作区。
+ *
+ * 注意 metadata.activeBackendId 只是通用后端 id（builtin:remote-ssh），
+ * 不含服务器身份，此前拿它判同服务器恒为真；旧备份无身份信息时同样
+ * fail-closed 保留离线，不再默认落位。
  */
 internal fun shouldRemapSessionAcrossEnvironments(
     sourceInstanceId: String,
     metadata: BackupMetadata?,
-    currentRemote: Boolean
+    currentRemote: Boolean,
+    currentInstanceIds: Collection<String> = emptyList()
 ): Boolean {
     val localBackend = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
     val sourceLocal = sourceInstanceId == localBackend ||
@@ -2033,12 +2041,27 @@ internal fun shouldRemapSessionAcrossEnvironments(
     if (sourceLocal) return true // 本地会话：当前本地同名落位，当前 SSH 跨环境落位
     // SSH 来源：
     if (!currentRemote) return true // SSH 备份 -> 本地容器
-    val metaBackend = metadata?.activeBackendId
-    // 同服务器换机：metadata 激活后端与会话实例同源时可同名落位；
-    // 来源未知（旧备份无 metadata 环境信息）也落位，避免新手机全离线。
-    return metaBackend.isNullOrBlank() ||
-        metaBackend == ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
-        sourceInstanceId.startsWith(metaBackend)
+    val sourceServer = sshServerIdentity(sourceInstanceId) ?: return false
+    return currentInstanceIds.any { sshServerIdentity(it) == sourceServer }
+}
+
+/**
+ * 从 SSH 后端实例 id 解析服务器身份：格式
+ * `builtin:remote-ssh:<profileId>\0<host>\0<port>\0<user>\0<remoteRoot>`。
+ * profileId 是本机配置 id、换机必变，不参与比较；host 大小写与远程根
+ * 尾斜杠归一。解析不出（旧格式/未配置）返回 null。
+ */
+internal fun sshServerIdentity(instanceId: String): String? {
+    val prefix = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID + ":"
+    if (!instanceId.startsWith(prefix)) return null
+    val parts = instanceId.removePrefix(prefix).split('\u0000')
+    if (parts.size < 5) return null
+    val host = parts[1].trim().lowercase()
+    val port = parts[2].trim().toIntOrNull() ?: return null
+    val user = parts[3].trim()
+    val root = parts[4].trim().trimEnd('/').ifBlank { "/" }
+    if (host.isEmpty() || user.isEmpty()) return null
+    return listOf(host, port.toString(), user, root).joinToString("\u0000")
 }
 
 /**

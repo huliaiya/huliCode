@@ -77,8 +77,16 @@ private class AppearancePreferencesMigration(private val context: Context) : Dat
 
 internal fun MutablePreferences.resetAppearanceSourcePreferences() {
     remove(THEME_PACK_SELECTION_KEY)
+    // 明暗（含旧版深色开关）、配色方案、动态取色与自定义四色一并清掉，
+    // 否则恢复默认后旧明暗/旧四色仍在，日后切回自定义还会「复活」。
+    remove(THEME_MODE_KEY)
+    remove(DARK_THEME_KEY)
     remove(THEME_PRESET_KEY)
     remove(DYNAMIC_COLOR_KEY)
+    remove(CUSTOM_PRIMARY_KEY)
+    remove(CUSTOM_SECONDARY_KEY)
+    remove(CUSTOM_TERTIARY_KEY)
+    remove(CUSTOM_BACKGROUND_KEY)
     remove(TERMINAL_THEME_KEY)
     remove(BACKGROUND_ALPHA_KEY)
     // 个性化调节一并回默认（卡片/导航透明度、模糊、圆角、液态玻璃、导航风格、字体倍率）。
@@ -90,6 +98,8 @@ internal fun MutablePreferences.resetAppearanceSourcePreferences() {
     remove(POPUP_MENU_MATERIAL_KEY)
     remove(NAV_BAR_STYLE_KEY)
     remove(FONT_MODE_KEY)
+    remove(CUSTOM_FONT_PATH_KEY)
+    remove(CUSTOM_FONT_NAME_KEY)
     remove(FONT_SCALE_KEY)
     remove(FONT_LINE_HEIGHT_SCALE_KEY)
     this[PERSONAL_BACKGROUND_HIDDEN_KEY] = true

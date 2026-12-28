@@ -31,8 +31,10 @@ import javax.inject.Singleton
  * 凭据真源在宿主私有目录（不绑定进容器），容器内没有可直接读的令牌文件：
  * helper 每次都写 `cred-req-<id>`（host + 可选 username）经绑定目录向 App 索取。
  * 命中已保存凭据也不直接回填：容器内任意进程都能伪造请求按 host 索 token，
- * 必须先经用户批准（批准后同 host+端口+账号 3 分钟内自动放行，窗口内
- * 容器进程仍可复用，属可用性取舍）；未命中则弹全局弹窗请用户填写。
+ * 必须先经用户批准（批准只绑定该次请求；其后同 host+端口+账号仅在
+ * 20 秒内、最多再自动放行 2 次，覆盖同一次 git 操作的多次 helper 调用，
+ * 窗口内任意容器进程仍可复用，属可用性取舍，弹窗明示）；未命中则弹
+ * 全局弹窗请用户填写。
  * 响应文件只含该 host 的一条凭据，helper 取走后自删。
  *
  * 竞态/超时：请求按队列逐个弹窗（并发 git 操作不互相覆盖）；每个请求带唯一
@@ -69,9 +71,13 @@ class CredentialRequestBridge @Inject constructor(
          */
         const val PROMPT_TIMEOUT_MS = 5 * 60 * 1000L
         const val RESP_CLEANUP_MS = 15 * 1000L
-        /** 用户批准后同 host+端口+账号的自动放行窗口。 */
-        /** 批准后同主机自动放行窗口：1 分钟（与 UI 文案一致）。 */
-        const val APPROVAL_WINDOW_MS = 60 * 1000L
+        /**
+         * 批准后同 host+端口+账号的自动放行窗口：20 秒且最多 2 次
+         * （与 UI 文案一致）。此前 60 秒无限次：窗口内任意容器进程都能
+         * 伪造请求把令牌打印出来（git credential fill 形态）。
+         */
+        const val APPROVAL_WINDOW_MS = 20 * 1000L
+        const val APPROVAL_MAX_AUTO_FILLS = 2
         val REQUEST_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
         val HOST_REGEX = Regex(
             "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -110,8 +116,9 @@ class CredentialRequestBridge @Inject constructor(
     /** 待弹窗队列与各自的超时任务；只在 [queueMutex] 内访问。 */
     private val queueMutex = Mutex()
     private val pending = ArrayDeque<PendingEntry>()
-    /** 已批准放行窗口：key=host:port:username -> 过期时刻。 */
-    private val approvedUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** 已批准放行窗口：key=host:port:username -> (过期时刻, 剩余自动放行次数)。 */
+    private val approvedUntil =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
     private val timeoutJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     private var started = false
@@ -230,7 +237,16 @@ class CredentialRequestBridge @Inject constructor(
         }.getOrNull()
         if (saved != null && saved.token.isNotBlank()) {
             val approvalKey = "$host:${port ?: 443}:${saved.username}"
-            val approved = (approvedUntil[approvalKey] ?: 0L) > System.currentTimeMillis()
+            // 每次自动放行消耗一次额度：超次/过期即重新弹窗，不无限复用。
+            val approved = approvedUntil.compute(approvalKey) { _, current ->
+                if (current == null || current.first <= System.currentTimeMillis() ||
+                    current.second <= 0
+                ) {
+                    null
+                } else {
+                    current.first to (current.second - 1)
+                }
+            } != null
             if (approved) {
                 val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
                 writeRespAtomically(dir, requestId, "username=${saved.username}\npassword=${saved.token}\n")
@@ -381,7 +397,7 @@ class CredentialRequestBridge @Inject constructor(
             val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
             if (saved != null && saved.token.isNotBlank()) {
                 approvedUntil["$host:${entry.savedPort ?: 443}:${saved.username}"] =
-                    System.currentTimeMillis() + APPROVAL_WINDOW_MS
+                    (System.currentTimeMillis() + APPROVAL_WINDOW_MS) to APPROVAL_MAX_AUTO_FILLS
                 writeRespAtomically(dir, requestId, "username=${saved.username}\npassword=${saved.token}\n")
                 FileLogger.i(TAG, "用户已批准回填凭据 host=$host user=${saved.username}")
             } else {

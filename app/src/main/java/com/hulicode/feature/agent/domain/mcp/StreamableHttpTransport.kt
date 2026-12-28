@@ -253,6 +253,11 @@ class StreamableHttpTransport(
     }
 
     private fun timedClient(timeoutMs: Long): OkHttpClient = client.newBuilder()
+        // 不跟随重定向：OkHttp 跨主机重定向只剥 Authorization，自定义
+        // headers（如 X-Api-Key）与请求体会原样带到新主机，等于凭据外泄；
+        // https 降级 http 同理。端点迁移请用户改配置 URL 后重新审阅。
+        .followRedirects(false)
+        .followSslRedirects(false)
         .callTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         .readTimeout(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
         .build()

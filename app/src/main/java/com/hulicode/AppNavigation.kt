@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -75,7 +76,8 @@ import com.hulicode.core.ui.pageExit
 import com.hulicode.core.ui.rememberEndDrawerState
 import com.hulicode.core.ui.rememberImageViewerState
 import com.hulicode.core.ui.rememberViewerDecodeSpec
-import com.hulicode.core.ui.settingsPageBackground
+import com.hulicode.core.ui.drawerContainerColor
+import com.hulicode.core.ui.opaqueOverlayColor
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.chatImageLoader
 import com.hulicode.feature.agent.presentation.notification.VisibleSessionTracker
@@ -659,9 +661,11 @@ fun AppNavigation(
       // 对话详情与自带子导航栏的页面不显示主底栏，backdrop 无人采样：不再挂全屏录入层，
       // 否则长思考流式输出时整屏每帧离屏重录，弹键盘逐帧位移时最容易卡死/闪退。
       // 摘层发生在导航切换帧而非键盘动画帧，不触碰上面「键盘时不摘层」的防崩口径。
+      // 全局液态玻璃强制主栏液态：backdrop 录入条件同步放行，否则主栏无背景可折射退回普通胶囊。
       val liquidGlassBackdrop = currentTab != null && currentRoute != "chat" && !groupChatDetail &&
           !subTabBarPageOpen && !onboardingUiState.active &&
-          navBarStyle == NavBarStyle.LIQUID_GLASS
+          (navBarStyle == NavBarStyle.LIQUID_GLASS ||
+              com.hulicode.core.theme.LocalLiquidGlassGlobal.current)
       val liquidGlass = showBottomBar && liquidGlassBackdrop
       val density = LocalDensity.current
       val navigationBarInset = with(density) {
@@ -678,10 +682,14 @@ fun AppNavigation(
           animationSpec = tween(durationMillis = 250),
           label = "floating-bottom-bar-clearance"
       )
-      val pageBackground = MaterialTheme.colorScheme.background
-      val backdrop = rememberLayerBackdrop {
-          drawRect(pageBackground)
-          drawContent()
+      // backdrop 底色强制不透明且随深浅色重建：此前 pageBackground 在玻璃/自定义
+      // 背景下 alpha=0，切深浅色时旧层残留透出；key 变化整层重录清残留。
+      val pageBackground = MaterialTheme.colorScheme.background.copy(alpha = 1f)
+      val backdrop = androidx.compose.runtime.key(pageBackground) {
+          rememberLayerBackdrop {
+              drawRect(pageBackground)
+              drawContent()
+          }
       }
       Box(modifier = Modifier.fillMaxSize()) {
       // 胶囊占高下发给各页：视口铺到最底部、内容从胶囊后方滑出，
@@ -896,6 +904,7 @@ fun AppNavigation(
                         modifier = Modifier
                             .width(drawerWidth())
                             .fillMaxHeight()
+                            .background(drawerContainerColor())
                     ) {
                         sidebarStateHolder.SaveableStateProvider("chat-sidebar") {
                             drawerBody(currentRoute == "chat" && sidebarWidth > 0.dp)
@@ -927,7 +936,9 @@ fun AppNavigation(
             drawerContent = {
                 ModalDrawerSheet(
                     drawerShape = RectangleShape,
-                    drawerContainerColor = settingsPageBackground(),
+                    // 左抽屉永远不透明：settingsPageBackground 在玻璃/自定义背景下
+                    // alpha=0，抽屉透明底与下层对话文字重叠（P0）。
+                    drawerContainerColor = drawerContainerColor(),
                     drawerTonalElevation = 0.dp,
                     modifier = Modifier.width(drawerWidth())
                 ) {
@@ -973,6 +984,7 @@ fun AppNavigation(
 
     pendingPluginAction?.let { (entry, actionContext) ->
         AlertDialog(
+            containerColor = opaqueOverlayColor(),
             onDismissRequest = { pendingPluginAction = null },
             title = { Text(stringResource(R.string.plugins_action_confirm_title)) },
             text = {

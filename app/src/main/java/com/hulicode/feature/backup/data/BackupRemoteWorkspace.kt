@@ -61,6 +61,9 @@ private fun sftpLstat(client: SFTPClient, path: String): FileAttributes? = try {
 private fun joinRemote(base: String, parts: List<String>): String =
     base.trimEnd('/') + "/" + parts.joinToString("/")
 
+/** SSH 远程工作区遍历深度上限（相对路径段数）；正常项目远达不到。 */
+private const val MAX_REMOTE_WALK_DEPTH = 64
+
 /** 遍历远程工作区（一次 SFTP 租约）；连接不可用时抛错，绝不静默导出空工作区。 */
 internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
     workspace: Workspace
@@ -80,8 +83,23 @@ internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
         val files = mutableListOf<RemoteWorkspaceFile>()
         val emptyDirs = mutableListOf<List<String>>()
         var totalBytes = 0L
+        var dirCount = 0
 
         fun walk(dirPath: String, relParts: List<String>) {
+            // 深度上限：无上限递归在深嵌套目录上栈溢出，且空目录不计入
+            // 条目上限时 emptyDirs 可无界增长。超限明确报错取消导出，
+            // 不静默截断出一个缺文件的备份。
+            if (relParts.size > MAX_REMOTE_WALK_DEPTH) {
+                throw IllegalStateException(
+                    "远程工作区 ${workspace.name} 目录嵌套超过 $MAX_REMOTE_WALK_DEPTH 层，已取消导出"
+                )
+            }
+            if (++dirCount > BackupSecurity.MAX_ENTRY_COUNT) {
+                throw IllegalStateException(
+                    "远程工作区 ${workspace.name} 目录数超过备份上限" +
+                        "（条目 ${BackupSecurity.MAX_ENTRY_COUNT}），已取消导出"
+                )
+            }
             val entries = client.ls(dirPath)
             var visibleChildren = 0
             for (info in entries) {
@@ -263,18 +281,12 @@ internal suspend fun BackupManagerImpl.writeRemoteWorkspaceEntries(
                     val want = minOf(buffer.size.toLong(), remaining).toInt()
                     val n = remote.read(offset, buffer, 0, want)
                     if (n <= 0) {
-                        // 文件在备份期间被截断：补零保持归档结构完整。
-                        FileLogger.w(
-                            BackupManagerImpl.TAG,
-                            "远程文件在备份期间被截断，已补零：$entryName"
+                        // 文件在备份期间被截断/删除：此前补零让归档结构完整，
+                        // 但还原出来是静默损坏的文件。明确报错取消整个导出，
+                        // 用户重试即可，不产出看似成功实则缺内容的备份。
+                        throw IllegalStateException(
+                            "远程文件在备份期间被截断，已取消导出：$entryName"
                         )
-                        val zeros = ByteArray(64 * 1024)
-                        while (remaining > 0) {
-                            val chunk = minOf(remaining, zeros.size.toLong()).toInt()
-                            tar.write(zeros, 0, chunk)
-                            remaining -= chunk
-                        }
-                        break
                     }
                     offset += n
                     scanner?.feed(buffer, n)

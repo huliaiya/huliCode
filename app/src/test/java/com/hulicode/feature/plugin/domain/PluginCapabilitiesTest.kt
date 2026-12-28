@@ -16,7 +16,7 @@ class PluginCapabilitiesTest {
     private fun record(
         archiveSha256: String = "a".repeat(64),
         installRevision: String = "rev-1",
-        granted: List<String> = listOf(PluginCapability.MCP.key),
+        granted: List<String> = listOf(PluginCapability.MCP_STDIO.key),
         capabilitySha: String? = archiveSha256,
         capabilityRevision: String? = installRevision
     ) = PluginRecord(
@@ -50,7 +50,7 @@ class PluginCapabilitiesTest {
     @Test
     fun grantedCapabilities_requiresDigestAndRevisionMatch() {
         assertEquals(
-            setOf(PluginCapability.MCP),
+            setOf(PluginCapability.MCP_STDIO),
             plugin(record(), mcpContent).grantedCapabilities()
         )
         // 换包（摘要变）旧授权失效。
@@ -73,17 +73,17 @@ class PluginCapabilitiesTest {
     @Test
     fun hasCapability_highRiskDefaultOff_lowRiskFollowsEnable() {
         val ungranted = plugin(record(granted = emptyList()), mcpContent)
-        assertFalse(ungranted.hasCapability(PluginCapability.MCP))
+        assertFalse(ungranted.hasCapability(PluginCapability.MCP_STDIO))
         // 运行时可执行任意命令，同属高危默认关；只有声明式贡献随启用生效。
         assertFalse(ungranted.hasCapability(PluginCapability.RUNTIME))
         assertTrue(ungranted.hasCapability(PluginCapability.DECLARATIVE))
         val granted = plugin(record(), mcpContent)
-        assertTrue(granted.hasCapability(PluginCapability.MCP))
+        assertTrue(granted.hasCapability(PluginCapability.MCP_STDIO))
     }
 
     @Test
     fun declaredCapabilities_onlyListsDeclared() {
-        assertEquals(listOf(PluginCapability.MCP), declaredCapabilities(mcpContent))
+        assertEquals(listOf(PluginCapability.MCP_STDIO), declaredCapabilities(mcpContent))
         assertTrue(declaredCapabilities(PluginContent()).isEmpty())
     }
 

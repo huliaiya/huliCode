@@ -88,7 +88,7 @@ internal fun EditorTopBar(
         TopAppBar(
             title = {},
             colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
+                containerColor = com.hulicode.core.ui.topBarContainerColor(),
                 titleContentColor = MaterialTheme.colorScheme.onBackground
             ),
             navigationIcon = {

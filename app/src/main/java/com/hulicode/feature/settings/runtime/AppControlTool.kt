@@ -2135,7 +2135,7 @@ class AppControlTool @Inject constructor(
                     }
                 }
             })
-            put("note", "用 set_setting themePack.app/icons/editor/terminal/background/personalization 写包 key 应用到单槽位，写 builtin 恢复内置（personalization 写 builtin 把卡片/导航透明度、模糊、圆角、液态玻璃、导航风格、字体倍率恢复默认）；只有 pluginActive=true 的包可应用。personalization 槽位是主题包打包的个性化调节（透明度/圆角/液态玻璃/导航风格/明暗/配色方案/自定义四色/背景透明度/字体），应用时逐项落盘、未提供的项保持当前值。")
+            put("note", "用 set_setting themePack.app/icons/editor/terminal/background/personalization 写包 key 应用到单槽位，写 builtin 恢复内置（personalization 写 builtin 把卡片/导航透明度、模糊、圆角、液态玻璃、导航风格、字体倍率连同明暗/配色/自定义四色/背景不透明度恢复默认）；只有 pluginActive=true 的包可应用。personalization 槽位是主题包打包的个性化调节（透明度/圆角/液态玻璃/导航风格/明暗/配色方案/自定义四色/背景透明度/字体），应用时逐项落盘、未提供的项保持当前值。")
         })
     }
 

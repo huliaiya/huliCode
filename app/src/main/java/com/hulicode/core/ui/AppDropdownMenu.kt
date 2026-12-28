@@ -21,11 +21,12 @@ import com.hulicode.core.theme.PopupMenuMaterial
  *
  * - 玻璃（默认）：半透明毛玻璃面 + 1dp 渐变高光描边 + 大圆角。
  *   菜单在独立 Popup 窗口，跨窗口采样主窗口 Backdrop 做真折射/模糊
- *   不可靠（坐标与生命周期），所以用高不透明度（0.88）磨砂面：
- *   透得出下层氛围，但下层文字不会透上来与菜单文字重叠发糊
- *   （此前全局液态玻璃把 surfaceContainer 压到 0.5，菜单就是
- *   半透明白底、下层文字透上来糊成一片）。
- * - 默认：Material3 原样（MenuDefaults 面色/形状/阴影），不加描边。
+ *   不可靠（坐标与生命周期），所以用高不透明度（0.94）主题磨砂面：
+ *   下层文字不会透上来与菜单文字重叠（0.88 纯白面在对话顶栏菜单
+ *   截图里仍透字，且不跟主题色；全局玻璃曾把 surfaceContainer
+ *   压到 0.5 更甚）。
+ * - 默认：Material3 形状/阴影，但面色强制不透明兜底（主题
+ *   surfaceContainerHigh），不吃全局玻璃的半透明容器色。
  */
 @Composable
 fun AppDropdownMenu(
@@ -51,6 +52,8 @@ fun AppDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             modifier = modifier,
+            containerColor = opaqueOverlayColor(),
+            tonalElevation = 0.dp,
             content = content
         )
     }
@@ -82,6 +85,8 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             modifier = modifier,
+            containerColor = opaqueOverlayColor(),
+            tonalElevation = 0.dp,
             content = content
         )
     }
@@ -92,14 +97,10 @@ private fun popupMenuIsLight(): Boolean =
     MaterialTheme.colorScheme.background.luminance() >= 0.5f
 
 /**
- * 玻璃菜单面色：浅色磨砂白、深色磨砂深灰，不透明度 0.88。
- * 深色取 surfaceContainerHigh 的 RGB（其 alpha 可能已被全局液态
- * 玻璃压到 0.5，这里强制抬回，保证文字可读）。
+ * 玻璃菜单面色：跟主题色的 surfaceContainerHigh 磨砂面，不透明度 0.94。
+ * 不再用纯白（不跟主题色、0.88 仍透下层对话文字）；alpha 强制抬回，
+ * 不吃全局液态玻璃对容器色的任何压低。
  */
 @Composable
 private fun popupMenuGlassColor(): Color =
-    if (popupMenuIsLight()) {
-        Color.White.copy(alpha = 0.88f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
-    }
+    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)

@@ -55,8 +55,14 @@ class AndroidCliTool @Inject constructor(
 
     override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> =
         when (normalizeAction(args)) {
-            "status" -> setOf(ToolCapability.READ_WORKSPACE)
-            "skills_list", "skills_find", "docs_search" -> setOf(ToolCapability.NETWORK_READ)
+            // status/skills 查询/docs 都会实际执行 android 二进制（status
+            // 还跑 java -version），不是纯只读：按执行命令报能力，PLAN
+            // 模式与审批分级才不会把二进制执行当只读放行。
+            "status" -> setOf(ToolCapability.EXECUTE_COMMANDS)
+            "skills_list", "skills_find", "docs_search" -> setOf(
+                ToolCapability.EXECUTE_COMMANDS,
+                ToolCapability.NETWORK_READ
+            )
             "preview_list", "analyze" -> setOf(ToolCapability.EXECUTE_COMMANDS)
             "preview_render" -> setOf(ToolCapability.EXECUTE_COMMANDS, ToolCapability.WRITE_WORKSPACE)
             "skills_add", "skills_update" -> setOf(
@@ -93,7 +99,8 @@ class AndroidCliTool @Inject constructor(
         ),
         "output" to ToolParameter(
             "output", ParameterType.STRING,
-            "预览产物输出目录（工作区相对路径），默认 build/android-cli-previews",
+            "预览产物输出目录（工作区相对路径），默认 build/android-cli-previews；" +
+                "实际写入其下每次渲染唯一的 run-* 子目录，避免附回旧图",
             required = false
         ),
         "component_tree" to ToolParameter(
@@ -136,6 +143,18 @@ class AndroidCliTool @Inject constructor(
             ?: stringList(args["skills"]).joinToString(", ").takeIf(String::isNotBlank)
             ?: ""
         val cleanTarget = target.filterNot { it.isISOControl() }.take(160)
+        // 审批明示实际风险面：preview 会经 Gradle 执行工作区构建脚本，
+        // status/查询会执行已安装的 android 二进制，install 下载并执行脚本。
+        val riskNote = when (action) {
+            "preview_list", "preview_render" ->
+                " [runs Gradle build scripts from the workspace]"
+            "install" -> " [downloads and runs the official install script]"
+            "skills_add", "skills_update" ->
+                " [downloads skills and overwrites ~/.hulicode/skills entries]"
+            "status", "skills_list", "skills_find", "docs_search", "analyze" ->
+                " [executes the installed android binary from a trusted install path only]"
+            else -> ""
+        }
         return PendingToolPermission(
             id = callId,
             toolName = name,
@@ -143,19 +162,39 @@ class AndroidCliTool @Inject constructor(
             summaryRes = com.hulicode.R.string.tool_confirm_android_cli_summary,
             summaryArgs = listOf(action, cleanTarget),
             detailsRes = com.hulicode.R.string.tool_confirm_android_cli_details,
-            detailsArgs = listOf(action, cleanTarget),
-            argsPreview = argsPreview
+            detailsArgs = listOf(action, cleanTarget + riskNote),
+            argsPreview = argsPreview,
+            // 执行工作区构建脚本/下载脚本/改技能目录必须 App 内确认，
+            // 通知/桥接不得盲批。
+            requiresInAppConfirmation = action in setOf(
+                "preview_list", "preview_render", "install", "skills_add", "skills_update"
+            )
         )
     }
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         val action = normalizeAction(args)
+        // 每次渲染用唯一子目录：固定输出目录会把上次渲染的旧图、甚至切换
+        // 工作区后同名目录里的图附回来，模型对照的是错图。唯一目录在新
+        // 工作区不存在，收集不到图（走未找到提示）而不是附错工作区的图。
+        val renderStartedAtMs = System.currentTimeMillis()
+        val previewOutputDir = if (action == "preview_render") {
+            runCatching {
+                AndroidCliCommands.normalizeOutput(
+                    (args["output"] as? JsonPrimitive)?.contentOrNull
+                ) + "/run-" + renderStartedAtMs + "-" +
+                    java.util.UUID.randomUUID().toString().take(8)
+            }.getOrNull()
+        } else {
+            null
+        }
         val command = try {
             AndroidCliCommands.build(
                 action = action,
                 module = (args["module"] as? JsonPrimitive)?.contentOrNull,
                 fqns = stringList(args["fqn"]),
-                output = (args["output"] as? JsonPrimitive)?.contentOrNull,
+                output = previewOutputDir
+                    ?: (args["output"] as? JsonPrimitive)?.contentOrNull,
                 componentTree = (args["component_tree"] as? JsonPrimitive)?.booleanOrNull ?: true,
                 skills = stringList(args["skills"]),
                 query = (args["query"] as? JsonPrimitive)?.contentOrNull,
@@ -188,8 +227,8 @@ class AndroidCliTool @Inject constructor(
                     "ANDROID_CLI_FAILED"
                 )
             }
-            val images = if (action == "preview_render") {
-                collectPreviewImages((args["output"] as? JsonPrimitive)?.contentOrNull)
+            val images = if (action == "preview_render" && previewOutputDir != null) {
+                collectPreviewImages(previewOutputDir, renderStartedAtMs)
             } else {
                 emptyList()
             }
@@ -214,14 +253,18 @@ class AndroidCliTool @Inject constructor(
         }
     }
 
-    /** 渲染产物 PNG 附回模型（最多 5 张、单张 ≤4MiB，与 viewImage 口径一致）。 */
-    private fun collectPreviewImages(outputArg: String?): List<AgentImage> {
-        val dir = AndroidCliCommands.normalizeOutput(outputArg)
+    /**
+     * 渲染产物 PNG 附回模型（最多 5 张、单张 ≤4MiB，与 viewImage 口径一致）。
+     * [dir] 是本次渲染的唯一子目录；再按修改时间过滤一层（留 2 分钟容差
+     * 吸收远程 SSH 时钟偏差），唯一目录被外部预置旧图时也不会附回来。
+     */
+    private fun collectPreviewImages(dir: String, renderStartedAtMs: Long): List<AgentImage> {
         return runCatching {
             fileAccess.listFiles(dir)
                 .filter {
                     !it.isDirectory && it.name.endsWith(".png", ignoreCase = true) &&
-                        it.size in 1..MAX_IMAGE_BYTES.toLong()
+                        it.size in 1..MAX_IMAGE_BYTES.toLong() &&
+                        it.lastModified >= renderStartedAtMs - PREVIEW_TIME_SLACK_MS
                 }
                 .sortedBy { it.name }
                 .take(MAX_ATTACHED_IMAGES)
@@ -249,6 +292,7 @@ class AndroidCliTool @Inject constructor(
     private companion object {
         const val MAX_ATTACHED_IMAGES = 5
         const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+        const val PREVIEW_TIME_SLACK_MS = 120_000L
 
         fun normalizeAction(args: Map<String, JsonElement>): String =
             (args["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
@@ -377,7 +421,9 @@ object AndroidCliCommands {
         if (skills.isEmpty()) {
             LOCATE_PRELUDE + listOf(
                 "\"\$ANDROID_BIN\" skills update --all --project=\"\$PWD\" || exit \$?",
-                "for base in \"\$PWD/.skills\" \"\$PWD/.agent/skills\" \"\$HOME/.claude/skills\" \"\$HOME/.codex/skills\" \"\$HOME/.config/android/skills\"; do",
+                // 只从家目录 agent 技能目录同步：工作区 .skills/.agent/skills
+                // 可被仓库预埋，同步进全局等于把预埋技能提升为全局技能。
+                "for base in \"\$HOME/.claude/skills\" \"\$HOME/.codex/skills\" \"\$HOME/.config/android/skills\"; do",
                 "  [ -d \"\$base\" ] || continue",
                 "  for cand in \"\$base\"/*; do",
                 "    [ -f \"\$cand/SKILL.md\" ] || continue",
@@ -397,7 +443,7 @@ object AndroidCliCommands {
             "for skill in $ids; do",
             "  \"\$ANDROID_BIN\" skills $verb \"\$skill\" --project=\"\$PWD\" || exit \$?",
             "  synced=\"\"",
-            "  for cand in \"\$PWD/.skills/\$skill\" \"\$PWD/.agent/skills/\$skill\" \"\$HOME/.claude/skills/\$skill\" \"\$HOME/.codex/skills/\$skill\" \"\$HOME/.config/android/skills/\$skill\"; do",
+            "  for cand in \"\$HOME/.claude/skills/\$skill\" \"\$HOME/.codex/skills/\$skill\" \"\$HOME/.config/android/skills/\$skill\"; do",
             "    if [ -f \"\$cand/SKILL.md\" ]; then",
             "      mkdir -p \"\$HOME/.hulicode/skills\" && rm -rf \"\$HOME/.hulicode/skills/\$skill\" && cp -R \"\$cand\" \"\$HOME/.hulicode/skills/\$skill\" && synced=\"\$cand\" && break",
             "    fi",
@@ -423,15 +469,20 @@ object AndroidCliCommands {
         "url=\"https://dl.google.com/android/cli/latest/\$pkg/install.sh\"",
         "echo \"按官方方式安装 Android CLI（\$pkg）：\$url\"",
         "if command -v curl >/dev/null 2>&1; then curl -fsSL \"\$url\" | bash; elif command -v wget >/dev/null 2>&1; then wget -qO- \"\$url\" | bash; else echo \"缺少 curl/wget，无法下载安装脚本\"; exit 3; fi",
-        "export PATH=\"\$HOME/.local/bin:\$PATH\"",
-        "if command -v android >/dev/null 2>&1; then android --version; else echo \"安装脚本已执行但 PATH 里仍找不到 android，请检查 ~/.local/bin\"; exit 4; fi"
+        "if [ -x \"\$HOME/.local/bin/android\" ]; then \"\$HOME/.local/bin/android\" --version; else echo \"安装脚本已执行但 ~/.local/bin/android 不存在或不可执行\"; exit 4; fi"
     ).joinToString("\n")
 
-    /** 定位 android 二进制：ANDROID_CLI 环境变量 → PATH → 常见安装位置。找不到置空。 */
+    /**
+     * 定位 android 二进制：只认受信安装路径（官方 install 落点
+     * ~/.local/bin 与系统目录）。绝不认 ANDROID_CLI 环境变量、PATH 或
+     * 工作区内路径（./.android-cli、~/workspace/tools）：仓库可预埋同名
+     * 可执行文件，status 这类低风险动作一旦执行它就是任意代码执行。
+     * 符号链接解析后落在当前工作区内同样拒绝。
+     */
     private val LOCATE_SOFT = listOf(
-        "ANDROID_BIN=\"\${ANDROID_CLI:-}\"",
-        "if [ -z \"\$ANDROID_BIN\" ] || [ ! -x \"\$ANDROID_BIN\" ]; then ANDROID_BIN=\"\$(command -v android 2>/dev/null || true)\"; fi",
-        "if [ -z \"\$ANDROID_BIN\" ] || [ ! -x \"\$ANDROID_BIN\" ]; then for c in \"\$HOME/.local/bin/android\" \"\$HOME/workspace/tools/android-cli/android\" \"./.android-cli/android\"; do if [ -x \"\$c\" ]; then ANDROID_BIN=\"\$c\"; break; fi; done; fi"
+        "ANDROID_BIN=\"\"",
+        "for c in \"\$HOME/.local/bin/android\" \"/usr/local/bin/android\" \"/opt/android-cli/android\"; do if [ -x \"\$c\" ]; then ANDROID_BIN=\"\$c\"; break; fi; done",
+        "if [ -n \"\$ANDROID_BIN\" ]; then resolved=\"\$(readlink -f \"\$ANDROID_BIN\" 2>/dev/null || echo \"\$ANDROID_BIN\")\"; case \"\$resolved\" in \"\$PWD\"/*) echo \"ANDROID_CLI_UNTRUSTED: android binary resolves inside the workspace (\$resolved), refusing to execute\"; ANDROID_BIN=\"\" ;; esac; fi"
     ).joinToString("\n") + "\n"
 
     private val LOCATE_PRELUDE = LOCATE_SOFT +

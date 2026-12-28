@@ -9,7 +9,9 @@ import androidx.compose.foundation.gestures.animateTo
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -124,6 +126,9 @@ fun EndModalDrawer(
     gesturesEnabled: Boolean,
     drawerWidth: Dp,
     modifier: Modifier = Modifier,
+    // 读屏 pane 标题：各调用方传自己的（群聊管理/项目工具…），
+    // 此前硬编码「项目工具」，群聊抽屉也被读成项目工具。
+    paneTitle: String? = null,
     drawerContent: @Composable () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -142,7 +147,8 @@ fun EndModalDrawer(
         }
     }
     val scrimColor = DrawerDefaults.scrimColor
-    val paneTitleText = stringResource(R.string.project_tools_drawer_title)
+    val paneTitleText = paneTitle
+        ?: stringResource(R.string.project_tools_drawer_title)
 
     LaunchedEffect(state, widthPx) {
         if (widthPx > 0f) {
@@ -152,6 +158,15 @@ fun EndModalDrawer(
                     DrawerValue.Open at 0f
                 }
             )
+            // 旋转/分屏改变抽屉宽度后，关闭锚点随之变化，但当前 offset
+            // 仍停在旧宽度：新宽度更大时抽屉会露出一条。关闭态（目标
+            // 为 Closed 且 offset 未到新锚点）直接吸附到新关闭锚点。
+            val offset = state.anchored.offset
+            if (state.anchored.targetValue != DrawerValue.Open &&
+                !offset.isNaN() && offset < widthPx
+            ) {
+                state.anchored.snapTo(DrawerValue.Closed)
+            }
         }
     }
 
@@ -269,6 +284,10 @@ fun EndModalDrawer(
                     IntOffset((if (offset.isNaN()) widthPx else offset).roundToInt(), 0)
                 }
                 .width(drawerWidth)
+                .fillMaxHeight()
+                // 右抽屉此前无任何底色：全局玻璃/自定义背景下对话文字透上来重叠。
+                // 抽屉面永远不透明（与左抽屉同一口径）。
+                .background(drawerContainerColor())
                 .then(
                     if (settledClosed) {
                         Modifier.clearAndSetSemantics {}

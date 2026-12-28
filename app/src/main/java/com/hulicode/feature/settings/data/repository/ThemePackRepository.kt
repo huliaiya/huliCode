@@ -134,23 +134,29 @@ internal data class AppearanceConfiguration(
 ) {
     fun wholeThemePack(dynamicColorActive: Boolean): PreparedThemePack? {
         val appPack = selection.packs[ThemePackSlot.APP] ?: return null
-        if (dynamicColorActive || backgroundPath == null) return null
+        if (dynamicColorActive) return null
         // 整套 = App 配色来自该包、包提供的每个槽位都已选它、且没有任何槽位混入别的包。
         // 旧包不提供个性化等新槽位时不要求该槽位有选择，老整套包仍算整套。
+        // 背景不透明度只是可调数值（个性化 backgroundAlpha / 用户拖滑块都会改），
+        // 不参与整套判定，否则整套应用后调一下透明度就被误判成「自定义」；
+        // 包不提供背景图时也不要求有背景路径。
         if (ThemePackSlot.entries.any { slot ->
             val pack = selection.packs[slot]
             (pack != null && (pack.key != appPack.key || pack.revision != appPack.revision)) ||
                 (pack == null && appPack.spec.supplies(slot))
         }) return null
-        val opacity = selection.packs[ThemePackSlot.BACKGROUND]?.spec?.background?.opacity
-        return appPack.takeIf { backgroundAlpha == opacity }
+        return appPack
     }
 
     fun usesDefaultSources(dynamicColorActive: Boolean): Boolean =
         selection.packs.isEmpty() && !dynamicColorActive &&
-            AppThemePreset.findById(presetId).id == AppThemePreset.DEFAULT.id &&
+            mode == AppThemeMode.AUTO &&
+            (presetId == null || presetId == AppThemePreset.DEFAULT.id) &&
+            customPrimary == "#2563EB" && customSecondary == "#0284C7" &&
+            customTertiary == "#16A34A" && customBackground == "#F4F5F7" &&
             TerminalThemePreset.findById(terminalThemeId ?: TerminalThemePreset.FOLLOW_APP.id).id == TerminalThemePreset.FOLLOW_APP.id &&
             backgroundPath == null &&
+            backgroundAlpha == BackgroundSettingsRepository.DEFAULT_ALPHA &&
             cardAlpha == 1f && navBarAlpha == 1f && backgroundBlurDp == 0f &&
             cardCornerRadiusDp == 14f && !liquidGlassGlobal && navBarStyle == "DEFAULT" &&
             popupMenuMaterial == "GLASS" &&
@@ -428,25 +434,50 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         p.fontMode?.let { prefs[FONT_MODE_KEY] = it }
         p.fontScale?.let { prefs[FONT_SCALE_KEY] = it.coerceIn(0.85f, 1.3f) }
         p.lineHeightScale?.let { prefs[FONT_LINE_HEIGHT_SCALE_KEY] = it.coerceIn(0.9f, 1.5f) }
-        p.backgroundAlpha?.let { setBackgroundOpacity(prefs, it.coerceIn(0f, 0.2f)) }
+        // backgroundAlpha 只作用于个人背景图（见 ThemePackPersonalization 注释）：
+        // 不能写进主题包背景槽位的 opacity 覆盖包自带值，否则整套判定与包背景都被改掉。
+        p.backgroundAlpha?.let { prefs[BACKGROUND_ALPHA_KEY] = it.coerceIn(0f, 0.2f) }
+        // 生效优先级：主题包 App 色板 > 动态取色 > 配色方案/自定义四色。
+        // 同时应用 App 槽位时，包内 presetId / dynamicColor=true 不落盘，
+        // 免得日后移除 App 槽位时旧方案突然生效；四色只存下供日后切自定义时用。
+        val switchesToCustom = !appSlotApplied &&
+            (p.presetId == com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID ||
+                (p.presetId == null && p.customColors().isNotEmpty()))
+        if (switchesToCustom) {
+            // 切到自定义时包里没给的色位清回默认，不能启用用户此前存的旧四色凑数；
+            // preset=custom 且四色全缺时即整套回默认四色。
+            if (p.customPrimary == null) prefs.remove(CUSTOM_PRIMARY_KEY)
+            if (p.customSecondary == null) prefs.remove(CUSTOM_SECONDARY_KEY)
+            if (p.customTertiary == null) prefs.remove(CUSTOM_TERTIARY_KEY)
+            if (p.customBackground == null) prefs.remove(CUSTOM_BACKGROUND_KEY)
+        }
         p.customPrimary?.let { prefs[CUSTOM_PRIMARY_KEY] = it }
         p.customSecondary?.let { prefs[CUSTOM_SECONDARY_KEY] = it }
         p.customTertiary?.let { prefs[CUSTOM_TERTIARY_KEY] = it }
         p.customBackground?.let { prefs[CUSTOM_BACKGROUND_KEY] = it }
         when {
+            appSlotApplied -> Unit
             p.presetId != null -> prefs[THEME_PRESET_KEY] = p.presetId
-            // 只带自定义四色、没带 App 配色时切到自定义方案让四色生效；
-            // 同时应用 App 配色时以包的 App 色板为准，四色只存下供日后切自定义时用。
-            p.customColors().isNotEmpty() && !appSlotApplied ->
+            // 只带自定义四色、没带 App 配色时切到自定义方案让四色生效。
+            p.customColors().isNotEmpty() ->
                 prefs[THEME_PRESET_KEY] = com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID
         }
-        p.dynamicColor?.let { enabled ->
-            if (enabled && isDynamicColorSupported) prefs[DYNAMIC_COLOR_KEY] = true
-            else prefs.remove(DYNAMIC_COLOR_KEY)
+        when {
+            p.dynamicColor == true && !appSlotApplied && isDynamicColorSupported ->
+                prefs[DYNAMIC_COLOR_KEY] = true
+            p.dynamicColor == false -> prefs.remove(DYNAMIC_COLOR_KEY)
+            // 包明确给了配色方案/四色却没提动态取色时关掉动态取色，
+            // 否则方案落盘了却被莫奈取色盖住、看起来没生效。
+            !appSlotApplied && (p.presetId != null || p.customColors().isNotEmpty()) ->
+                prefs.remove(DYNAMIC_COLOR_KEY)
         }
     }
 
-    /** 个性化槽位恢复默认：清调节项回默认，不动明暗/配色方案/自定义四色（那是用户配色选择）。 */
+    /**
+     * 个性化槽位恢复默认：个性化段能打包的项全部清回默认——含明暗、配色方案、
+     * 动态取色、自定义四色与背景不透明度（个人值 + 主题包背景槽位覆盖值），
+     * 否则包写入的这些值在选「默认个性化」后仍残留生效。
+     */
     internal fun resetPersonalization(prefs: MutablePreferences) {
         prefs.remove(CARD_ALPHA_KEY)
         prefs.remove(NAV_BAR_ALPHA_KEY)
@@ -458,6 +489,19 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         prefs.remove(FONT_MODE_KEY)
         prefs.remove(FONT_SCALE_KEY)
         prefs.remove(FONT_LINE_HEIGHT_SCALE_KEY)
+        prefs.remove(THEME_MODE_KEY)
+        prefs.remove(DARK_THEME_KEY)
+        prefs.remove(THEME_PRESET_KEY)
+        prefs.remove(DYNAMIC_COLOR_KEY)
+        prefs.remove(CUSTOM_PRIMARY_KEY)
+        prefs.remove(CUSTOM_SECONDARY_KEY)
+        prefs.remove(CUSTOM_TERTIARY_KEY)
+        prefs.remove(CUSTOM_BACKGROUND_KEY)
+        prefs.remove(BACKGROUND_ALPHA_KEY)
+        val selection = readSelection(prefs)
+        if (selection.backgroundOpacity != null) {
+            writeSelection(prefs, selection.copy(backgroundOpacity = null))
+        }
     }
 
     /** 个人背景图是否被隐藏（图文件保留、只是不展示）；appControl 快照/写入共用。 */

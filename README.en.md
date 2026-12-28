@@ -47,7 +47,7 @@
 
 HuliCode is a universal AI coding agent that runs on Android, packing a full Linux development environment into your phone: it bundles an Alpine Linux container and terminal, and the AI agent can read and write files, run shell commands and run build tools, so writing, debugging and building all happen on-device. A remote SSH server can also serve as the execution backend, turning your phone into a mobile workstation for remote projects.
 
-There is nothing to set up beforehand: install the app, configure a model under Settings → AI Config → AI Vendors, and you can start coding — no computer, no environment to build yourself. HuliCode ships no models and locks you into no vendor: it supports the OpenAI / Anthropic / Gemini protocols plus custom providers. Sign in to a Huli Public Site account with GitHub or email to skip API keys entirely (500 requests / 5M tokens per day, resetting at Beijing midnight), or configure your own models, keys and endpoints.
+There is nothing to set up beforehand: install the app, configure a model under Settings → AI Config → AI Vendors, and you can start coding — no computer, no environment to build yourself. HuliCode ships no models and locks you into no vendor: it supports the OpenAI / Anthropic / Gemini protocols plus custom providers. The built-in Huli public gateway preset needs no sign-up, no sign-in and no API key (the gateway exposes a single free model), or configure your own models, keys and endpoints.
 
 ## Features
 
@@ -67,8 +67,8 @@ There is nothing to set up beforehand: install the app, configure a model under 
 
 ### Models & Providers
 
-- **Model-agnostic** — No bundled models and no vendor lock-in: Public Site account sign-in needs no key, or configure your own models, keys and endpoints
-- **Protocol support** — Compatible with the OpenAI / Anthropic / Gemini protocols, with the built-in Huli Public Site preset (GitHub/email account sign-in with no key to enter, 500 requests / 5M tokens per day, both sign-in methods linkable into one account; or join QQ group 992913382 for a key to add manually — see [Free Providers](https://huliaiya.github.io/huliCode/en/guide/free-providers)) and support for custom providers; model lists and pricing are customizable
+- **Model-agnostic** — No bundled models and no vendor lock-in: the public gateway free quota needs no sign-up or key, or configure your own models, keys and endpoints
+- **Protocol support** — Compatible with the OpenAI / Anthropic / Gemini protocols, with the built-in Huli public gateway preset (no sign-up, no sign-in, no API key; the gateway exposes a single free model — see [Free Providers](https://huliaiya.github.io/huliCode/en/guide/free-providers)) and support for custom providers; model lists and pricing are customizable
 - **Multiple keys** — Configure several keys per provider with sequential or round-robin rotation; reasoning effort is adjustable
 
 ### Development Environment
@@ -131,7 +131,7 @@ Requires JDK 17 and the Android SDK (compileSdk 36). From the repository root, `
 ## Known Limitations
 
 - Each release ships only arm64 and x86_64 APKs — no universal package; the wrong architecture will not install.
-- The Huli Public Site is a free service; quotas, model allowlists and availability may change with no long-term guarantee, and accounts currently have no self-service deletion or unlinking.
+- The Huli public gateway is a free service with no account system; it is rate-limited as a whole, and model availability and reply quality are not guaranteed.
 - The plugin system is a preview feature; enabling a plugin grants its declarative/runtime capabilities (including page host-bridge file and configuration access), so only install plugins you trust.
 
 ## Acknowledgements

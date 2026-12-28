@@ -21,3 +21,7 @@ val LocalBottomBarClearance = compositionLocalOf<Dp> { 0.dp }
  * 会被子栏吃穿，统一按 84dp 留。
  */
 val FloatingTabBarClearance: Dp = 84.dp
+
+/** 子导航留距（大字体版）：子胶囊高随 fontScale 放大，固定 84dp 在 1.6 倍字体下不够。 */
+fun floatingTabBarClearance(fontScale: Float): Dp =
+    54.dp * fontScale.coerceIn(1f, 1.6f) + 30.dp

@@ -34,6 +34,7 @@ internal fun PluginCapability.labelRes(): Int = when (this) {
     PluginCapability.RUNTIME -> R.string.plugins_capability_runtime
     PluginCapability.HOOK_TRANSFORM -> R.string.plugins_capability_hook_transform
     PluginCapability.MCP -> R.string.plugins_capability_mcp
+    PluginCapability.MCP_STDIO -> R.string.plugins_capability_mcp_stdio
     PluginCapability.MODEL_ACCESS -> R.string.plugins_capability_model_access
     PluginCapability.EXECUTION_BACKEND -> R.string.plugins_capability_execution_backend
     PluginCapability.WORKFLOW -> R.string.plugins_capability_workflow
@@ -54,6 +55,7 @@ internal fun PluginCapability.descRes(): Int = when (this) {
     PluginCapability.RUNTIME -> R.string.plugins_capability_runtime_desc
     PluginCapability.HOOK_TRANSFORM -> R.string.plugins_capability_hook_transform_desc
     PluginCapability.MCP -> R.string.plugins_capability_mcp_desc
+    PluginCapability.MCP_STDIO -> R.string.plugins_capability_mcp_stdio_desc
     PluginCapability.MODEL_ACCESS -> R.string.plugins_capability_model_access_desc
     PluginCapability.EXECUTION_BACKEND -> R.string.plugins_capability_execution_backend_desc
     PluginCapability.WORKFLOW -> R.string.plugins_capability_workflow_desc

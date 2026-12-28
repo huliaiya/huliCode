@@ -260,10 +260,13 @@ class McpConfigRepository @Inject constructor(
         return parse(globalState.value ?: DEFAULT_JSON, decryptSecrets = true)
     }
 
-    suspend fun getProjectServers(): List<McpServerConfig> {
-        val path = workspaceRepository.currentPath()
-        ensureProjectLoaded(path)
-        return parse(getProjectState(path).value ?: DEFAULT_JSON)
+    suspend fun getProjectServers(): List<McpServerConfig> =
+        getProjectServers(workspaceRepository.currentPath())
+
+    /** 按指定工作区路径读项目级配置：调用方先捕获路径再读，防切换工作区后读到另一项目。 */
+    suspend fun getProjectServers(workspacePath: String): List<McpServerConfig> {
+        ensureProjectLoaded(workspacePath)
+        return parse(getProjectState(workspacePath).value ?: DEFAULT_JSON)
     }
 
     /**
@@ -340,13 +343,16 @@ class McpConfigRepository @Inject constructor(
         getEffectiveEntries().map { it.server }
 
     /** 当前项目生效的合并条目（含来源作用域），供设置页列表标注使用。 */
-    suspend fun getEffectiveEntries(): List<McpServerEntry> {
-        val path = workspaceRepository.currentPath()
+    suspend fun getEffectiveEntries(): List<McpServerEntry> =
+        getEffectiveEntries(workspaceRepository.currentPath())
+
+    /** 按指定工作区路径读生效条目：与信任判定共用同一路径快照，防竞态串项目。 */
+    suspend fun getEffectiveEntries(workspacePath: String): List<McpServerEntry> {
         ensureGlobalLoaded()
-        ensureProjectLoaded(path)
+        ensureProjectLoaded(workspacePath)
         return merge(
             parse(globalState.value ?: DEFAULT_JSON, decryptSecrets = true),
-            parse(getProjectState(path).value ?: DEFAULT_JSON)
+            parse(getProjectState(workspacePath).value ?: DEFAULT_JSON)
         )
     }
 

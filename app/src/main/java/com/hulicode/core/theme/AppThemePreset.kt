@@ -314,11 +314,30 @@ private fun deriveSemanticColors(seed: AppThemeSeed, dark: Boolean): AppSemantic
     )
 }
 
-/** 该色作背景时，其上文字取近白还是近黑——按自身亮度判定，并混入主题色温以免出现纯黑白。 */
+/** WCAG 对比度（1~21），主题包导入校验与自定义配色推导共用。 */
+fun colorContrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance()
+    val lb = b.luminance()
+    return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+}
+
+/** 把颜色朝黑（浅底）或白（深底）逐步靠拢，直到与底色对比度达标，保留原色相。 */
+internal fun Color.ensureContrastOn(background: Color, minRatio: Float, dark: Boolean): Color {
+    if (colorContrastRatio(this, background) >= minRatio) return this
+    val target = if (dark) Color.White else Color.Black
+    var result = this
+    repeat(20) {
+        result = lerp(result, target, 0.18f)
+        if (colorContrastRatio(result, background) >= minRatio) return result
+    }
+    return target
+}
+
+/** 该色作背景时，其上文字取近白还是近黑——按实际对比度二选一，并混入主题色温以免出现纯黑白。 */
 private fun Color.contentColor(seed: AppThemeSeed, dark: Boolean): Color {
-    val light = if (dark) seed.onSurface else seed.surface
-    val deep = if (dark) seed.background else seed.onSurface
-    return if (luminance() > 0.45f) lerp(deep, this, 0.12f) else lerp(light, this, 0.08f)
+    val light = lerp(if (dark) seed.onSurface else seed.surface, this, 0.08f)
+    val deep = lerp(if (dark) seed.background else seed.onSurface, this, 0.12f)
+    return if (colorContrastRatio(deep, this) >= colorContrastRatio(light, this)) deep else light
 }
 
 /** 该色的容器底：向主题表面色靠拢，让状态色融进当前主题而不是突兀的独立色块。 */
@@ -379,15 +398,23 @@ fun customThemePreset(colors: CustomThemeColors): AppThemePreset {
         val bg = if (dark) darkBg else lightBg
         val surface = if (dark) lerp(bg, Color.White, 0.06f) else lerp(bg, Color.White, 0.65f)
         val onSurface = if (dark) Color(0xFFF2F5F9) else Color(0xFF14181F)
+        // 用户可能选与底色几乎同色的主色（如浅色下纯白）：推导时自动压深/提亮到
+        // 与卡面对比度 ≥3，保色相、防选中态与强调文字看不见；次要文字保 ≥4.5。
+        fun accent(color: Color): Color =
+            (if (dark) lerp(color, Color.White, 0.22f) else color)
+                .ensureContrastOn(surface, 3f, dark)
+                .ensureContrastOn(bg, 3f, dark)
         return AppThemeSeed(
-            primary = if (dark) lerp(primary, Color.White, 0.22f) else primary,
-            secondary = if (dark) lerp(secondary, Color.White, 0.22f) else secondary,
-            tertiary = if (dark) lerp(tertiary, Color.White, 0.22f) else tertiary,
+            primary = accent(primary),
+            secondary = accent(secondary),
+            tertiary = accent(tertiary),
             background = bg,
             surface = surface,
             surfaceVariant = lerp(surface, primary, if (dark) 0.14f else 0.08f),
             onSurface = onSurface,
-            onSurfaceVariant = lerp(onSurface, bg, 0.38f),
+            onSurfaceVariant = lerp(onSurface, bg, 0.38f)
+                .ensureContrastOn(bg, 4.5f, dark)
+                .ensureContrastOn(surface, 4.5f, dark),
             outline = lerp(onSurface, bg, 0.62f),
             outlineVariant = lerp(onSurface, bg, 0.82f)
         )

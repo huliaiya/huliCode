@@ -63,7 +63,8 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
-import com.hulicode.core.ui.navBarContainerColor
+import com.hulicode.core.ui.effectiveNavBarStyle
+import com.hulicode.core.ui.navBarBarContainerColor
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.ChevronLeft
@@ -137,9 +138,9 @@ internal fun BrowserTopBar(
         }
     }
 
-    val topBarStyle = LocalFloatingTabBarStyle.current
+    val topBarStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     Surface(
-        color = navBarContainerColor(topBarStyle, MaterialTheme.colorScheme.surface),
+        color = navBarBarContainerColor(topBarStyle, MaterialTheme.colorScheme.surface),
         tonalElevation = if (topBarStyle == FloatingTabBarStyle.LIQUID_GLASS) 0.dp else 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -184,7 +185,7 @@ internal fun BrowserTopBar(
                         .weight(1f)
                         .height(48.dp)
                         .clip(RoundedCornerShape(24.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f))
                         .then(
                             if (!isEditing) Modifier.semantics(mergeDescendants = true) {
                                 role = Role.Button
@@ -339,9 +340,9 @@ internal fun BrowserBottomBar(
     val (canGoBack, canGoForward, tabsCount, hasActiveSettings, embedded) = state
     // 表面材质跟随导航栏风格三选一：液态玻璃半透明白雾（网页透出），
     // MIUI 主题色微染面，默认实心 surface。
-    val barStyle = LocalFloatingTabBarStyle.current
+    val barStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     Surface(
-        color = navBarContainerColor(barStyle, MaterialTheme.colorScheme.surface),
+        color = navBarBarContainerColor(barStyle, MaterialTheme.colorScheme.surface),
         tonalElevation = if (barStyle == FloatingTabBarStyle.LIQUID_GLASS) 0.dp else 3.dp,
         modifier = Modifier.fillMaxWidth()
     ) {

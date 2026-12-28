@@ -48,6 +48,7 @@ import com.hulicode.core.ui.SelectionActionButton
 import com.hulicode.core.ui.SelectionActionIconButton
 import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.feature.agent.domain.mcp.McpProjectTrust
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpServerEntry
@@ -84,7 +85,7 @@ internal fun McpSection(
     onBatchDelete: (List<Pair<String, McpScope>>) -> Unit,
     onBatchSetEnabled: (List<Pair<String, McpScope>>, Boolean) -> Unit,
     onBatchReconnect: (List<String>) -> Unit,
-    onTrust: (String) -> Unit = {}
+    onTrust: (String, String) -> Unit = { _, _ -> }
 ) {
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var trustCandidate by remember { mutableStateOf<McpServerEntry?>(null) }
@@ -249,10 +250,62 @@ internal fun McpSection(
 
     trustCandidate?.let { entry ->
         val server = entry.server
-        val detail = if (server.isStdio) {
-            (listOf(server.command.orEmpty()) + server.args).joinToString(" ")
-        } else {
-            server.url.orEmpty()
+        // 信任审阅必须看全执行面：args 逐项加引号（边界不可伪造）、
+        // env/headers 只报键名、OAuth 报 clientId/授权服务器/scope、
+        // 明文 http 与私网端点明示警告。此前只拼 command+args 一行或裸
+        // URL，env 注入与 OAuth 授权面完全不可见，等于盲批。
+        fun quoted(value: String): String =
+            McpProjectTrust.quoteForApproval(value)
+        val detail = buildString {
+            if (server.isStdio) {
+                append("command: ").append(quoted(server.command.orEmpty()))
+                append("\nargs[").append(server.args.size).append("]: ")
+                append(
+                    if (server.args.isEmpty()) "(none)"
+                    else server.args.joinToString(" ") { quoted(it) }
+                )
+            } else {
+                val uri = runCatching { java.net.URI(server.url.orEmpty()) }.getOrNull()
+                val safeUrl = if (uri?.host != null) {
+                    val port = if (uri.port >= 0) ":${uri.port}" else ""
+                    "${uri.scheme}://${uri.host}$port${uri.rawPath.orEmpty()}"
+                } else {
+                    server.url.orEmpty().substringBefore('?').substringBefore('#')
+                }
+                append("url: ").append(quoted(safeUrl))
+                append("\ntransport: ").append(server.type.name)
+                McpProjectTrust.httpUrlWarnings(server.url.orEmpty()).forEach {
+                    append("\nWARNING: ").append(it)
+                }
+            }
+            if (server.env.isNotEmpty()) {
+                append("\nenv keys: ")
+                    .append(server.env.keys.joinToString(", ") { quoted(it) })
+            }
+            if (server.headers.isNotEmpty()) {
+                append("\nheader keys: ")
+                    .append(server.headers.keys.joinToString(", ") { quoted(it) })
+            }
+            server.auth?.let { auth ->
+                append("\nauth: oauth")
+                auth.clientId?.takeIf { it.isNotBlank() }?.let {
+                    append("\nauth clientId: ").append(quoted(it))
+                }
+                auth.authServer?.takeIf { it.isNotBlank() }?.let {
+                    append("\nauth server: ").append(quoted(it))
+                    McpProjectTrust.httpUrlWarnings(it).forEach { warning ->
+                        append("\nWARNING: auth server ").append(warning)
+                    }
+                }
+                auth.scopes?.takeIf { it.isNotEmpty() }?.let { scopes ->
+                    append("\nauth scopes[").append(scopes.size).append("]: ")
+                        .append(scopes.joinToString(", ") { quoted(it) })
+                }
+            }
+            if (server.disabledTools.isNotEmpty()) {
+                append("\ndisabledTools[").append(server.disabledTools.size).append("]: ")
+                    .append(server.disabledTools.sorted().joinToString(", ") { quoted(it) })
+            }
         }
         AlertDialog(
             onDismissRequest = { trustCandidate = null },
@@ -269,7 +322,7 @@ internal fun McpSection(
             confirmButton = {
                 TextButton(onClick = {
                     trustCandidate = null
-                    onTrust(server.name)
+                    onTrust(server.name, McpProjectTrust.fingerprint(server))
                 }) { Text(stringResource(R.string.mcp_trust_confirm)) }
             },
             dismissButton = {

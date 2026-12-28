@@ -71,10 +71,10 @@ To protect server-side prompt caching and keep a session consistent, **one key i
 
 **Failover**:
 
-- `Switch threshold`: how many consecutive failures of the same key trigger a switch, default 2.
+- No failure threshold: a response whose status code is configured for failover (default `401,402,403,429`) switches to the next key immediately.
 - `Cooldown`: how long a switched-away key waits before re-joining the candidate pool, default 5 minutes; can also be disabled.
 
-Only errors that indicate **the key itself is the problem** count as failures — auth failure, insufficient permission, rate limiting, or exhausted balance/quota. Server 5xx, timeouts and network issues can't be fixed by switching keys, so they don't consume the failure count or wrongly put a healthy key into cooldown. When a switch actually happens, the error message ends with "Switched to key N/M, retry".
+Only errors that indicate **the key itself is the problem** trigger a switch — auth failure, insufficient permission, rate limiting, or exhausted balance/quota. Server 5xx, timeouts and network issues can't be fixed by switching keys, so they don't wrongly put a healthy key into cooldown. When a switch actually happens, the error message ends with "Switched to key N/M, retry".
 
 After an app restart, key selection returns to the first key and cooldown records are cleared.
 

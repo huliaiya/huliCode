@@ -350,6 +350,18 @@ class RemoteSshConnection @Inject constructor(
     private suspend fun disconnectInternal() {
         FileLogger.d(TAG, "开始清理旧 SSH 连接")
         val hadClient = sshClient != null
+        // 断开/换服前尽力删除远程 ~/.hulicode 下注入的 git 凭据文件：
+        // 此前只清本地记录，令牌（仅混淆编码）长期驻留在服务器上，
+        // 断开后仍可被服务器上任意进程解码使用。连接已死时跳过（删不掉
+        // 也不能卡住断开流程），超时同样放弃并记录。
+        if (hadClient && gitCredentialWorkspaceRoots.isNotEmpty() && isConnected()) {
+            val removed = withTimeoutOrNull(5_000L) {
+                runCatching { gitCredentials.remove() }.getOrDefault(false)
+            }
+            if (removed != true) {
+                FileLogger.w(TAG, "断开前删除远程 git 凭据未确认成功，服务器上可能仍驻留凭据文件")
+            }
+        }
         keepaliveJob?.cancel()
         keepaliveJob = null
         connectionGeneration++

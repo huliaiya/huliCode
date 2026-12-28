@@ -94,7 +94,14 @@ internal class RemoteGitCredentials(
                 connection.withSftpChannel { sftp ->
                     listOf("gitconfig.credential", "git-credentials", "git-credential-hulicode").forEach { name ->
                         val path = "$hulicodeDir/$name"
-                        if (sftp.statExistence(path) != null) sftp.rm(path)
+                        if (sftp.statExistence(path) != null) {
+                            // 先覆写再删：直接 rm 后内容仍可能留在服务器
+                            // 文件系统空闲块里被恢复，凭据文件尤其如此。
+                            runCatching {
+                                fileWriter.write(sftp, path, ByteArray(0))
+                            }
+                            sftp.rm(path)
+                        }
                     }
                 }
                 FileLogger.i(TAG, "已撤销远程 git 凭据注入")

@@ -371,7 +371,7 @@ class SettingsViewModel @Inject constructor(
     fun clearMcpAuthState() = mcpHolder.clearMcpAuthState()
     fun reloadMcp() = mcpHolder.reloadMcp()
     fun reloadMcpServer(name: String) = mcpHolder.reloadMcpServer(name)
-    fun trustMcpServer(name: String) = mcpHolder.trustMcpServer(name)
+    fun trustMcpServer(name: String, fingerprint: String? = null) = mcpHolder.trustMcpServer(name, fingerprint)
     fun getMcpServerTools(serverName: String?): List<McpToolDescriptor> = mcpHolder.getMcpServerTools(serverName)
 
     // ── 技能与子代理 ──

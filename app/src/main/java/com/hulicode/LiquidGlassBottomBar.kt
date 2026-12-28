@@ -142,9 +142,11 @@ internal fun LiquidGlassBottomBar(
     val isLightTheme = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     val accentColor = MaterialTheme.colorScheme.primary
     // 只做低透明提亮，折射的背景要透出来；0.55 白雾会整块发白。
+    // 导航透明度对液态主栏生效（此前滑杆只影响默认/MIUI 胶囊）。
+    val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
     val containerColor =
-        if (isLightTheme) Color.White.copy(0.28f)
-        else Color.Black.copy(0.32f)
+        if (isLightTheme) Color.White.copy(0.28f * navAlpha)
+        else Color.Black.copy(0.32f * navAlpha)
     val contentColor = MaterialTheme.colorScheme.onSurface
     val barHeight = liquidGlassBottomBarHeight(LocalDensity.current.fontScale)
     val sliderHeight = barHeight - 8.dp
@@ -400,8 +402,8 @@ internal fun LiquidGlassBottomBar(
                         onDrawSurface = {
                             val progress = dampedDragAnimation.pressProgress
                             drawRect(
-                                if (isLightTheme) Color.White.copy(0.35f)
-                                else Color.White.copy(0.1f),
+                                if (isLightTheme) Color.White.copy(0.35f * navAlpha)
+                                else Color.White.copy(0.1f * navAlpha),
                                 alpha = 1f - progress
                             )
                             drawRect(Color.Black.copy(alpha = 0.03f * progress))
