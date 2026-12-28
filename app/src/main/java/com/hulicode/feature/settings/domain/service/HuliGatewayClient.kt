@@ -854,10 +854,14 @@ class HuliGatewayClient(
             return all.map { normalizeGatewayUrl(it) }.filter { it.isNotEmpty() }.distinct()
         }
 
-        private val IPV4_DNS = okhttp3.Dns { hostname ->
-            val all = okhttp3.Dns.SYSTEM.lookup(hostname)
-            val v4 = all.filterIsInstance<java.net.Inet4Address>()
-            if (v4.isNotEmpty()) v4 else all
+        // OkHttp 4.12 的 Dns 是普通 Kotlin interface（非 fun interface），
+        // 不能 SAM 构造，必须 object 实现。
+        private val IPV4_DNS = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                val all = okhttp3.Dns.SYSTEM.lookup(hostname)
+                val v4 = all.filterIsInstance<java.net.Inet4Address>()
+                return if (v4.isNotEmpty()) v4 else all
+            }
         }
 
         private fun buildClient(route: Route): OkHttpClient {
