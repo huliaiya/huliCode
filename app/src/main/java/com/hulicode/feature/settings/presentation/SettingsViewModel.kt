@@ -448,6 +448,8 @@ class SettingsViewModel @Inject constructor(
 
     /** 当前激活本地容器是否已安装就绪（IO 线程调用，见 ContainerSettingsStateHolder）。 */
     fun isActiveContainerInstalled(): Boolean = containerHolder.isActiveContainerInstalled()
+
+    fun activeContainerRootfsPath(): String = containerHolder.activeContainerRootfsPath()
     val remoteConnections: StateFlow<List<RemoteConnection>> get() = containerHolder.remoteConnections
     fun reconnectSsh() = containerHolder.reconnectSsh()
     fun setActiveContainerProfile(id: String) = containerHolder.setActiveContainerProfile(id)

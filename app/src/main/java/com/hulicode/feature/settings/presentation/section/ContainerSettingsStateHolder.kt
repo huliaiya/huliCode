@@ -162,6 +162,17 @@ class ContainerSettingsStateHolder @Inject constructor(
         return runCatching { containerInstaller.isInstalledFor(profile) }.getOrDefault(false)
     }
 
+    /**
+     * 当前激活本地容器的 rootfs 宿主路径（首页按此识别该容器的进程树、
+     * 统计容器内部占用）。路径规则只在 [ContainerInstaller] 维护一处。
+     */
+    fun activeContainerRootfsPath(): String {
+        val profile = runCatching { profiles.value }.getOrNull()
+            ?.firstOrNull { it.id == _activeProfileId.value }
+            ?: ContainerProfile.BUILTIN_ALPINE
+        return containerInstaller.rootfsDirFor(profile).absolutePath
+    }
+
     /** 顶栏连接失败时的「重连」：立即尝试一次，失败后保持 FAILED 供再次点击。 */
     fun reconnectSsh() {
         remoteSshConnection.clearHostKeyDismissal()

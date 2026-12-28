@@ -83,4 +83,4 @@ Backups save font mode, size and line-height settings; the custom font file itse
 
 - Appearance order: Light/Dark, Color scheme, Navigation bar style, Fonts, Personalization (theme packs).
 - UI languages: Chinese and English only.
-- Home shows today's free model quota, container/SSH status (CPU / memory / load), and the 3 most recent sessions (tap to open).
+- Home shows today's free model quota, container/SSH status (the local container shows CPU / memory used by processes inside the container, 0 when it is not running; SSH shows remote load / memory / CPU), and the 3 most recent sessions (tap to open).

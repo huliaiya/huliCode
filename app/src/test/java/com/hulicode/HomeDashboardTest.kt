@@ -2,7 +2,6 @@ package com.hulicode
 
 import com.hulicode.feature.agent.domain.model.ChatSession
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class HomeDashboardTest {
@@ -32,10 +31,10 @@ class HomeDashboardTest {
     }
 
     @Test
-    fun process_cpu_ticks_parse_comm_with_spaces_and_parens() {
-        // comm 含空格与括号；utime=120、stime=30。
-        val stat = "123 (proot (worker) x) S 1 2 3 4 5 6 7 8 9 10 120 30 0 0"
-        assertEquals(150L, parseProcessCpuTicks(stat))
-        assertNull(parseProcessCpuTicks("garbage"))
+    fun container_memory_format_shows_absolute_value() {
+        // 空闲容器内存是几十 MB 量级，绝对值能看出是容器内部占用而非整机百分比。
+        assertEquals("0 MB", formatMemoryBytes(0))
+        assertEquals("45 MB", formatMemoryBytes(45L * 1024 * 1024))
+        assertEquals("1.5 GB", formatMemoryBytes(1536L * 1024 * 1024))
     }
 }

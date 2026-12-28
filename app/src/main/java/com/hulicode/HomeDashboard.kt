@@ -2,10 +2,6 @@ package com.hulicode
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Process
-import android.os.SystemClock
-import android.system.Os
-import android.system.OsConstants
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -43,12 +39,11 @@ import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.RemoteSystemStatsViewModel
 import com.hulicode.feature.execution.domain.ConnectionState
+import com.hulicode.feature.execution.domain.ContainerProcessStats
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.execution.domain.ExecutionMode
 import com.hulicode.feature.execution.domain.RemoteSystemStats
-import com.hulicode.feature.execution.domain.RemoteSystemStatsParser
 import com.hulicode.feature.settings.presentation.SettingsViewModel
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -57,7 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-/** 首页执行环境卡：本地容器显示容器与本机 CPU/内存/负载，SSH 显示连接状态与远端占用。 */
+/** 首页执行环境卡：本地容器显示容器内部 CPU/内存占用，SSH 显示连接状态与远端占用。 */
 @Composable
 internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
     val executionMode by settingsViewModel.executionMode.collectAsStateWithLifecycle()
@@ -68,22 +63,37 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
     val isSsh = activeBackend.id == ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
         executionMode == ExecutionMode.REMOTE_SSH
     val remoteStats by hiltViewModel<RemoteSystemStatsViewModel>().stats.collectAsStateWithLifecycle()
-    val localStats = rememberLocalSystemStats(enabled = !isSsh)
+    val isBuiltinLocal = activeBackend.id ==
+        ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
     // 本地容器真实安装状态：此前绿点无条件亮、文案恒「本地容器」，未安装/已重置也显示就绪。
     var containerInstalled by remember(activeProfileId, activeBackend.id) {
         mutableStateOf<Boolean?>(null)
+    }
+    // 当前容器 rootfs 路径：容器内部占用按此识别该容器的进程树。
+    var containerRootfsPath by remember(activeProfileId, activeBackend.id) {
+        mutableStateOf<String?>(null)
     }
     var containerResumeTick by remember { mutableStateOf(0) }
     LifecycleResumeEffect(Unit) { containerResumeTick++; onPauseOrDispose { } }
     LaunchedEffect(isSsh, activeProfileId, activeBackend.id, containerResumeTick) {
         if (isSsh) {
             containerInstalled = null
+            containerRootfsPath = null
             return@LaunchedEffect
         }
-        containerInstalled = withContext(Dispatchers.IO) {
-            settingsViewModel.isActiveContainerInstalled()
+        val (installed, rootfsPath) = withContext(Dispatchers.IO) {
+            settingsViewModel.isActiveContainerInstalled() to
+                settingsViewModel.activeContainerRootfsPath()
         }
+        containerInstalled = installed
+        containerRootfsPath = rootfsPath
     }
+    // 只在内置本地容器已安装时采样容器内部占用；未安装/插件后端不显示
+    // 占用行，更不拿宿主整机占用冒充容器占用。
+    val containerStats = rememberContainerStats(
+        enabled = !isSsh && isBuiltinLocal && containerInstalled == true,
+        rootfsPath = containerRootfsPath
+    )
 
     DashboardCard(
         title = stringResource(
@@ -112,8 +122,6 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
         } else {
             val profileName = profiles.firstOrNull { it.id == activeProfileId }?.name
                 ?.takeIf { it.isNotBlank() } ?: activeBackend.displayName
-            val isBuiltinLocal = activeBackend.id ==
-                ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
             StatusLine(
                 label = profileName,
                 value = stringResource(
@@ -129,11 +137,15 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
                     else -> containerInstalled
                 }
             )
-            val stats = localStats
-            when {
-                stats == null -> DashboardLine(stringResource(R.string.home_stats_sampling))
-                stats.isEmpty -> DashboardLine(stringResource(R.string.home_stats_unavailable))
-                else -> LocalStatsLine(stats)
+            if (isBuiltinLocal && containerInstalled != false) {
+                val stats = containerStats
+                when {
+                    stats == null ->
+                        DashboardLine(stringResource(R.string.home_stats_sampling))
+                    stats.isEmpty ->
+                        DashboardLine(stringResource(R.string.home_stats_unavailable))
+                    else -> ContainerStatsLine(stats)
+                }
             }
         }
     }
@@ -151,23 +163,47 @@ private fun StatsLines(stats: RemoteSystemStats) {
     )
 }
 
-/** 本地占用采样结果：任一项读不到只缺该项，不整卡卡在采样中。 */
-private data class LocalSystemStats(
-    val load1: Float? = null,
-    val memoryUsedPercent: Int? = null,
+/**
+ * 容器内部占用采样结果：内存为容器进程树 RSS 合计（百分比占设备总内存，
+ * 容器无限额只能以整机为参照），CPU 为容器进程树占整机全部核心的百分比。
+ * 任一项读不到只缺该项，不整卡卡在采样中；容器未运行是 0，不是无数据。
+ */
+private data class ContainerStats(
+    val memoryBytes: Long? = null,
+    val memoryPercent: Int? = null,
     val cpuUsedPercent: Int? = null
 ) {
-    val isEmpty: Boolean get() = load1 == null && memoryUsedPercent == null && cpuUsedPercent == null
+    val isEmpty: Boolean get() = memoryBytes == null && cpuUsedPercent == null
 }
 
 @Composable
-private fun LocalStatsLine(stats: LocalSystemStats) {
+private fun ContainerStatsLine(stats: ContainerStats) {
     val parts = listOfNotNull(
-        stats.load1?.let { stringResource(R.string.home_stats_load, it) },
-        stats.memoryUsedPercent?.let { stringResource(R.string.home_stats_memory, it) },
+        stats.memoryBytes?.let { bytes ->
+            val percent = stats.memoryPercent
+            if (percent != null) {
+                stringResource(
+                    R.string.home_container_memory,
+                    formatMemoryBytes(bytes),
+                    percent
+                )
+            } else {
+                stringResource(R.string.home_container_memory_no_percent, formatMemoryBytes(bytes))
+            }
+        },
         stats.cpuUsedPercent?.let { stringResource(R.string.home_stats_cpu, it) }
     )
     DashboardLine(parts.joinToString(" · "))
+}
+
+/** 容器内存绝对值：空闲容器只有几十 MB，只显示百分比会恒为 0% 看不出真假。 */
+internal fun formatMemoryBytes(bytes: Long): String {
+    val mb = bytes.coerceAtLeast(0L) / (1024.0 * 1024.0)
+    return if (mb < 1024.0) {
+        String.format(Locale.US, "%.0f MB", mb)
+    } else {
+        String.format(Locale.US, "%.1f GB", mb / 1024.0)
+    }
 }
 
 /** 首页最近会话卡：当前工作区最近更新的 3 个根会话，点按打开。 */
@@ -222,167 +258,71 @@ internal fun selectRecentSessions(sessions: List<ChatSession>): List<ChatSession
         .take(3)
 
 /**
- * 本地容器与宿主同机：逐项采样 CPU/内存/负载，首页可见且前台期间每 5 秒刷新。
+ * 采样当前容器内部占用：聚合该容器 proot/tawcroot 进程树（见
+ * [ContainerProcessStats]），首页可见且前台期间每 5 秒刷新。
  *
- * 部分机型限制普通应用读 /proc/stat、/proc/loadavg，旧实现任一文件读不到
- * 就整轮丢弃且三项齐全才显示，于是永久停在「正在采样」。现在逐文件独立读，
- * 内存退回 ActivityManager，CPU 退回本 UID 进程（含容器子进程）累计时间差，
- * 负载读不到就只缺负载一项。
+ * 此前显示宿主整机 /proc/meminfo 与 /proc/stat 百分比，容器没运行也显示
+ * 内存 68% / CPU 56%。现在内存是容器进程树 RSS 合计、CPU 是容器进程树
+ * 累计时间差，容器未运行即 0；读不到 /proc 时显示无法采集，不回退宿主数。
  */
 @Composable
-private fun rememberLocalSystemStats(enabled: Boolean): LocalSystemStats? {
+private fun rememberContainerStats(enabled: Boolean, rootfsPath: String?): ContainerStats? {
     val context = LocalContext.current
-    var stats by remember { mutableStateOf<LocalSystemStats?>(null) }
-    // 首页不可见（切 tab/退后台）时暂停采样省电：此前 LaunchedEffect 在组合中
-    // 每 2 秒全量扫 /proc，页面不在前台也持续耗电。
+    var stats by remember(rootfsPath) { mutableStateOf<ContainerStats?>(null) }
+    // 首页不可见（切 tab/退后台）时暂停采样省电。
     var resumed by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         resumed = true
         onPauseOrDispose { resumed = false }
     }
-    LaunchedEffect(enabled, resumed) {
+    LaunchedEffect(enabled, rootfsPath, resumed) {
         if (!resumed) return@LaunchedEffect
-        if (!enabled) {
+        if (!enabled || rootfsPath.isNullOrBlank()) {
             stats = null
             return@LaunchedEffect
         }
-        var prevSystemCpu: RemoteSystemStatsParser.CpuTimes? = null
-        var prevProcessCpu: ProcessCpuSample? = null
+        val totalMemBytes = withContext(Dispatchers.IO) { deviceTotalMemBytes(context) }
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val ticksPerSecond = ContainerProcessStats.clockTicksPerSecond()
+        var prev: ContainerProcessStats.Snapshot? = null
         var first = true
         while (isActive) {
-            val snapshot = withContext(Dispatchers.IO) { readLocalSnapshot(context) }
-            val systemCpu = snapshot.stat?.let { RemoteSystemStatsParser.parseCpuTimes(it) }
-            val systemPercent = if (systemCpu != null && prevSystemCpu != null) {
-                RemoteSystemStatsParser.cpuUsedPercent(prevSystemCpu!!, systemCpu)
+            val snapshot = withContext(Dispatchers.IO) {
+                ContainerProcessStats.sample(rootfsPath)
+            }
+            if (snapshot == null) {
+                // /proc 读不到：明确无法采集，不拿宿主整机占用冒充容器占用。
+                stats = ContainerStats()
             } else {
-                null
+                val cpuPercent = prev?.let {
+                    ContainerProcessStats.cpuUsedPercent(it, snapshot, cores, ticksPerSecond)
+                }
+                prev = snapshot
+                stats = ContainerStats(
+                    memoryBytes = snapshot.rssBytes,
+                    memoryPercent = totalMemBytes?.takeIf { it > 0 }?.let { total ->
+                        (snapshot.rssBytes * 100.0 / total).toInt().coerceIn(0, 100)
+                    },
+                    cpuUsedPercent = cpuPercent
+                )
             }
-            if (systemCpu != null) prevSystemCpu = systemCpu
-            val processPercent = if (snapshot.processCpuTicks != null && prevProcessCpu != null) {
-                processCpuPercent(prevProcessCpu!!, snapshot)
-            } else {
-                null
-            }
-            if (snapshot.processCpuTicks != null) {
-                prevProcessCpu = ProcessCpuSample(snapshot.processCpuTicks, snapshot.elapsedMs)
-            }
-            val memory = snapshot.meminfo?.let {
-                RemoteSystemStatsParser.parseMemoryUsedPercent(it)
-            } ?: snapshot.memoryUsedPercent
-            val load1 = snapshot.loadavg?.let { RemoteSystemStatsParser.parseLoad1(it) }
-            val cpuPercent = systemPercent ?: processPercent
-            // 首轮 CPU 还没有差值：先把内存/负载显示出来，短等一轮补 CPU，
-            // 不让整卡停在采样提示。
-            stats = LocalSystemStats(load1, memory, cpuPercent)
-            // 5 秒一轮足够看趋势；2 秒全量采样对电量不友好。
-            delay(if (first && cpuPercent == null) 500L else 5_000L)
+            // 首轮 CPU 还没有差值：先把内存显示出来，短等一轮补 CPU，
+            // 不让整卡停在采样提示。5 秒一轮足够看趋势。
+            delay(if (first && stats?.cpuUsedPercent == null && snapshot != null) 500L else 5_000L)
             first = false
         }
     }
     return stats
 }
 
-private data class ProcessCpuSample(val ticks: Long, val elapsedMs: Long)
-
-private data class LocalSnapshot(
-    val loadavg: String?,
-    val meminfo: String?,
-    val stat: String?,
-    val memoryUsedPercent: Int?,
-    val processCpuTicks: Long?,
-    val elapsedMs: Long
-)
-
-private fun readLocalSnapshot(context: Context): LocalSnapshot {
-    // 只读需要的行并有界：/proc/stat、meminfo 整文件读入每轮都浪费 IO。
-    fun readLines(path: String, maxLines: Int): String? = runCatching {
-        File(path).bufferedReader().use { reader ->
-            buildString {
-                repeat(maxLines) {
-                    val line = reader.readLine() ?: return@buildString
-                    appendLine(line)
-                }
-            }
-        }
-    }.getOrNull()
-    val stat = readLines("/proc/stat", 1)
-    return LocalSnapshot(
-        loadavg = readLines("/proc/loadavg", 1),
-        // MemTotal/MemAvailable/MemFree/Buffers/Cached 都在前几行。
-        meminfo = readLines("/proc/meminfo", 8),
-        stat = stat,
-        memoryUsedPercent = activityManagerMemoryPercent(context),
-        // 系统 CPU 可读时不扫全部 /proc/<pid>（最耗电的一步），仅作兜底。
-        processCpuTicks = if (stat?.startsWith("cpu ") == true) null else ownUidCpuTicks(),
-        elapsedMs = SystemClock.elapsedRealtime()
-    )
-}
-
-private fun activityManagerMemoryPercent(context: Context): Int? = runCatching {
+/** 设备总内存（仅作容器内存百分比的分母，容器本身无限额）。 */
+private fun deviceTotalMemBytes(context: Context): Long? = runCatching {
     val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         ?: return null
     val info = ActivityManager.MemoryInfo()
     manager.getMemoryInfo(info)
-    if (info.totalMem <= 0) return null
-    val used = (info.totalMem - info.availMem).coerceIn(0L, info.totalMem)
-    ((used * 100 + info.totalMem / 2) / info.totalMem).toInt()
+    info.totalMem.takeIf { it > 0 }
 }.getOrNull()
-
-/**
- * 本 UID 全部进程的 utime+stime（ticks）：容器命令是同 UID 子进程，一并计入。
- * /proc 进程目录读不到时退回主进程累计 CPU 时间，至少有数可显。
- */
-private fun ownUidCpuTicks(): Long? {
-    val uid = Process.myUid()
-    var total = 0L
-    var found = false
-    runCatching {
-        File("/proc").listFiles()?.forEach { dir ->
-            if (!dir.name.all { it.isDigit() }) return@forEach
-            val status = runCatching { File(dir, "status").readText() }.getOrNull()
-                ?: return@forEach
-            val processUid = status.lineSequence()
-                .firstOrNull { it.startsWith("Uid:") }
-                ?.trim()?.split(Regex("\\s+"))?.getOrNull(1)?.toIntOrNull()
-            if (processUid != uid) return@forEach
-            val stat = runCatching { File(dir, "stat").readText() }.getOrNull()
-                ?: return@forEach
-            parseProcessCpuTicks(stat)?.let {
-                total += it
-                found = true
-            }
-        }
-    }
-    if (found) return total
-    val ticksPerSecond = clockTicksPerSecond()
-    return runCatching { Process.getElapsedCpuTime() * ticksPerSecond / 1_000L }.getOrNull()
-}
-
-/** /proc/<pid>/stat 的 utime+stime：comm 可能含空格/括号，从最后一个右括号后数。 */
-internal fun parseProcessCpuTicks(stat: String): Long? {
-    val rest = stat.substringAfterLast(") ", missingDelimiterValue = "")
-    if (rest.isEmpty()) return null
-    val fields = rest.trim().split(Regex("\\s+"))
-    // 右括号后首字段是 state（总第 3 字段），utime/stime 为总第 14/15 字段。
-    val utime = fields.getOrNull(11)?.toLongOrNull() ?: return null
-    val stime = fields.getOrNull(12)?.toLongOrNull() ?: return null
-    return utime + stime
-}
-
-private fun processCpuPercent(prev: ProcessCpuSample, snapshot: LocalSnapshot): Int? {
-    val ticks = snapshot.processCpuTicks ?: return null
-    val elapsedMs = snapshot.elapsedMs - prev.elapsedMs
-    val deltaTicks = ticks - prev.ticks
-    if (elapsedMs <= 0 || deltaTicks < 0) return null
-    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-    val capacityTicks = elapsedMs * clockTicksPerSecond() * cores / 1_000.0
-    if (capacityTicks <= 0) return null
-    return (deltaTicks * 100.0 / capacityTicks).toInt().coerceIn(0, 100)
-}
-
-private fun clockTicksPerSecond(): Long =
-    runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrNull()
-        ?.takeIf { it > 0 } ?: 100L
 
 @Composable
 private fun DashboardCard(title: String, content: @Composable () -> Unit) {
