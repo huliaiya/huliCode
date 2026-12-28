@@ -1,0 +1,40 @@
+name: Render
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "docs-site/**"
+      - ".github/workflows/render.yml"
+permissions:
+  contents: read
+concurrency:
+  group: render-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  render:
+    name: Render docs-site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+      - name: Install dependencies
+        working-directory: docs-site
+        run: npm ci
+      - name: Render (VitePress build)
+        working-directory: docs-site
+        run: npm run docs:build
+      - name: Upload rendered site
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-docs-site
+          path: docs-site/.vitepress/dist
+          if-no-files-found: error
+          retention-days: 14
