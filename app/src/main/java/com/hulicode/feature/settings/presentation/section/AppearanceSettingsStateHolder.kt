@@ -201,6 +201,10 @@ class AppearanceSettingsStateHolder @Inject constructor(
         themePacks.useBuiltInEditorTheme()
     }
 
+    internal suspend fun useDefaultPersonalization(): Boolean = updateThemeSource {
+        themePacks.useDefaultPersonalization()
+    }
+
     internal suspend fun selectAppearanceBackground(usePersonal: Boolean): Boolean = updateThemeSource {
         backgroundAlphaWriteJob?.cancel()
         themePacks.selectBackground(usePersonal)

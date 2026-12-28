@@ -67,6 +67,47 @@ class ThemePackAssetReaderTest {
         assertThrows(IOException::class.java) { read(root, editorBody("#000000")) }
     }
 
+
+    @Test
+    fun acceptsPersonalizationOnlyThemeV2() {
+        val root = temporary.newFolder()
+        File(root, "theme.json").writeText(
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{" +
+                "\"cardAlpha\":0.6,\"navBarAlpha\":0.8,\"backgroundBlurDp\":8," +
+                "\"cardCornerRadiusDp\":20,\"liquidGlassGlobal\":true," +
+                "\"navBarStyle\":\"LIQUID_GLASS\",\"themeMode\":\"DARK\"," +
+                "\"presetId\":\"custom\",\"customPrimary\":\"#2563EB\"," +
+                "\"backgroundAlpha\":0.1,\"fontMode\":\"SERIF\"," +
+                "\"fontScale\":1.1,\"lineHeightScale\":1.2}}"
+        )
+        val spec = ThemePackAssetReader.read(root, "theme.json")
+        assertTrue(spec.supplies(ThemePackSlot.PERSONALIZATION))
+        assertFalse(spec.supplies(ThemePackSlot.APP))
+        assertEquals(0.6f, spec.personalization?.cardAlpha ?: -1f, 0.001f)
+        assertEquals("LIQUID_GLASS", spec.personalization?.navBarStyle)
+        assertEquals(null, spec.forSlot(ThemePackSlot.APP).personalization)
+        assertTrue(spec.forSlot(ThemePackSlot.PERSONALIZATION).personalization != null)
+    }
+
+    @Test
+    fun rejectsInvalidPersonalizationAndV1Personalization() {
+        val root = temporary.newFolder()
+        val invalid = listOf(
+            "{\"schemaVersion\":1,\"name\":\"Example\",\"personalization\":{\"cardAlpha\":0.6}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"cardAlpha\":0.1}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"navBarStyle\":\"IOS\"}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"presetId\":\"pink\"}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"customPrimary\":\"#FFF\"}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"fontMode\":\"CUSTOM\"}}",
+            "{\"schemaVersion\":3,\"name\":\"Example\",\"icons\":{\"chat.menu\":{\"lightColor\":\"#010203\"}}}",
+        )
+        invalid.forEach { body ->
+            File(root, "theme.json").writeText(body)
+            assertThrows(IOException::class.java) { ThemePackAssetReader.read(root, "theme.json") }
+        }
+    }
+
     private fun editorBody(background: String) = """"editor":{"light":{"background":"$background","foreground":"#111111","comment":"#666666","string":"#008000","keyword":"#0000FF","number":"#A31515","function":"#795E26","type":"#267F99","variable":"#001080","constant":"#0070C1","operator":"#000000"}}"""
 
     private fun read(root: File, body: String): ThemePackSpec {

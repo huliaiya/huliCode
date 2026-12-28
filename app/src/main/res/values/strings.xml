@@ -576,6 +576,11 @@
     <string name="appearance_pack_slot_editor">编辑器配色</string>
     <string name="appearance_pack_editor_builtin">内置（编辑器设置）</string>
     <string name="appearance_pack_slot_background">背景图</string>
+    <string name="appearance_pack_slot_personalization">个性化调节</string>
+    <string name="appearance_pack_personalization_default">默认个性化</string>
+    <string name="appearance_pack_personalization_preview">卡片透明度 %1$d%% · 导航栏透明度 %2$d%% · 背景模糊 %3$ddp · 卡片圆角 %4$ddp · 全局液态玻璃%5$s · 导航栏风格 %6$s</string>
+    <string name="appearance_pack_personalization_glass_on">开</string>
+    <string name="appearance_pack_personalization_glass_off">关</string>
     <string name="appearance_pack_icons_builtin">内置图标</string>
     <string name="appearance_pack_background_none">无背景图</string>
     <string name="appearance_pack_background_personal">自定义背景图</string>
@@ -585,7 +590,7 @@
     <string name="appearance_pack_empty">没有已启用的主题包。可在「设置 → 插件」导入或启用。</string>
     <string name="appearance_pack_apply_failed">无法更改外观，请重试。</string>
     <string name="appearance_pack_reset_title">恢复默认外观</string>
-    <string name="appearance_pack_reset_confirm">将恢复默认蓝、内置图标、终端跟随应用和无背景图，并关闭动态取色。明暗模式、已安装的主题包和保存的背景图片不受影响。</string>
+    <string name="appearance_pack_reset_confirm">将恢复默认蓝、内置图标、终端跟随应用和无背景图，关闭动态取色，并把卡片/导航栏透明度、背景模糊、卡片圆角、全局液态玻璃、导航栏风格和字体倍率恢复默认。明暗模式、已安装的主题包和保存的背景图片不受影响。</string>
     <string name="appearance_pack_reset_failed">无法恢复默认外观，请重试。</string>
     <string name="settings_background_image">背景图</string>
     <string name="settings_background_image_none">未设置</string>

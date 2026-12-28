@@ -135,6 +135,8 @@ class SettingsViewModel @Inject constructor(
     internal suspend fun selectTerminalAppearance(id: String): Boolean =
         appearanceHolder.selectTerminalAppearance(id)
     internal suspend fun useBuiltInEditorTheme(): Boolean = appearanceHolder.useBuiltInEditorTheme()
+    internal suspend fun useDefaultPersonalization(): Boolean =
+        appearanceHolder.useDefaultPersonalization()
     internal suspend fun selectAppearanceBackground(usePersonal: Boolean): Boolean =
         appearanceHolder.selectAppearanceBackground(usePersonal)
     internal suspend fun resetAppearanceSources(): Boolean = appearanceHolder.resetAppearanceSources()

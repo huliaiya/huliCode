@@ -9,7 +9,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
 @Serializable
-enum class ThemePackSlot { APP, ICONS, TERMINAL, EDITOR, BACKGROUND }
+enum class ThemePackSlot { APP, ICONS, TERMINAL, EDITOR, BACKGROUND, PERSONALIZATION }
 
 @Serializable
 data class ThemePackSpec(
@@ -20,7 +20,9 @@ data class ThemePackSpec(
     val iconColors: ThemePackIconColors? = null,
     val terminal: ThemePackTerminal? = null,
     val editor: ThemePackEditor? = null,
-    val background: ThemePackBackground? = null
+    val background: ThemePackBackground? = null,
+    /** 个性化调节（schemaVersion 2 起）：透明度/圆角/液态玻璃/导航风格/自定义配色等，见 [ThemePackPersonalization]。 */
+    val personalization: ThemePackPersonalization? = null
 ) {
     fun supplies(slot: ThemePackSlot): Boolean = when (slot) {
         ThemePackSlot.APP -> app != null
@@ -28,6 +30,7 @@ data class ThemePackSpec(
         ThemePackSlot.TERMINAL -> terminal != null
         ThemePackSlot.EDITOR -> editor != null && (editor.light != null || editor.dark != null)
         ThemePackSlot.BACKGROUND -> background != null
+        ThemePackSlot.PERSONALIZATION -> personalization?.hasAny == true
     }
 
     fun forSlot(slot: ThemePackSlot): ThemePackSpec = copy(
@@ -36,7 +39,8 @@ data class ThemePackSpec(
         iconColors = iconColors.takeIf { slot == ThemePackSlot.ICONS },
         terminal = terminal.takeIf { slot == ThemePackSlot.TERMINAL },
         editor = editor.takeIf { slot == ThemePackSlot.EDITOR },
-        background = background.takeIf { slot == ThemePackSlot.BACKGROUND }
+        background = background.takeIf { slot == ThemePackSlot.BACKGROUND },
+        personalization = personalization.takeIf { slot == ThemePackSlot.PERSONALIZATION }
     )
 }
 
@@ -114,6 +118,55 @@ data class ThemePackEditorColors(
 @Serializable
 data class ThemePackBackground(val file: String, val opacity: Float = 0.15f)
 
+/**
+ * 主题包可打包的个性化调节项，全部可选、只写想改的项；应用主题包时逐项写入外观偏好，
+ * 未提供的项保持用户当前值。数值范围与「外观主题 → 个性化调节」滑块一致，越界的包会被拒绝导入。
+ */
+@Serializable
+data class ThemePackPersonalization(
+    /** 卡片不透明度 0.3~1（1=完全不透明；UI 卡片透明度 0%~70% 的反向值）。 */
+    val cardAlpha: Float? = null,
+    /** 导航栏不透明度 0.4~1（UI 导航栏透明度 0%~60% 的反向值）。 */
+    val navBarAlpha: Float? = null,
+    /** 背景图模糊半径 dp，0~24。 */
+    val backgroundBlurDp: Float? = null,
+    /** 卡片圆角 dp，0~28。 */
+    val cardCornerRadiusDp: Float? = null,
+    /** 全局液态玻璃开关。 */
+    val liquidGlassGlobal: Boolean? = null,
+    /** 导航栏风格：DEFAULT / LIQUID_GLASS / MIUI。 */
+    val navBarStyle: String? = null,
+    /** 明暗模式：AUTO / LIGHT / DARK。 */
+    val themeMode: String? = null,
+    /** 内置配色方案 id（default/coffee/graphite/forest）或 custom（配合下方自定义四色）。 */
+    val presetId: String? = null,
+    /** 动态取色开关。 */
+    val dynamicColor: Boolean? = null,
+    /** 自定义配色四色（#RRGGBB）：主色/强调色/点缀色/背景色。 */
+    val customPrimary: String? = null,
+    val customSecondary: String? = null,
+    val customTertiary: String? = null,
+    val customBackground: String? = null,
+    /** 背景图不透明度 0~0.2（作用于个人背景图；主题包自带背景图仍用 background.opacity）。 */
+    val backgroundAlpha: Float? = null,
+    /** 字体来源：SYSTEM / SANS_SERIF / SERIF / MONOSPACE（自定义字体文件不进主题包）。 */
+    val fontMode: String? = null,
+    /** 字号倍率 0.85~1.3。 */
+    val fontScale: Float? = null,
+    /** 行高倍率 0.9~1.5。 */
+    val lineHeightScale: Float? = null
+) {
+    val hasAny: Boolean
+        get() = listOf<Any?>(
+            cardAlpha, navBarAlpha, backgroundBlurDp, cardCornerRadiusDp, liquidGlassGlobal,
+            navBarStyle, themeMode, presetId, dynamicColor, customPrimary, customSecondary,
+            customTertiary, customBackground, backgroundAlpha, fontMode, fontScale, lineHeightScale
+        ).any { it != null }
+
+    internal fun customColors(): List<String> =
+        listOfNotNull(customPrimary, customSecondary, customTertiary, customBackground)
+}
+
 @Serializable
 data class PreparedThemePack(val pluginId: String, val themeId: String, val revision: String, val spec: ThemePackSpec) {
     val key: String get() = "$pluginId:$themeId"
@@ -139,7 +192,7 @@ object ThemePackAssetReader {
         } catch (e: SerializationException) {
             throw IOException("theme: invalid JSON", e)
         }
-        checkAsset(spec.schemaVersion == 1, "schemaVersion")
+        checkAsset(spec.schemaVersion in 1..2, "schemaVersion")
         checkAsset(spec.name.isNotBlank() && spec.name.length <= 80 && spec.name.none { it.isISOControl() }, "name")
         checkAsset(ThemePackSlot.entries.any(spec::supplies), "theme: no appearance data")
         spec.app?.let {
@@ -178,6 +231,26 @@ object ThemePackAssetReader {
         spec.background?.let {
             checkAsset(it.opacity in 0f..0.2f, "background.opacity")
             backgroundAsset(root, it.file)
+        }
+        spec.personalization?.let { p ->
+            checkAsset(spec.schemaVersion >= 2, "personalization: requires schemaVersion 2")
+            checkAsset(p.hasAny, "personalization: empty")
+            p.cardAlpha?.let { checkAsset(it in 0.3f..1f, "personalization.cardAlpha") }
+            p.navBarAlpha?.let { checkAsset(it in 0.4f..1f, "personalization.navBarAlpha") }
+            p.backgroundBlurDp?.let { checkAsset(it in 0f..24f, "personalization.backgroundBlurDp") }
+            p.cardCornerRadiusDp?.let { checkAsset(it in 0f..28f, "personalization.cardCornerRadiusDp") }
+            p.backgroundAlpha?.let { checkAsset(it in 0f..0.2f, "personalization.backgroundAlpha") }
+            p.fontScale?.let { checkAsset(it in 0.85f..1.3f, "personalization.fontScale") }
+            p.lineHeightScale?.let { checkAsset(it in 0.9f..1.5f, "personalization.lineHeightScale") }
+            p.navBarStyle?.let { checkAsset(it in setOf("DEFAULT", "LIQUID_GLASS", "MIUI"), "personalization.navBarStyle") }
+            p.themeMode?.let { checkAsset(it in setOf("AUTO", "LIGHT", "DARK"), "personalization.themeMode") }
+            p.presetId?.let {
+                checkAsset(it in setOf("default", "coffee", "graphite", "forest", "custom"), "personalization.presetId")
+            }
+            p.fontMode?.let {
+                checkAsset(it in setOf("SYSTEM", "SANS_SERIF", "SERIF", "MONOSPACE"), "personalization.fontMode")
+            }
+            colors(p.customColors())
         }
         return spec
     }

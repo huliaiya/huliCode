@@ -577,6 +577,11 @@
     <string name="appearance_pack_slot_editor">Editor colors</string>
     <string name="appearance_pack_editor_builtin">Built-in (editor settings)</string>
     <string name="appearance_pack_slot_background">Background image</string>
+    <string name="appearance_pack_slot_personalization">Personalization</string>
+    <string name="appearance_pack_personalization_default">Default personalization</string>
+    <string name="appearance_pack_personalization_preview">Card transparency %1$d%% · Nav bar transparency %2$d%% · Background blur %3$ddp · Card corner %4$ddp · Global liquid glass %5$s · Nav bar style %6$s</string>
+    <string name="appearance_pack_personalization_glass_on">on</string>
+    <string name="appearance_pack_personalization_glass_off">off</string>
     <string name="appearance_pack_icons_builtin">Built-in icons</string>
     <string name="appearance_pack_background_none">No background image</string>
     <string name="appearance_pack_background_personal">Custom background image</string>
@@ -586,7 +591,7 @@
     <string name="appearance_pack_empty">No theme packs are enabled. Import or enable one in Settings → Plugins.</string>
     <string name="appearance_pack_apply_failed">Could not change the appearance. Try again.</string>
     <string name="appearance_pack_reset_title">Restore default appearance</string>
-    <string name="appearance_pack_reset_confirm">This restores Default Blue, built-in icons, terminal colors that follow the app, and no background image. It also turns off dynamic color. Your appearance mode, installed theme packs, and saved background image are kept.</string>
+    <string name="appearance_pack_reset_confirm">This restores Default Blue, built-in icons, terminal colors that follow the app, and no background image. It also turns off dynamic color and resets card/nav-bar transparency, background blur, card corner radius, global liquid glass, nav bar style, and font scale to defaults. Your appearance mode, installed theme packs, and saved background image are kept.</string>
     <string name="appearance_pack_reset_failed">Could not restore the default appearance. Try again.</string>
     <string name="settings_background_image">Background image</string>
     <string name="settings_background_image_none">None</string>

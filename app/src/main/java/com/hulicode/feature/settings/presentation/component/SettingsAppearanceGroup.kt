@@ -97,7 +97,8 @@ internal fun SettingsAppearanceGroupBody(
                         onUseBuiltInIcons = { updateAppearance { viewModel.useBuiltInIcons() } },
                         onSelectTerminalPreset = { id -> updateAppearance { viewModel.selectTerminalAppearance(id) } },
                         onUseBuiltInEditorTheme = { updateAppearance { viewModel.useBuiltInEditorTheme() } },
-                        onSelectBackground = { usePersonal -> updateAppearance { viewModel.selectAppearanceBackground(usePersonal) } }
+                        onSelectBackground = { usePersonal -> updateAppearance { viewModel.selectAppearanceBackground(usePersonal) } },
+                        onUseDefaultPersonalization = { updateAppearance { viewModel.useDefaultPersonalization() } }
                     )
                 }
                 else -> {}

@@ -123,14 +123,22 @@ internal data class AppearanceConfiguration(
     val customTertiary: String = "#16A34A",
     val customBackground: String = "#F4F5F7",
     /** 全局液态玻璃开关（默认关）：轻量半透明毛玻璃材质，不挂全屏 backdrop 录入层。 */
-    val liquidGlassGlobal: Boolean = false
+    val liquidGlassGlobal: Boolean = false,
+    /** 导航栏风格名（DEFAULT/LIQUID_GLASS/MIUI），主题包个性化槽位可打包。 */
+    val navBarStyle: String = "DEFAULT",
+    val fontMode: String = "SYSTEM",
+    val fontScale: Float = 1f,
+    val lineHeightScale: Float = 1f
 ) {
     fun wholeThemePack(dynamicColorActive: Boolean): PreparedThemePack? {
         val appPack = selection.packs[ThemePackSlot.APP] ?: return null
         if (dynamicColorActive || backgroundPath == null) return null
+        // 整套 = App 配色来自该包、包提供的每个槽位都已选它、且没有任何槽位混入别的包。
+        // 旧包不提供个性化等新槽位时不要求该槽位有选择，老整套包仍算整套。
         if (ThemePackSlot.entries.any { slot ->
             val pack = selection.packs[slot]
-            pack == null || pack.key != appPack.key || pack.revision != appPack.revision
+            (pack != null && (pack.key != appPack.key || pack.revision != appPack.revision)) ||
+                (pack == null && appPack.spec.supplies(slot))
         }) return null
         val opacity = selection.packs[ThemePackSlot.BACKGROUND]?.spec?.background?.opacity
         return appPack.takeIf { backgroundAlpha == opacity }
@@ -140,7 +148,10 @@ internal data class AppearanceConfiguration(
         selection.packs.isEmpty() && !dynamicColorActive &&
             AppThemePreset.findById(presetId).id == AppThemePreset.DEFAULT.id &&
             TerminalThemePreset.findById(terminalThemeId ?: TerminalThemePreset.FOLLOW_APP.id).id == TerminalThemePreset.FOLLOW_APP.id &&
-            backgroundPath == null
+            backgroundPath == null &&
+            cardAlpha == 1f && navBarAlpha == 1f && backgroundBlurDp == 0f &&
+            cardCornerRadiusDp == 14f && !liquidGlassGlobal && navBarStyle == "DEFAULT" &&
+            fontMode == "SYSTEM" && fontScale == 1f && lineHeightScale == 1f
 
     companion object {
         val Default = AppearanceConfiguration(
@@ -219,7 +230,11 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             customSecondary = prefs[CUSTOM_SECONDARY_KEY] ?: "#0284C7",
             customTertiary = prefs[CUSTOM_TERTIARY_KEY] ?: "#16A34A",
             customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7",
-            liquidGlassGlobal = prefs[LIQUID_GLASS_GLOBAL_KEY] == true
+            liquidGlassGlobal = prefs[LIQUID_GLASS_GLOBAL_KEY] == true,
+            navBarStyle = prefs[NAV_BAR_STYLE_KEY] ?: "DEFAULT",
+            fontMode = prefs[FONT_MODE_KEY] ?: "SYSTEM",
+            fontScale = (prefs[FONT_SCALE_KEY] ?: 1f).coerceIn(0.85f, 1.3f),
+            lineHeightScale = (prefs[FONT_LINE_HEIGHT_SCALE_KEY] ?: 1f).coerceIn(0.9f, 1.5f)
         )
     }
 
@@ -386,7 +401,57 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             if (ThemePackSlot.APP in slots && pack.spec.supplies(ThemePackSlot.APP) && isDynamicColorSupported) {
                 prefs.remove(DYNAMIC_COLOR_KEY)
             }
+            if (ThemePackSlot.PERSONALIZATION in slots) {
+                pack.spec.personalization?.let { applyPersonalization(prefs, it, appSlotApplied = ThemePackSlot.APP in slots && pack.spec.supplies(ThemePackSlot.APP)) }
+            }
         }
+    }
+
+    /** 主题包个性化逐项落盘：只写包里提供的项，未提供的保持用户当前值。 */
+    private fun applyPersonalization(
+        prefs: MutablePreferences,
+        p: com.hulicode.core.theme.ThemePackPersonalization,
+        appSlotApplied: Boolean
+    ) {
+        p.cardAlpha?.let { prefs[CARD_ALPHA_KEY] = it.coerceIn(0.3f, 1f) }
+        p.navBarAlpha?.let { prefs[NAV_BAR_ALPHA_KEY] = it.coerceIn(0.4f, 1f) }
+        p.backgroundBlurDp?.let { prefs[BACKGROUND_BLUR_KEY] = it.coerceIn(0f, 24f) }
+        p.cardCornerRadiusDp?.let { prefs[CARD_CORNER_RADIUS_KEY] = it.coerceIn(0f, 28f) }
+        p.liquidGlassGlobal?.let { prefs[LIQUID_GLASS_GLOBAL_KEY] = it }
+        p.navBarStyle?.let { prefs[NAV_BAR_STYLE_KEY] = it }
+        p.themeMode?.let { prefs[THEME_MODE_KEY] = it }
+        p.fontMode?.let { prefs[FONT_MODE_KEY] = it }
+        p.fontScale?.let { prefs[FONT_SCALE_KEY] = it.coerceIn(0.85f, 1.3f) }
+        p.lineHeightScale?.let { prefs[FONT_LINE_HEIGHT_SCALE_KEY] = it.coerceIn(0.9f, 1.5f) }
+        p.backgroundAlpha?.let { setBackgroundOpacity(prefs, it.coerceIn(0f, 0.2f)) }
+        p.customPrimary?.let { prefs[CUSTOM_PRIMARY_KEY] = it }
+        p.customSecondary?.let { prefs[CUSTOM_SECONDARY_KEY] = it }
+        p.customTertiary?.let { prefs[CUSTOM_TERTIARY_KEY] = it }
+        p.customBackground?.let { prefs[CUSTOM_BACKGROUND_KEY] = it }
+        when {
+            p.presetId != null -> prefs[THEME_PRESET_KEY] = p.presetId
+            // 只带自定义四色、没带 App 配色时切到自定义方案让四色生效；
+            // 同时应用 App 配色时以包的 App 色板为准，四色只存下供日后切自定义时用。
+            p.customColors().isNotEmpty() && !appSlotApplied ->
+                prefs[THEME_PRESET_KEY] = com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID
+        }
+        p.dynamicColor?.let { enabled ->
+            if (enabled && isDynamicColorSupported) prefs[DYNAMIC_COLOR_KEY] = true
+            else prefs.remove(DYNAMIC_COLOR_KEY)
+        }
+    }
+
+    /** 个性化槽位恢复默认：清调节项回默认，不动明暗/配色方案/自定义四色（那是用户配色选择）。 */
+    internal fun resetPersonalization(prefs: MutablePreferences) {
+        prefs.remove(CARD_ALPHA_KEY)
+        prefs.remove(NAV_BAR_ALPHA_KEY)
+        prefs.remove(BACKGROUND_BLUR_KEY)
+        prefs.remove(CARD_CORNER_RADIUS_KEY)
+        prefs.remove(LIQUID_GLASS_GLOBAL_KEY)
+        prefs.remove(NAV_BAR_STYLE_KEY)
+        prefs.remove(FONT_MODE_KEY)
+        prefs.remove(FONT_SCALE_KEY)
+        prefs.remove(FONT_LINE_HEIGHT_SCALE_KEY)
     }
 
     /** 个人背景图是否被隐藏（图文件保留、只是不展示）；appControl 快照/写入共用。 */
@@ -397,8 +462,13 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
 
     /** 某槽位恢复内置来源（只清该槽位选择，不动个人背景隐藏标记等其它偏好）。 */
     internal suspend fun resetSlot(slot: ThemePackSlot) {
-        editAppearance { resetSelection(it, slot) }
+        editAppearance { prefs ->
+            resetSelection(prefs, slot)
+            if (slot == ThemePackSlot.PERSONALIZATION) resetPersonalization(prefs)
+        }
     }
+
+    internal suspend fun useDefaultPersonalization() = resetSlot(ThemePackSlot.PERSONALIZATION)
 
     /** 隐藏/恢复个人背景图展示，不删图文件、不清主题包背景槽位。 */
     internal suspend fun setPersonalBackgroundHidden(hidden: Boolean) {

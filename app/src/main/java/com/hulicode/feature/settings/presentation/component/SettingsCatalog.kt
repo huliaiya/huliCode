@@ -549,6 +549,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.appearance_pack_slot_terminal, null, SettingsSection.ThemePacks, "主题包 终端配色 terminal colors", focus = false)
     entry(R.string.appearance_pack_slot_editor, null, SettingsSection.ThemePacks, "主题包 编辑器配色 editor colors", focus = false)
     entry(R.string.appearance_pack_slot_background, null, SettingsSection.ThemePacks, "主题包 背景图 background", focus = false)
+    entry(R.string.appearance_pack_slot_personalization, null, SettingsSection.ThemePacks, "主题包 个性化调节 卡片透明度 导航栏透明度 背景模糊 卡片圆角 液态玻璃 导航栏风格 自定义配色 theme pack personalization transparency blur corner liquid glass", focus = false)
+    entry(R.string.appearance_pack_personalization_default, null, SettingsSection.ThemePacks, "主题包 默认个性化 恢复默认 personalization default", focus = false)
     entry(R.string.appearance_pack_current_preview, null, SettingsSection.ThemePacks, "主题包 当前外观 预览 preview", focus = false)
     entry(R.string.appearance_pack_reset_title, null, SettingsSection.ThemePacks, "恢复默认外观 重置 还原 reset appearance", focus = false)
 

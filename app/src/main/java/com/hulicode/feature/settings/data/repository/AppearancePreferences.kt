@@ -80,6 +80,16 @@ internal fun MutablePreferences.resetAppearanceSourcePreferences() {
     remove(DYNAMIC_COLOR_KEY)
     remove(TERMINAL_THEME_KEY)
     remove(BACKGROUND_ALPHA_KEY)
+    // 个性化调节一并回默认（卡片/导航透明度、模糊、圆角、液态玻璃、导航风格、字体倍率）。
+    remove(CARD_ALPHA_KEY)
+    remove(NAV_BAR_ALPHA_KEY)
+    remove(BACKGROUND_BLUR_KEY)
+    remove(CARD_CORNER_RADIUS_KEY)
+    remove(LIQUID_GLASS_GLOBAL_KEY)
+    remove(NAV_BAR_STYLE_KEY)
+    remove(FONT_MODE_KEY)
+    remove(FONT_SCALE_KEY)
+    remove(FONT_LINE_HEIGHT_SCALE_KEY)
     this[PERSONAL_BACKGROUND_HIDDEN_KEY] = true
 }
 

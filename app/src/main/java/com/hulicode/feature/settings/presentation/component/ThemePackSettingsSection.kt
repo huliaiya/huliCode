@@ -87,7 +87,8 @@ internal fun ThemePackSettingsSection(
     onUseBuiltInIcons: () -> Unit,
     onSelectTerminalPreset: (String) -> Unit,
     onUseBuiltInEditorTheme: () -> Unit,
-    onSelectBackground: (Boolean) -> Unit
+    onSelectBackground: (Boolean) -> Unit,
+    onUseDefaultPersonalization: () -> Unit = {}
 ) {
     val availableThemes = if (loaded) themes else emptyList()
     val names = if (loaded) pluginNames else emptyMap()
@@ -168,6 +169,11 @@ internal fun ThemePackSettingsSection(
                             title = stringResource(R.string.appearance_pack_editor_builtin),
                             selected = pack == null,
                             onSelect = onUseBuiltInEditorTheme
+                        ))
+                        ThemePackSlot.PERSONALIZATION -> listOf(ThemePackOption(
+                            title = stringResource(R.string.appearance_pack_personalization_default),
+                            selected = pack == null,
+                            onSelect = onUseDefaultPersonalization
                         ))
                         ThemePackSlot.BACKGROUND -> buildList {
                             add(ThemePackOption(
@@ -299,6 +305,26 @@ private fun ThemePackCurrentPreview(appearance: AppearanceConfiguration, termina
                         )
                     }
                 }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Text(stringResource(R.string.appearance_pack_slot_personalization), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = stringResource(
+                        R.string.appearance_pack_personalization_preview,
+                        ((1f - appearance.cardAlpha) * 100).toInt(),
+                        ((1f - appearance.navBarAlpha) * 100).toInt(),
+                        appearance.backgroundBlurDp.toInt(),
+                        appearance.cardCornerRadiusDp.toInt(),
+                        if (appearance.liquidGlassGlobal) {
+                            stringResource(R.string.appearance_pack_personalization_glass_on)
+                        } else {
+                            stringResource(R.string.appearance_pack_personalization_glass_off)
+                        },
+                        appearance.navBarStyle
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             if (backgroundPath != null) {
                 val bitmap by key(backgroundPath) {
@@ -446,4 +472,5 @@ private val ThemePackSlot.labelRes: Int
         ThemePackSlot.TERMINAL -> R.string.appearance_pack_slot_terminal
         ThemePackSlot.EDITOR -> R.string.appearance_pack_slot_editor
         ThemePackSlot.BACKGROUND -> R.string.appearance_pack_slot_background
+        ThemePackSlot.PERSONALIZATION -> R.string.appearance_pack_slot_personalization
     }
