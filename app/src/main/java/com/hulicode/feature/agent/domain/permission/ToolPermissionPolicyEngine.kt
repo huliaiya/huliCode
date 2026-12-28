@@ -76,7 +76,13 @@ class ToolPermissionPolicyEngine @Inject constructor(
             "githubRepo" to setOf("status"),
             "manageMcp" to setOf("list"),
             // fetch_model_config 带密钥发网络请求，不是纯只读：AUTO 下也逐次确认。
-            "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config")
+            "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config"),
+            // androidCli 的 install/skills_add/skills_update 会下载并执行官方脚本/改技能目录，
+            // AUTO 下逐次确认；预览渲染与只读查询不随 AUTO 静默拦截。
+            "androidCli" to setOf(
+                "status", "preview_list", "preview_render",
+                "skills_list", "skills_find", "analyze", "docs_search"
+            )
         )
 
         /** 永不记忆「始终允许」的程序：本身可写盘/联网/提权/杀进程，记前缀等于长期放行。 */
@@ -154,7 +160,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
          * 整工具旧规则不再跨 action 放行——批准 task create 不得连带 stop，
          * 批准 browser navigate 不得连带 evaluate。
          */
-        private val ACTION_SCOPED_TOOLS = setOf(BROWSER_TOOL, TASK_TOOL, "remoteConnection", "planMode", TERMINAL_TOOL)
+        private val ACTION_SCOPED_TOOLS = setOf(BROWSER_TOOL, TASK_TOOL, "remoteConnection", "planMode", TERMINAL_TOOL, "androidCli")
 
         /**
          * 提权参数：非 AUTO 模式下，命令因内置安全防护（灾难性 rm）被拒时，

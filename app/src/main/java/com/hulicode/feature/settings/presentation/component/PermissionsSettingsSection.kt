@@ -394,6 +394,7 @@ private fun toolDescription(name: String): String = when (name) {
     "browser" -> stringResource(R.string.tool_desc_browser)
     "loadSkill" -> stringResource(R.string.tool_desc_load_skill)
     "manageMcp" -> stringResource(R.string.tool_desc_manage_mcp)
+    "androidCli" -> stringResource(R.string.tool_desc_android_cli)
     "askUserQuestion" -> stringResource(R.string.tool_desc_ask_user_question)
     "todo" -> stringResource(R.string.tool_desc_todo)
     "memory" -> stringResource(R.string.tool_desc_memory)

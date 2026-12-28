@@ -135,22 +135,30 @@ class ContainerInstaller @Inject constructor(
         }
 
         /**
-         * 从 assets 提取内置技能到 ~/.hulicode/skills/。
-         * 内置技能（hulicode-control）与 App 版本绑定：每次启动覆盖其 SKILL.md，确保新版工具能力
-         * 立即对 AI 可见；其他内置技能与用户自建技能仍遵守「已存在不覆盖」，保留用户修改。
+         * 与 App 版本绑定的内置技能：软件控制 + Google Android 官方技能（android-cli
+         * 为 HuliCode 适配版，其余为官方原文，Apache-2.0）。每次启动递归覆盖，
+         * 确保新版工具能力与官方指引立即对 AI 可见；用户自建技能不在此列，
+         * 仍遵守「已存在不覆盖」。停用内置技能走 skills.json 禁用名单，不靠删目录。
          */
+        val BUILTIN_SKILLS = setOf(
+            "hulicode-control",
+            "android-cli",
+            "jetpack-compose-performance",
+            "android-permissions-security",
+            "android-jni-security",
+            "anr-audit-and-fix",
+            "adaptive"
+        )
+
+        /** 从 assets 提取内置技能到 ~/.hulicode/skills/（口径见 [BUILTIN_SKILLS]）。 */
         fun extractSkills(context: Context) {
             val destRoot = privateEntryDir(context, "skills")
             runCatching {
                 val entries = context.assets.list("skills") ?: return@runCatching
                 for (entry in entries) {
                     val destDir = File(destRoot, entry)
-                    if (!destDir.exists()) {
+                    if (!destDir.exists() || entry in BUILTIN_SKILLS) {
                         extractAssetsRecursive(context, "skills/$entry", destDir)
-                    } else if (entry == "hulicode-control") {
-                        context.assets.open("skills/$entry/SKILL.md").use { input ->
-                            File(destDir, "SKILL.md").outputStream().use { output -> input.copyTo(output) }
-                        }
                     }
                 }
             }.onFailure {

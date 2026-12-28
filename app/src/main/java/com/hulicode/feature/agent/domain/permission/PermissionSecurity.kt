@@ -22,6 +22,7 @@ object SensitiveToolArguments {
         "githubRepo",
         "manageMcp",
         "appControl",
+        "androidCli",
         "Shizuku",
         "Root",
         "PhoneControl"

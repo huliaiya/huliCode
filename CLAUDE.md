@@ -42,6 +42,7 @@
 
 - 仓库 `.skills/` 已接入 Google Android 官方技能：`android-cli`、`jetpack-compose-performance`、`android-permissions-security`、`android-jni-security`、`anr-audit-and-fix`、`adaptive`。改 Compose 性能、权限、JNI、ANR、自适应布局前先读对应 `SKILL.md`。
 - UI 改动先用 Compose Preview 自查：预览入口在 `app/src/debug/java/com/hulicode/preview/HulicodePreviews.kt`（仅 debug，不进正式包），运行 `scripts/android-cli-preview.sh` 把底部导航 / 设置底部留距等预览渲染成 PNG + 组件树 JSON 到 `build/android-cli-previews/`。新增关键静态界面时补无 ViewModel / 无网络依赖的 `@Preview`。
+- App 内置 `androidCli` 工具（`feature/agent/domain/tool/android/`）+ 官方技能资产副本（`app/src/main/assets/skills/`，`android-cli` 为 HuliCode 适配版，其余官方原文）：AI 写安卓软件时自行选用渲染预览/装技能。更新官方技能时 `.skills/` 与 assets 副本同步。
 - Android CLI 本体不入库；脚本按 `ANDROID_CLI`、PATH 里的 `android`、`~/workspace/tools/android-cli/android`、`~/.local/bin/android` 顺序查找。Merlin 环境已装在 `~/workspace/tools/android-cli/android`。
 
 ## 架构地图

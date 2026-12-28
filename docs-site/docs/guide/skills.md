@@ -91,7 +91,7 @@
 
 ## 内置软件控制技能
 
-App 自带一个名为 `hulicode-control` 的内置技能，启动时会释放到 `~/.hulicode/skills/hulicode-control/SKILL.md`（已存在时不覆盖，远程模式会同步上传到服务器）。它让 AI 通过 `appControl` 工具：
+App 自带一个名为 `hulicode-control` 的内置技能，启动时会释放到 `~/.hulicode/skills/hulicode-control/SKILL.md`（随 App 版本覆盖更新，远程模式会同步上传到服务器）。它让 AI 通过 `appControl` 工具：
 
 - 读取或修改全部可配置项：通用、主题外观、终端、语言日志、代理、更新、通知、模型默认选择、安全与同步，以及深度思考检测开关/检测方式/辅助判定模型、运行中发送方式、目标轮数/token 预算/单轮迭代/Pro 模式等；
 - 查询与开关自带工具和技能（工具管理默认全部打开，关闭的工具不再提供给 AI）；
@@ -99,6 +99,12 @@ App 自带一个名为 `hulicode-control` 的内置技能，启动时会释放�
 - 查看/新建/修改/删除模型提供商并启用或停用；管理供应商的模型页：列出模型及配置、拉取模型配置预览、添加/修改/重命名/删除模型。添加模型时会自动向供应商拉取该模型配置（上下文/输入/输出窗口、图片/工具/推理能力、思考档位、价格）并与内置目录合并填充，也可显式覆盖字段；供应商密钥只在内部拉取时使用、永不回显。手动在供应商页添加模型时同样会自动拉取填充。
 
 键数口径以 `list_settings` 实际返回为准：返回的是可读快照，其中包含只读状态键（如通知/悬浮窗/流体云权限状态、设备厂商、自动备份上次时间）、同义别名键（如超级岛开关的两个键名）与按档位展开的子代理模型键，所以返回键数不等于可写设置项数；可写范围以 `set_setting` 接受的键为准，写只读键会被明确拒绝。涉及修改设置或插件管理的调用默认需要你确认；密码类设置只允许写入，读取时会脱敏。这个技能只用于 HuliCode 自身的设置与插件管理，不改变 AI 对工作区文件或命令的授权规则。
+
+## 内置 Android 官方技能
+
+App 还自带 Google Android 官方技能（Apache-2.0），启动时释放到 `~/.hulicode/skills/` 并随 App 版本更新，远程模式同步到服务器：`android-cli`（HuliCode 适配版，指导 AI 用内置 `androidCli` 工具渲染 Compose Preview、装官方技能）、`jetpack-compose-performance`、`android-permissions-security`、`android-jni-security`、`anr-audit-and-fix`、`adaptive`。AI 做 Android 界面、性能、安全、ANR、自适应布局时会自行加载，不用你提示；也可以在输入框用 `/技能名` 手动触发。不想用某个内置技能，在详情页关掉「是否启用」即可（删目录下次启动会重新释放）。
+
+需要更多官方技能（40+）时，让 AI 用 `androidCli` 工具的 `skills_find` / `skills_add` 安装，装完自动同步到技能目录。详见[构建 Android 应用](/advanced/build-android-app#用-android-cli-渲染-compose-预览)。
 
 ## 常见问题
 

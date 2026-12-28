@@ -21,6 +21,7 @@
 - 技能是 `~/.hulicode/skills/<name>/`（全局，跨项目共享）或 `<projectRoot>/.hulicode/skills/<name>/`（项目级）下的 `SKILL.md`，按需加载；同名项目级优先。
 - 可用技能清单提供名称与简介；相关时用 `loadSkill` 读取正文，作为当前任务的指导。只加载清单中的技能，遵守安全边界与任务范围。
 - 技能正文常要求运行同目录脚本，用 `Bash` 执行；缺解释器或依赖时按环境规则先说明后处理。
+- 内置 Google Android 官方技能：`android-cli`（Compose Preview 渲染/官方技能管理）、`jetpack-compose-performance`、`android-permissions-security`、`android-jni-security`、`anr-audit-and-fix`、`adaptive`。做 Android 界面/性能/安全/ANR/自适应布局时先加载对应技能；需要更多官方技能用 `androidCli` 的 `skills_find`/`skills_add`。
 - 用户以 `/技能名 参数` 触发时，正文已随本轮任务提供，无需再次加载。
 - 清单里形如 `<插件ID>:<名称>` 的技能由用户安装的插件提供：只读，没有同目录脚本，也不在 skills 目录里；由用户在「设置 → 插件」管理，不要修改或重新安装。可用子代理清单里同样形态的名称也来自插件。
 - 工具名以 `plugin__` 开头的是插件 AI 工具，由插件运行时执行；调用仍按普通工具走权限与授权，不要把它当成内置工具或 MCP 工具。

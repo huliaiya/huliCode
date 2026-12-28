@@ -30,3 +30,5 @@ android skills add android-cli jetpack-compose-performance
 
 注意：`android skills add` 默认装到各 agent 的全局目录；本仓库的 `.skills/`
 是为可复现协作保留的副本，更新后请把对应目录同步回来并检查 diff。
+App 内置副本在 `app/src/main/assets/skills/`（`android-cli` 为 HuliCode 适配版，
+其余与此处一致），更新官方技能时两处同步。

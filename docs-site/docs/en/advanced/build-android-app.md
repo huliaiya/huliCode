@@ -297,3 +297,9 @@ scripts/android-cli-preview.sh ChatPickerPreview   # render one (function name o
 ```
 
 Output (PNG + component-tree JSON) goes to `build/android-cli-previews/`, which is git-ignored. The script locates the Android CLI automatically (common paths such as `~/.local/bin/android`); install Android CLI the official way and prepare JDK/Gradle before the first run. Rendering goes through the Gradle daemon, so sandboxes that block local sockets may not run it — use GitHub Actions or a local terminal with the same script instead.
+
+### In the app (built-in tool + skills)
+
+HuliCode ships a built-in `androidCli` tool plus Google's official Android skills, so the AI picks them up on its own when building Android software: after changing Compose UI it uses `preview_list` to find `@Preview`s and `preview_render` to render PNGs and visually check them (occlusion/spacing/selected states) before claiming completion; it can also `skills_add` more official skills (synced into the skills directory automatically), `analyze` APKs, and `docs_search` the official docs.
+
+The current execution environment (local container or remote SSH) needs the Android CLI binary, JDK 17, and the Android SDK. Ask the AI to run the `androidCli` `status` action first; if the CLI is missing, `install` sets it up the official way (downloads and runs the official script, confirmed per call). The tool can be toggled under Settings → Tool authorization → Tool management (on by default); official skills are managed under Settings → Skills.

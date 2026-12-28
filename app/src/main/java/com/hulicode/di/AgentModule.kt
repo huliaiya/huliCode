@@ -36,6 +36,7 @@ import com.hulicode.feature.agent.domain.tool.file.ViewImageTool
 import com.hulicode.feature.agent.domain.tool.file.WriteFileTool
 import com.hulicode.feature.agent.domain.tool.editor.EditFileTool
 import com.hulicode.feature.agent.domain.tool.container.ExecuteCommandTool
+import com.hulicode.feature.agent.domain.tool.android.AndroidCliTool
 import com.hulicode.feature.agent.domain.tool.container.TerminalSessionTool
 import com.hulicode.feature.agent.domain.tool.explorer.ListFilesTool
 import com.hulicode.feature.agent.domain.tool.explorer.SearchCodeTool
@@ -512,6 +513,7 @@ object AgentModule {
         editFileTool: EditFileTool,
         generateImageTool: GenerateImageTool,
         executeCommandTool: ExecuteCommandTool,
+        androidCliTool: AndroidCliTool,
         shizukuTool: ShizukuTool,
         rootTool: RootTool,
         phoneControlTool: PhoneControlTool,
@@ -545,6 +547,7 @@ object AgentModule {
             register("editFile", editFileTool)
             register("generateImage", generateImageTool)
             register("Bash", executeCommandTool)
+            register("androidCli", androidCliTool)
             register("Shizuku", shizukuTool)
             register("Root", rootTool)
             register("PhoneControl", phoneControlTool)

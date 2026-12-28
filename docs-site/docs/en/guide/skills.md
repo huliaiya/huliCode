@@ -91,7 +91,7 @@ In local mode the app watches skill directories; manual add/delete/rename refres
 
 ## Built-in App Control Skill
 
-The app ships a built-in skill named `hulicode-control`, released on startup to `~/.hulicode/skills/hulicode-control/SKILL.md` (not overwritten if present; remote mode sync-uploads it to the server). It lets the AI use the `appControl` tool to:
+The app ships a built-in skill named `hulicode-control`, released on startup to `~/.hulicode/skills/hulicode-control/SKILL.md` (overwritten with the app version; remote mode sync-uploads it to the server). It lets the AI use the `appControl` tool to:
 
 - Read or modify all configurable items: general, theme/appearance, terminal, language/logs, proxy, updates, notifications, default model selection, security and sync, plus deep-thinking detection switch/method/auxiliary-judging model, send-while-running behavior, goal rounds/token budget/per-round iterations/Pro mode, etc.;
 - Query and toggle built-in tools and skills (tool management defaults all on; disabled tools are no longer offered to the AI);
@@ -99,6 +99,12 @@ The app ships a built-in skill named `hulicode-control`, released on startup to 
 - View/create/update/delete model providers and enable or disable them; manage each provider's model page: list models with their config, fetch a model config preview, and add/update/rename/delete models. Adding a model automatically fetches its config from the provider (context/input/output windows, image/tool/reasoning capabilities, reasoning levels, pricing) and merges it with the built-in catalog; fields can also be overridden explicitly. Provider keys are only used internally for the fetch and never echoed. Adding a model manually on the provider page auto-fills the same way.
 
 Key counts follow what `list_settings` actually returns: it is a readable snapshot that includes read-only status keys (such as notification/overlay/live-update permission state, device manufacturer, and last automatic-backup time), synonymous alias keys (such as the two key names for the super-island switch), and subagent model keys expanded per tier, so the returned key count is not the number of writable settings; the writable scope is whatever `set_setting` accepts, and writing a read-only key is explicitly rejected. Calls modifying settings or managing plugins need your confirmation by default; password-type settings are write-only and masked on read. This skill only manages HuliCode's own settings and plugins; it does not change the AI's authorization rules for workspace files or commands.
+
+## Built-in official Android skills
+
+The app also ships Google's official Android skills (Apache-2.0), released to `~/.hulicode/skills/` on startup, updated with the app version, and synced to the server in remote mode: `android-cli` (adapted for HuliCode; guides the AI to render Compose Previews and install official skills via the built-in `androidCli` tool), `jetpack-compose-performance`, `android-permissions-security`, `android-jni-security`, `anr-audit-and-fix`, and `adaptive`. The AI loads them on its own for Android UI, performance, security, ANR, and adaptive-layout work; you can also trigger one manually with `/skill-name`. To stop using a built-in skill, turn off "Enabled" on its detail page (deleting the directory just re-releases it on next start).
+
+For more official skills (40+), ask the AI to install them with the `androidCli` tool's `skills_find` / `skills_add`; installed skills sync into the skills directory automatically. See [Build Android apps](/en/advanced/build-android-app#render-compose-previews-with-android-cli).
 
 ## FAQ
 

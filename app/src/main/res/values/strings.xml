@@ -2232,6 +2232,7 @@
     <string name="tool_desc_im_bridge_send">向桥接会话绑定的 QQ / 微信对端推送消息（仅桥接功能；给普通联系人发消息请用 PhoneControl/Shizuku）</string>
     <string name="tool_desc_load_skill">加载技能正文</string>
     <string name="tool_desc_manage_mcp">安装、移除或列出 MCP server</string>
+    <string name="tool_desc_android_cli">Google Android CLI：渲染 Compose Preview、官方技能、APK 分析与文档检索</string>
     <string name="tool_desc_ask_user_question">向用户提出结构化问题</string>
     <string name="tool_desc_todo">维护待办清单</string>
     <string name="tool_desc_memory">读写长期记忆</string>
@@ -3564,6 +3565,9 @@
     <string name="tool_confirm_github_repo_summary_create">创建 GitHub 仓库：%1$s</string>
     <string name="tool_confirm_github_repo_summary_status">查看 GitHub 授权状态</string>
     <string name="tool_confirm_github_repo_details">操作：%1$s\n仓库：%2$s\n使用已授权的 GitHub 令牌在宿主侧执行，令牌不会显示给 AI。</string>
+    <string name="tool_confirm_android_cli_title">确认 Android CLI 操作</string>
+    <string name="tool_confirm_android_cli_summary">Android CLI：%1$s %2$s</string>
+    <string name="tool_confirm_android_cli_details">操作：%1$s\n目标：%2$s\n在当前执行环境调用 Google 官方 android 命令行；install 会下载官方安装脚本并执行，skills_add/update 会修改技能目录。</string>
     <string name="tool_confirm_remote_title">确认远程连接操作</string>
     <string name="tool_confirm_remote_summary_use">切换执行环境到远程服务器</string>
     <string name="tool_confirm_remote_summary_use_local">切回本地容器</string>

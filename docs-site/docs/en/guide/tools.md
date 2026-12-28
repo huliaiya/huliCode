@@ -24,6 +24,7 @@ Read-only tools pointing outside the workspace or at sensitive paths (e.g. `~/.s
 | `Bash` | Short one-off commands, results returned on completion |
 | `terminal` | Long-running/resident/interactive tasks, multi-tab, completion notifications available (see [Terminal](/en/guide/terminal)) |
 | `remoteConnection` | Manage remote SSH connections |
+| `androidCli` | Google Android CLI: render Compose Previews to PNG for visual checks, manage official skills, analyze APKs, search official docs (see [Build Android apps](/en/advanced/build-android-app#render-compose-previews-with-android-cli)) |
 
 ## Web and Browser
 

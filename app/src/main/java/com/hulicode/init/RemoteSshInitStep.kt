@@ -143,13 +143,15 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
     private suspend fun releaseBuiltinAssetsToRemote(app: AIEditorApp) {
         app.remoteSshConnection.uploadBuiltinFiles("agents", collectAssetBytes(app, "agents"))
         app.remoteSshConnection.uploadBuiltinFiles("scripts", collectAssetBytes(app, "hulicode/scripts"), executable = true)
-        // 内置软件控制技能与 App 版本绑定：每次连接覆盖，确保新版工具能力对 AI 可见。
-        // 内置软件控制技能与 App 版本绑定：每次连接覆盖，确保新版工具能力对 AI 可见。
-        app.remoteSshConnection.uploadBuiltinFiles(
-            "skills/hulicode-control",
-            collectAssetBytes(app, "skills/hulicode-control"),
-            overwrite = true
-        )
+        // 内置技能（软件控制 + Google Android 官方技能）与 App 版本绑定：
+        // 每次连接递归覆盖（含 references/），确保新版工具能力对 AI 可见。
+        for (skill in com.hulicode.feature.execution.domain.ContainerInstaller.BUILTIN_SKILLS) {
+            app.remoteSshConnection.uploadBuiltinFiles(
+                "skills/$skill",
+                collectAssetBytesRecursive(app, "skills/$skill"),
+                overwrite = true
+            )
+        }
     }
 
     /** 收集 assets 目录下的扁平文件（name → 字节）。目录项会被跳过。 */
@@ -158,6 +160,22 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
         app.assets.list(assetDir)?.forEach { entry ->
             runCatching { app.assets.open("$assetDir/$entry").use { out[entry] = it.readBytes() } }
                 .onFailure { FileLogger.w(AIEditorApp.TAG, "读取内置资源失败: $assetDir/$entry", it) }
+        }
+        return out
+    }
+
+    /** 递归收集 assets 目录下全部文件，key 为相对路径（如 references/guide.md）。 */
+    private fun collectAssetBytesRecursive(
+        app: AIEditorApp,
+        assetDir: String,
+        relativePrefix: String = ""
+    ): Map<String, ByteArray> {
+        val out = linkedMapOf<String, ByteArray>()
+        app.assets.list(assetDir)?.forEach { entry ->
+            val assetPath = "$assetDir/$entry"
+            val relativePath = if (relativePrefix.isEmpty()) entry else "$relativePrefix/$entry"
+            runCatching { app.assets.open(assetPath).use { out[relativePath] = it.readBytes() } }
+                .onFailure { out.putAll(collectAssetBytesRecursive(app, assetPath, relativePath)) }
         }
         return out
     }

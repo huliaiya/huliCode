@@ -1,0 +1,439 @@
+package com.hulicode.feature.agent.domain.tool.android
+
+import android.util.Base64
+import com.hulicode.feature.agent.domain.model.AgentImage
+import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ParameterType
+import com.hulicode.feature.agent.domain.tool.PendingToolPermission
+import com.hulicode.feature.agent.domain.tool.ToolCapability
+import com.hulicode.feature.agent.domain.tool.ToolParameter
+import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
+import com.hulicode.feature.agent.domain.tool.ToolResult
+import com.hulicode.core.workspace.FileAccessProvider
+import com.hulicode.feature.execution.domain.CommandEngine
+import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import javax.inject.Inject
+
+/**
+ * Google Android CLI 内置工具：在当前执行环境（本地容器 / 远程 SSH）里调用官方
+ * `android` 命令行，做 Compose Preview 渲染、官方技能管理、APK 分析与文档检索。
+ *
+ * 与 Bash 的区别：参数结构化且逐项校验/转义，AI 写 Android 界面时可自行选用
+ * （先 preview_list 找 @Preview，再 preview_render 渲染成 PNG，渲染图直接附在
+ * 工具结果里供对照检查），不用用户提示、也不用拼 shell 命令。
+ *
+ * 前置条件（status 可查）：执行环境里有 Android CLI 本体（没有时 action=install
+ * 按官方方式安装到 ~/.local/bin）、JDK 17 与 Android SDK（preview 渲染走 Gradle
+ * 构建目标模块，项目必须能编译）。skills_add 安装的官方技能会同步一份到
+ * ~/.hulicode/skills/，使 hulicode 的技能清单能直接加载。
+ */
+class AndroidCliTool @Inject constructor(
+    private val commandEngine: CommandEngine,
+    private val workspaceRepository: WorkspaceRepository,
+    private val fileAccess: FileAccessProvider
+) : AgentTool() {
+
+    override val name = "androidCli"
+    override val description = "Google Android CLI 内置工具，在当前执行环境调用官方 android 命令。" +
+        "写/改 Jetpack Compose 界面时自行使用：action=preview_list 列出模块里的 @Preview，" +
+        "action=preview_render 把指定预览渲染成 PNG（不用 IDE/模拟器，渲染图直接附在结果里，" +
+        "对照设计检查遮挡/间距/选中态后再宣称完成；没有 @Preview 先补一个静态预览）。" +
+        "action=status 查 CLI/JDK/SDK 是否就绪；未安装时 action=install 按官方方式安装。" +
+        "action=skills_list/skills_find/skills_add/skills_update 管理 Google 官方 Android 技能" +
+        "（40+，如 jetpack-compose-performance、anr-audit-and-fix；add 后自动同步到 hulicode 技能目录）。" +
+        "action=analyze 分析 APK/AAB（体积/权限/优化）；action=docs_search 检索官方 Android 文档。" +
+        "不要用 Bash 手拼 android 命令，优先本工具。"
+    override val permissionPolicy = ToolPermissionPolicy.ASK
+    override val capabilities = setOf(ToolCapability.EXECUTE_COMMANDS)
+
+    override fun effectiveCapabilities(args: Map<String, JsonElement>): Set<ToolCapability> =
+        when (normalizeAction(args)) {
+            "status" -> setOf(ToolCapability.READ_WORKSPACE)
+            "skills_list", "skills_find", "docs_search" -> setOf(ToolCapability.NETWORK_READ)
+            "preview_list", "analyze" -> setOf(ToolCapability.EXECUTE_COMMANDS)
+            "preview_render" -> setOf(ToolCapability.EXECUTE_COMMANDS, ToolCapability.WRITE_WORKSPACE)
+            "skills_add", "skills_update" -> setOf(
+                ToolCapability.EXECUTE_COMMANDS,
+                ToolCapability.NETWORK_WRITE,
+                ToolCapability.MODIFY_AGENT_CONFIG
+            )
+            "install" -> setOf(
+                ToolCapability.EXECUTE_COMMANDS,
+                ToolCapability.NETWORK_WRITE,
+                ToolCapability.MODIFY_CONTAINER_ENV
+            )
+            else -> capabilities
+        }
+
+    override val parameters: Map<String, ToolParameter> = mapOf(
+        "action" to ToolParameter(
+            "action", ParameterType.STRING,
+            "status=查就绪状态；install=安装 Android CLI；preview_list=列 @Preview；" +
+                "preview_render=渲染预览 PNG；skills_list/skills_find/skills_add/skills_update=官方技能管理；" +
+                "analyze=分析 APK/AAB；docs_search=检索官方文档",
+            enum = AndroidCliCommands.ACTIONS
+        ),
+        "module" to ToolParameter(
+            "module", ParameterType.STRING,
+            "Gradle 模块引用（preview_list/preview_render），如 :app 或 :app@freeDebug，默认 :app",
+            required = false
+        ),
+        "fqn" to ToolParameter(
+            "fqn", ParameterType.ARRAY,
+            "要渲染的 @Preview 全限定名列表（preview_render 必填），如 com.example.HomeKt.HomePreview，可多个",
+            required = false,
+            itemsSchema = mapOf("type" to "string")
+        ),
+        "output" to ToolParameter(
+            "output", ParameterType.STRING,
+            "预览产物输出目录（工作区相对路径），默认 build/android-cli-previews",
+            required = false
+        ),
+        "component_tree" to ToolParameter(
+            "component_tree", ParameterType.BOOLEAN,
+            "preview_render 是否同时导出组件树 JSON（边界/语义/源码位置），默认 true",
+            required = false
+        ),
+        "skills" to ToolParameter(
+            "skills", ParameterType.ARRAY,
+            "官方技能 ID 列表（skills_add 必填；skills_update 省略则更新全部），如 jetpack-compose-performance",
+            required = false,
+            itemsSchema = mapOf("type" to "string")
+        ),
+        "query" to ToolParameter(
+            "query", ParameterType.STRING,
+            "检索关键词（skills_find / docs_search 必填）",
+            required = false
+        ),
+        "path" to ToolParameter(
+            "path", ParameterType.STRING,
+            "要分析的 APK/AAB/JAR/AAR 路径（analyze 必填，工作区相对或执行环境绝对路径）",
+            required = false
+        ),
+        "timeout" to ToolParameter(
+            "timeout", ParameterType.INTEGER,
+            "命令最长执行时间（秒）。preview 渲染默认 600，其余默认 180，上限 1800",
+            required = false
+        )
+    )
+
+    override fun buildPermissionRequest(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission {
+        val action = normalizeAction(args).ifBlank { "status" }
+        val target = listOf("module", "query", "path")
+            .firstNotNullOfOrNull { (args[it] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotBlank) }
+            ?: stringList(args["fqn"]).firstOrNull()
+            ?: stringList(args["skills"]).joinToString(", ").takeIf(String::isNotBlank)
+            ?: ""
+        val cleanTarget = target.filterNot { it.isISOControl() }.take(160)
+        return PendingToolPermission(
+            id = callId,
+            toolName = name,
+            titleRes = com.hulicode.R.string.tool_confirm_android_cli_title,
+            summaryRes = com.hulicode.R.string.tool_confirm_android_cli_summary,
+            summaryArgs = listOf(action, cleanTarget),
+            detailsRes = com.hulicode.R.string.tool_confirm_android_cli_details,
+            detailsArgs = listOf(action, cleanTarget),
+            argsPreview = argsPreview
+        )
+    }
+
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+        val action = normalizeAction(args)
+        val command = try {
+            AndroidCliCommands.build(
+                action = action,
+                module = (args["module"] as? JsonPrimitive)?.contentOrNull,
+                fqns = stringList(args["fqn"]),
+                output = (args["output"] as? JsonPrimitive)?.contentOrNull,
+                componentTree = (args["component_tree"] as? JsonPrimitive)?.booleanOrNull ?: true,
+                skills = stringList(args["skills"]),
+                query = (args["query"] as? JsonPrimitive)?.contentOrNull,
+                path = (args["path"] as? JsonPrimitive)?.contentOrNull
+            )
+        } catch (e: IllegalArgumentException) {
+            return ToolResult.Error(e.message ?: "参数不合法", "INVALID_ARGS")
+        }
+        val timeoutMs = resolveTimeoutMs(action, args)
+        val workdir = try {
+            workspaceRepository.currentPath()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return ToolResult.Error(
+                "Android CLI 未执行：当前工作区不可用（${e.message ?: e.javaClass.simpleName}）。",
+                "WORKSPACE_UNAVAILABLE"
+            )
+        }
+        return try {
+            val result = commandEngine.runCommandSyncWithExit(command, workdir, timeoutMs)
+            val output = result.output.trim()
+            if (result.exitCode != null && result.exitCode != 0) {
+                return ToolResult.Error(
+                    buildString {
+                        appendLine("Android CLI 执行失败（退出码 ${result.exitCode}，action=$action）。")
+                        if (output.isNotBlank()) appendLine(output)
+                        append(AndroidCliCommands.failureHint(action, output))
+                    }.trim(),
+                    "ANDROID_CLI_FAILED"
+                )
+            }
+            val images = if (action == "preview_render") {
+                collectPreviewImages((args["output"] as? JsonPrimitive)?.contentOrNull)
+            } else {
+                emptyList()
+            }
+            val text = buildString {
+                if (output.isNotBlank()) appendLine(output)
+                if (action == "preview_render") {
+                    if (images.isNotEmpty()) {
+                        appendLine("已附 ${images.size} 张渲染图，请直接对照检查版式（遮挡/间距/选中态/文字截断），有问题改完重新渲染，不要只凭编译通过宣称界面完成。")
+                    } else {
+                        appendLine("渲染命令已完成但未在输出目录找到可附加的 PNG，请按上面输出的路径用 viewImage 查看。")
+                    }
+                }
+                if (action == "skills_add" || action == "skills_update") {
+                    appendLine("新装/更新的技能在新会话的技能清单里生效；本会话可直接用 loadSkill 按名加载已同步到 ~/.hulicode/skills/ 的技能。")
+                }
+            }.trim().ifBlank { "Android CLI 执行完成（action=$action），无输出。" }
+            ToolResult.Success(JsonPrimitive(text), images)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ToolResult.Error("Android CLI 执行失败：${e.message ?: e.javaClass.simpleName}", "ANDROID_CLI_FAILED")
+        }
+    }
+
+    /** 渲染产物 PNG 附回模型（最多 5 张、单张 ≤4MiB，与 viewImage 口径一致）。 */
+    private fun collectPreviewImages(outputArg: String?): List<AgentImage> {
+        val dir = AndroidCliCommands.normalizeOutput(outputArg)
+        return runCatching {
+            fileAccess.listFiles(dir)
+                .filter {
+                    !it.isDirectory && it.name.endsWith(".png", ignoreCase = true) &&
+                        it.size in 1..MAX_IMAGE_BYTES.toLong()
+                }
+                .sortedBy { it.name }
+                .take(MAX_ATTACHED_IMAGES)
+                .mapNotNull { entry ->
+                    runCatching {
+                        val path = "$dir/${entry.name}"
+                        val bytes = fileAccess.readBytes(path, MAX_IMAGE_BYTES.toLong())
+                        if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@runCatching null
+                        AgentImage(
+                            mimeType = "image/png",
+                            base64Data = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                            path = fileAccess.toDisplayPath(path)
+                        )
+                    }.getOrNull()
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun resolveTimeoutMs(action: String, args: Map<String, JsonElement>): Long {
+        val fallback = if (action.startsWith("preview_")) 600L else 180L
+        val seconds = (args["timeout"] as? JsonPrimitive)?.longOrNull ?: fallback
+        return seconds.coerceIn(10L, 1_800L) * 1000L
+    }
+
+    private companion object {
+        const val MAX_ATTACHED_IMAGES = 5
+        const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
+
+        fun normalizeAction(args: Map<String, JsonElement>): String =
+            (args["action"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+
+        fun stringList(element: JsonElement?): List<String> = when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                .filter { it.isNotBlank() }
+            is JsonPrimitive -> element.contentOrNull?.trim()
+                ?.takeIf { it.isNotBlank() }?.let { listOf(it) } ?: emptyList()
+            else -> emptyList()
+        }
+    }
+}
+
+/**
+ * androidCli 的命令构造（纯函数，可单测）：所有外部参数先校验形态再 shell 转义，
+ * 工具不接受任意 shell 片段，避免把 Bash 的注入面复制一份。
+ */
+object AndroidCliCommands {
+
+    val ACTIONS = listOf(
+        "status", "install", "preview_list", "preview_render",
+        "skills_list", "skills_find", "skills_add", "skills_update",
+        "analyze", "docs_search"
+    )
+
+    const val DEFAULT_MODULE = ":app"
+    const val DEFAULT_OUTPUT = "build/android-cli-previews"
+
+    private val MODULE_REGEX = Regex("^:?[A-Za-z0-9_.\\-]+(:[A-Za-z0-9_.\\-]+)*(@[A-Za-z0-9_]+)?$")
+    private val FQN_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+$")
+    private val SKILL_ID_REGEX = Regex("^[a-z0-9][a-z0-9-]*$")
+
+    fun build(
+        action: String,
+        module: String? = null,
+        fqns: List<String> = emptyList(),
+        output: String? = null,
+        componentTree: Boolean = true,
+        skills: List<String> = emptyList(),
+        query: String? = null,
+        path: String? = null
+    ): String = when (action) {
+        "status" -> statusScript()
+        "install" -> installScript()
+        "preview_list" -> cli("preview", "list", validModule(module))
+        "preview_render" -> {
+            require(fqns.isNotEmpty()) { "preview_render 缺少必需参数：fqn（先用 preview_list 查 @Preview 全限定名）" }
+            require(fqns.size <= 20) { "preview_render 一次最多渲染 20 个预览，当前 ${fqns.size} 个" }
+            fqns.forEach { require(FQN_REGEX.matches(it)) { "fqn 形态不合法：$it" } }
+            val args = mutableListOf("preview", "render", validModule(module))
+            fqns.forEach { args += "--fqn=$it" }
+            if (componentTree) args += "--component-tree"
+            args += "--output=${normalizeOutput(output)}"
+            cli(*args.toTypedArray())
+        }
+        "skills_list" -> cli("skills", "list")
+        "skills_find" -> cli("skills", "find", "--", validQuery(query, "skills_find"))
+        "skills_add" -> {
+            require(skills.isNotEmpty()) { "skills_add 缺少必需参数：skills（官方技能 ID 列表）" }
+            skills.forEach { require(SKILL_ID_REGEX.matches(it)) { "技能 ID 形态不合法：$it" } }
+            skillsAddScript(skills)
+        }
+        "skills_update" -> {
+            skills.forEach { require(SKILL_ID_REGEX.matches(it)) { "技能 ID 形态不合法：$it" } }
+            skillsUpdateScript(skills)
+        }
+        "analyze" -> {
+            val target = path?.trim().orEmpty()
+            require(target.isNotBlank()) { "analyze 缺少必需参数：path（APK/AAB/JAR/AAR 路径）" }
+            require(target.none { it.isISOControl() }) { "path 含控制字符" }
+            cli("analyze", "--", target)
+        }
+        "docs_search" -> cli("docs", "search", "--", validQuery(query, "docs_search"))
+        else -> throw IllegalArgumentException("未知的 action：$action（可用 ${ACTIONS.joinToString(" / ")}）")
+    }
+
+    /** 输出目录只接受工作区相对路径：渲染图要能经文件工具附回，且不往工作区外写。 */
+    fun normalizeOutput(output: String?): String {
+        val raw = output?.trim().orEmpty().ifBlank { DEFAULT_OUTPUT }
+        require(raw.none { it.isISOControl() }) { "output 含控制字符" }
+        require(!raw.startsWith("/") && !raw.startsWith("~")) { "output 只接受工作区相对路径：$raw" }
+        val parts = raw.split('/').filter { it.isNotEmpty() && it != "." }
+        require(parts.isNotEmpty() && parts.none { it == ".." }) { "output 不能跳出工作区：$raw" }
+        return parts.joinToString("/")
+    }
+
+    fun failureHint(action: String, output: String): String = when {
+        output.contains("ANDROID_CLI_NOT_FOUND") ->
+            "处理：先用 androidCli action=install 安装官方 Android CLI，再重试；不要让用户手动拼安装命令。"
+        action.startsWith("preview_") ->
+            "处理：preview 渲染会先用 Gradle 构建目标模块，项目必须能编译且环境需 JDK 17 + Android SDK；" +
+                "先 action=status 核对就绪情况，编译错误按上面日志修代码后重试。"
+        action == "install" ->
+            "处理：安装走官方 dl.google.com 脚本，需执行环境能联网且有 curl 或 wget；失败时把上面输出原样告诉用户。"
+        else -> "处理：按上面输出判断，不要原样重试；环境问题先 action=status 核对。"
+    }
+
+    private fun validModule(module: String?): String {
+        val value = module?.trim().orEmpty().ifBlank { DEFAULT_MODULE }
+        require(MODULE_REGEX.matches(value)) { "module 形态不合法：$value（形如 :app 或 :app@freeDebug）" }
+        return value
+    }
+
+    private fun validQuery(query: String?, action: String): String {
+        val value = query?.trim().orEmpty()
+        require(value.isNotBlank()) { "$action 缺少必需参数：query" }
+        require(value.length <= 200 && value.none { it.isISOControl() }) { "query 不合法" }
+        return value
+    }
+
+    /** 单引号转义：参数里的任何 shell 元字符都失去作用。 */
+    fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    private fun cli(vararg args: String): String =
+        LOCATE_PRELUDE + "\"\$ANDROID_BIN\" " + args.joinToString(" ") { shellQuote(it) }
+
+    /**
+     * skills_add/update 后把技能同步到 hulicode 技能目录：官方 CLI 按已检测到的 agent
+     * 安装（.skills / .agent/skills / 各 agent 全局目录），hulicode 只认
+     * ~/.hulicode/skills 与项目 .hulicode/skills，不同步 AI 装了也加载不到。
+     */
+    private fun skillsAddScript(skills: List<String>): String = skillsSyncScript("add", skills)
+
+    private fun skillsUpdateScript(skills: List<String>): String =
+        if (skills.isEmpty()) {
+            LOCATE_PRELUDE + listOf(
+                "\"\$ANDROID_BIN\" skills update --all --project=\"\$PWD\" || exit \$?",
+                "for base in \"\$PWD/.skills\" \"\$PWD/.agent/skills\" \"\$HOME/.claude/skills\" \"\$HOME/.codex/skills\" \"\$HOME/.config/android/skills\"; do",
+                "  [ -d \"\$base\" ] || continue",
+                "  for cand in \"\$base\"/*; do",
+                "    [ -f \"\$cand/SKILL.md\" ] || continue",
+                "    skill=\"\$(basename \"\$cand\")\"",
+                "    case \"\$skill\" in *[!a-z0-9-]*|'') continue ;; esac",
+                "    mkdir -p \"\$HOME/.hulicode/skills\" && rm -rf \"\$HOME/.hulicode/skills/\$skill\" && cp -R \"\$cand\" \"\$HOME/.hulicode/skills/\$skill\" && echo \"已同步技能 \$skill 到 ~/.hulicode/skills/\$skill（来源 \$cand）\"",
+                "  done",
+                "done"
+            ).joinToString("\n")
+        } else {
+            skillsSyncScript("update", skills)
+        }
+
+    private fun skillsSyncScript(verb: String, skills: List<String>): String {
+        val ids = skills.joinToString(" ") { shellQuote(it) }
+        return LOCATE_PRELUDE + listOf(
+            "for skill in $ids; do",
+            "  \"\$ANDROID_BIN\" skills $verb \"\$skill\" --project=\"\$PWD\" || exit \$?",
+            "  synced=\"\"",
+            "  for cand in \"\$PWD/.skills/\$skill\" \"\$PWD/.agent/skills/\$skill\" \"\$HOME/.claude/skills/\$skill\" \"\$HOME/.codex/skills/\$skill\" \"\$HOME/.config/android/skills/\$skill\"; do",
+            "    if [ -f \"\$cand/SKILL.md\" ]; then",
+            "      mkdir -p \"\$HOME/.hulicode/skills\" && rm -rf \"\$HOME/.hulicode/skills/\$skill\" && cp -R \"\$cand\" \"\$HOME/.hulicode/skills/\$skill\" && synced=\"\$cand\" && break",
+            "    fi",
+            "  done",
+            "  if [ -n \"\$synced\" ]; then echo \"已同步技能 \$skill 到 ~/.hulicode/skills/\$skill（来源 \$synced）\"; else echo \"技能 \$skill 已由 Android CLI 安装，但未在常见 agent 目录找到，未能同步到 hulicode 技能目录\"; fi",
+            "done"
+        ).joinToString("\n")
+    }
+
+    private fun statusScript(): String = listOf(
+        LOCATE_SOFT,
+        "echo \"arch: \$(uname -m 2>/dev/null || echo unknown)\"",
+        "if [ -n \"\$ANDROID_BIN\" ] && [ -x \"\$ANDROID_BIN\" ]; then echo \"android-cli: \$ANDROID_BIN\"; \"\$ANDROID_BIN\" --version 2>&1 | head -1; else echo \"android-cli: 未安装（可用 androidCli action=install 安装官方版）\"; fi",
+        "if command -v java >/dev/null 2>&1; then echo \"java: \$(java -version 2>&1 | head -1)\"; else echo \"java: 未找到（preview 渲染需 JDK 17）\"; fi",
+        "echo \"ANDROID_HOME: \${ANDROID_HOME:-未设置}\"",
+        "if [ -n \"\${ANDROID_HOME:-}\" ] && [ -d \"\$ANDROID_HOME\" ]; then echo \"sdk: 存在\"; elif [ -d \"\$HOME/Android/Sdk\" ]; then echo \"sdk: \$HOME/Android/Sdk\"; else echo \"sdk: 未找到（preview 渲染需 Android SDK）\"; fi",
+        "if [ -f ./gradlew ]; then echo \"gradlew: 存在\"; else echo \"gradlew: 当前目录无（preview 需在 Android 项目根目录执行）\"; fi"
+    ).joinToString("\n")
+
+    private fun installScript(): String = listOf(
+        "arch=\"\$(uname -m)\"",
+        "case \"\$arch\" in x86_64|amd64) pkg=linux_x86_64 ;; aarch64|arm64) pkg=linux_arm64 ;; *) echo \"不支持的架构：\$arch（官方仅提供 linux_x86_64 / linux_arm64）\"; exit 2 ;; esac",
+        "url=\"https://dl.google.com/android/cli/latest/\$pkg/install.sh\"",
+        "echo \"按官方方式安装 Android CLI（\$pkg）：\$url\"",
+        "if command -v curl >/dev/null 2>&1; then curl -fsSL \"\$url\" | bash; elif command -v wget >/dev/null 2>&1; then wget -qO- \"\$url\" | bash; else echo \"缺少 curl/wget，无法下载安装脚本\"; exit 3; fi",
+        "export PATH=\"\$HOME/.local/bin:\$PATH\"",
+        "if command -v android >/dev/null 2>&1; then android --version; else echo \"安装脚本已执行但 PATH 里仍找不到 android，请检查 ~/.local/bin\"; exit 4; fi"
+    ).joinToString("\n")
+
+    /** 定位 android 二进制：ANDROID_CLI 环境变量 → PATH → 常见安装位置。找不到置空。 */
+    private val LOCATE_SOFT = listOf(
+        "ANDROID_BIN=\"\${ANDROID_CLI:-}\"",
+        "if [ -z \"\$ANDROID_BIN\" ] || [ ! -x \"\$ANDROID_BIN\" ]; then ANDROID_BIN=\"\$(command -v android 2>/dev/null || true)\"; fi",
+        "if [ -z \"\$ANDROID_BIN\" ] || [ ! -x \"\$ANDROID_BIN\" ]; then for c in \"\$HOME/.local/bin/android\" \"\$HOME/workspace/tools/android-cli/android\" \"./.android-cli/android\"; do if [ -x \"\$c\" ]; then ANDROID_BIN=\"\$c\"; break; fi; done; fi"
+    ).joinToString("\n") + "\n"
+
+    private val LOCATE_PRELUDE = LOCATE_SOFT +
+        "if [ -z \"\$ANDROID_BIN\" ] || [ ! -x \"\$ANDROID_BIN\" ]; then echo \"ANDROID_CLI_NOT_FOUND: 当前执行环境未找到 Android CLI（android）\"; exit 127; fi\n"
+}

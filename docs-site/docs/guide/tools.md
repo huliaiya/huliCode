@@ -24,6 +24,7 @@ AI 通过工具读写文件、执行命令和操作设备。本页列出全部�
 | `Bash` | 短时一次性命令，执行完返回结果 |
 | `terminal` | 耗时/常驻/交互任务，多标签，可开完成通知（见[终端](/guide/terminal)） |
 | `remoteConnection` | 管理远程 SSH 连接 |
+| `androidCli` | Google Android CLI：Compose Preview 渲染 PNG 自查界面、官方技能管理、APK 分析、官方文档检索（见[构建 Android 应用](/advanced/build-android-app#用-android-cli-渲染-compose-预览)） |
 
 ## 联网与浏览器
 

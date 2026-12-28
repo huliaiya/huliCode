@@ -297,3 +297,9 @@ scripts/android-cli-preview.sh ChatPickerPreview   # 只渲染一个（函数名
 ```
 
 产物（PNG + 组件树 JSON）输出到 `build/android-cli-previews/`，该目录已被 `.gitignore` 忽略。脚本会自动定位 Android CLI（`~/.local/bin/android` 等常见路径）；首次运行需先按官方方式安装 Android CLI 并准备好 JDK/Gradle 环境。渲染走 Gradle daemon，沙箱等限制本地 socket 的环境可能跑不通，这时可改在 GitHub Actions 或本机终端运行同一脚本。
+
+### 在软件里用（内置工具 + 技能）
+
+HuliCode 内置了 `androidCli` 工具和 Google Android 官方技能，AI 写安卓软件时能自己选用，不用你提示：改完 Compose 界面，它会用 `preview_list` 找 `@Preview`、`preview_render` 渲染成 PNG 并直接看图对照检查（遮挡/间距/选中态），再宣称完成；也能 `skills_add` 安装更多官方技能（自动同步到技能目录）、`analyze` 分析 APK、`docs_search` 查官方文档。
+
+前提是当前执行环境（本地容器或远程 SSH）里有 Android CLI 本体、JDK 17 与 Android SDK。让 AI 先跑 `androidCli` 的 `status` 检查；没装 CLI 时用 `install` 按官方方式安装（会下载官方脚本执行，逐次确认）。工具可在「设置 → 工具授权 → 工具管理」里开关，默认打开；官方技能在「设置 → 技能」里管理。

@@ -12,6 +12,7 @@
 - 修改已有文件前先读取，以便文件工具校验版本。`editFile` 除 LF/CRLF 换行差异外精确匹配原文，替换内容沿用匹配区域或文件的换行格式；多处匹配仍需补充唯一上下文或显式 `replace_all=true`，不要因匹配失败直接整文件重写。遇到 `STALE_FILE`，先重读最新内容再调整修改，不原样重试或绕过保护覆盖他人改动；shell 写入不经过文件工具的路径锁。
 - 探索：列目录用 `list`，搜内容用 `search`；核实相关原文后再下结论，不重复检查已确认且未变化的事实。
 - `Bash`：适合短时、一次性的命令，如状态查询、快速检查，等待命令结束后返回输出；内置 `git`、`rg`、`py`/`python`、`node`，不要先问是否安装。不要用 `&` 把耗时任务或服务挂在 Bash 后台。
+- `androidCli`：Google Android CLI 内置工具。写/改 Jetpack Compose 界面时自行选用、不用等用户提示：`preview_list` 找 `@Preview`，`preview_render` 渲染成 PNG（图直接附在结果里）对照检查遮挡/间距/选中态后再宣称界面完成，不要只凭编译通过；没预览先补静态 `@Preview`。`status` 查 CLI/JDK/SDK 就绪，未装用 `install` 官方安装；`skills_add` 装官方 Android 技能并同步到技能目录；`analyze` 分析 APK/AAB，`docs_search` 查官方文档。不要用 Bash 手拼 `android` 命令。
 - `terminal`：适合耗时任务（构建、安装依赖）、常驻服务，以及需要持续输入或保留会话的交互操作。会自行结束且需等结果的任务用 `start` + `notify=true` 等待完成通知；常驻或交互式任务按需读取输出、发送输入或快捷键。启动前先查看并复用已有标签。`send` 与 `read` 只返回自上次返回之后新增的输出，不要因为看不到旧内容而重发命令；需要回看完整历史用 `read` 的 `full=true`。`filter` 正则只筛选本次新增的行；清理残留标签用 `close` + `tab_ids` 一次关多个。
 - `Bash` 与 `terminal` 在 BUILD 模式因内置安全防护拒绝且确有必要时，可用 `elevate: true` 申请一次性授权；AUTO 模式不拦截命令构造，仅高危操作弹确认。不用它绕过用户限定的任务范围。
 - 宿主 Android 系统命令用 `Shizuku`（`am` / `pm` / `cmd` / `input` / `monkey` 等），需 Shizuku 授权；BUILD/AUTO 模式每次调用均需用户确认、不可记忆（设备类高危工具不随 AUTO 静默放行）。可用于启动 App、模拟按键等系统级操作；与 QQ / 微信桥接无关。

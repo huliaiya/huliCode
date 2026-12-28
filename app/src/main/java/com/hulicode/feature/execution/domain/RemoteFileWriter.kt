@@ -31,6 +31,9 @@ internal class RemoteFileWriter(private val connection: RemoteSshConnection) {
                     sftp.mkdirs(destDir)
                     for ((name, bytes) in files) {
                         val dest = "$destDir/$name"
+                        // 内置技能带 references/ 子目录：先建父目录再写文件。
+                        dest.substringBeforeLast('/', "").takeIf { it.isNotEmpty() }
+                            ?.let { sftp.mkdirs(it) }
                         if (overwrite || sftp.statExistence(dest) == null) {
                             write(sftp, dest, bytes, executable, overwrite = overwrite)
                         }
