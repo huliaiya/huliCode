@@ -1,7 +1,9 @@
 package com.hulicode.feature.agent.domain.provider
 
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.HttpException
@@ -73,5 +75,33 @@ class InvalidParamsErrorTest {
                 "Invalid request parameters, server_error, please retry"
             ).isRecoverableInvalidParamsError()
         )
+    }
+
+    @Test
+    fun multimodal_not_enabled_is_deterministic() {
+        val e = IllegalStateException(
+            "LLM 调用失败: Received multimodal data but multimodal processing is not enabled. " +
+                "Use --enable-multimodal flag to enable multimodal processing."
+        )
+        assertTrue(e.isMultimodalNotEnabledError())
+        assertFalse(isRetriableConversationError(e))
+        assertTrue(isDeterministicClientError(e))
+        assertFalse(IllegalStateException("multimodal model ready").isMultimodalNotEnabledError())
+    }
+
+    @Test
+    fun max_tokens_limit_is_parsed_and_deterministic() {
+        val e = IllegalStateException(
+            "LLM 调用失败: HTTP 400: max_tokens exceeds the limit of 65536 " +
+                "(request id: 202612280714205004592tE5nEJY5) (code=upstream_rejected, type=upstream_error)"
+        )
+        assertEquals(65536, e.maxOutputTokensLimitFromError())
+        assertFalse(isRetriableConversationError(e))
+        assertTrue(isDeterministicClientError(e))
+        assertEquals(
+            8192,
+            IllegalStateException("max_output_tokens must be <= 8,192").maxOutputTokensLimitFromError()
+        )
+        assertNull(IllegalStateException("context limit of 65536 exceeded").maxOutputTokensLimitFromError())
     }
 }

@@ -26,6 +26,8 @@ import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
 import com.hulicode.feature.agent.domain.provider.isGatewayTimeoutError
 import com.hulicode.feature.agent.domain.provider.isRecoverableInvalidParamsError
+import com.hulicode.feature.agent.domain.provider.isMultimodalNotEnabledError
+import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorKind
@@ -422,10 +424,10 @@ class LlmRequestPipeline @Inject constructor(
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
-            val messagesToSend = sanitizeImagesForModel(compactedMessages, supportsVision)
+            var messagesToSend = sanitizeImagesForModel(compactedMessages, supportsVision)
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
             val contextWindow = modelMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
-            val outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
+            var outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
             // 辅助判定模型（深度思考设置）：未选/装配失败为 null，回退本地规则。
             val judgeProvider = if (loopSettings.detectionEnabled &&
                 LoopJudge.needsJudge(loopSettings.detectionMode, loopSettings.judgeModel.isNotBlank())
@@ -452,6 +454,8 @@ class LlmRequestPipeline @Inject constructor(
             // 上游 400 invalid params（code 11133 等 server_error 包装）降参恢复级数，
             // 与网关瘦身共用三级动作但独立计数、不限体量。
             var invalidParamsRecoveriesUsed = 0
+            var multimodalStripped = false
+            var maxTokensClamped = false
             var disableRepetitionPenalty = false
             // 用户设置的重试总次数（不含首次请求）：瘦身阶段只决定何时换更小的请求，
             // 不覆盖总次数——两级瘦身后继续用剩余次数重试，填 1000 就是 1000。
@@ -686,6 +690,41 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             } catch (gatewayError: Exception) {
+                // 确定性参数错纠正重发（各一次，不受网络重试次数限制、已吐字不重发）：
+                // 多模态未启用 -> 剥本次发送的全部图片；max_tokens 超上游上限 ->
+                // 按报错明示上限压输出上限。原样自动/手动重试只会重复撞同一错误。
+                if (gatewayError !is CancellationException &&
+                    stream.text.isEmpty() && stream.reasoning.isEmpty()
+                ) {
+                    val multimodal = !multimodalStripped && gatewayError.isMultimodalNotEnabledError()
+                    val tokenLimit = if (maxTokensClamped) null
+                        else gatewayError.maxOutputTokensLimitFromError()
+                    if (multimodal || (tokenLimit != null && tokenLimit < outputLimit)) {
+                        if (multimodal) {
+                            multimodalStripped = true
+                            messagesToSend = sanitizeImagesForModel(messagesToSend, false)
+                            attemptMessages = sanitizeImagesForModel(attemptMessages, false)
+                        }
+                        if (tokenLimit != null && tokenLimit < outputLimit) {
+                            maxTokensClamped = true
+                            outputLimit = tokenLimit
+                        }
+                        retriesConsumed++
+                        FileLogger.w(
+                            TAG,
+                            "确定性参数错纠正重试: multimodalStripped=$multimodalStripped, " +
+                                "outputLimit=$outputLimit, model=${provider.model}, " +
+                                "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                        )
+                        stream.onChunk(
+                            AIStreamChunk.Retrying(
+                                retriesConsumed, maxOf(userMaxRetries, retriesConsumed),
+                                RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+                            )
+                        )
+                        continue
+                    }
+                }
                 // 上游 400 invalid params（11133/400102 的 server_error 包装）：不原样
                 // 重发，逐级降参再发（裁工具输出+关惩罚参数 -> 激进裁剪剥快照 ->
                 // 临时压缩），不限体量；已吐字/次数用完不重发。
@@ -1331,7 +1370,8 @@ class LlmRequestPipeline @Inject constructor(
                     else msg.copy(images = emptyList(), content = msg.content.ifBlank { "（图片已省略：当前模型不支持图片输入）" })
                 is AgentMessage.ToolResultMessage ->
                     if (msg.images.isEmpty()) msg else msg.copy(images = emptyList())
-                is AgentMessage.AssistantMessage -> msg
+                is AgentMessage.AssistantMessage ->
+                    if (msg.images.isEmpty()) msg else msg.copy(images = emptyList())
             }
         }
     }

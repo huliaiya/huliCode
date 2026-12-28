@@ -87,3 +87,53 @@ fun Throwable.isRecoverableInvalidParamsError(): Boolean {
 /** param 字段取值：JSON `"param":"x"` / `"param":""`、enrich 文案 `param=x` 都认。 */
 private val PARAM_VALUE_REGEX =
     Regex("""["']?\bparam\b["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^,\s}\]\)]*)""")
+
+/** 沿 cause 链拼错误文案（含上游原始 body），供确定性参数错误识别共用。 */
+internal fun Throwable.providerErrorText(): String = buildString {
+    var current: Throwable? = this@providerErrorText
+    var depth = 0
+    while (current != null && depth < 6) {
+        val node = current
+        node.message?.let { append(it).append('\n') }
+        when (node) {
+            is EnrichedHttpException -> node.upstreamErrorBody?.let { append(it).append('\n') }
+            is StreamApiException -> node.code?.let { append(it).append('\n') }
+            is HttpException -> runCatching { node.extractRawErrorBody() }
+                .getOrNull()?.let { append(it).append('\n') }
+            else -> {}
+        }
+        current = node.cause
+        depth++
+    }
+}.lowercase()
+
+/**
+ * 上游端点未启用多模态却收到图片，如 vLLM 的
+ * `Received multimodal data but multimodal processing is not enabled.
+ * Use --enable-multimodal flag to enable multimodal processing.`
+ * 模型元数据标了 vision、上游部署没开时会出现；原样重试必然同样失败，
+ * 应剥掉本次发送的图片再发，而不是按瞬时错误反复重试后中断。
+ */
+fun Throwable.isMultimodalNotEnabledError(): Boolean {
+    val text = providerErrorText()
+    return ("multimodal" in text && ("not enabled" in text || "enable-multimodal" in text ||
+        "multimodal processing is disabled" in text)) ||
+        "does not support image" in text || "image input is not supported" in text ||
+        "vision is not enabled" in text
+}
+
+/**
+ * 输出上限超上游上限时解析其明示上限，如
+ * `HTTP 400: max_tokens exceeds the limit of 65536 (code=upstream_rejected)`。
+ * 模型元数据的 outputTokens 可能大于该部署的实际上限（如标 128k、端点只收 65536），
+ * 解析到后把本次输出上限压到该值再发；手动原样重试只会重复撞同一上限。
+ */
+fun Throwable.maxOutputTokensLimitFromError(): Int? {
+    val text = providerErrorText()
+    val match = MAX_OUTPUT_LIMIT_REGEX.find(text) ?: return null
+    return match.groupValues[1].replace(",", "").toIntOrNull()?.takeIf { it > 0 }
+}
+
+private val MAX_OUTPUT_LIMIT_REGEX = Regex(
+    """\b(?:max_tokens|max_output_tokens|max_completion_tokens)\b[^0-9]{0,60}?(?:exceeds?(?:\s+the)?\s+limit\s+of|must\s+be\s*(?:<=|less\s+than\s+or\s+equal\s+to|at\s+most)|maximum(?:\s+value)?\s*(?:is|of|:)?|limit\s*(?:is|of|:)?)\s*([0-9][0-9,]*)"""
+)
