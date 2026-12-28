@@ -47,7 +47,7 @@ private fun Throwable.networkLabel(context: Context): String? = when {
     // SSLException / ConnectException / UnknownHostException 都是 IOException 子类，必须先于兜底匹配
     this is javax.net.ssl.SSLException -> context.getString(R.string.network_error_ssl)
     // HTTP/2 流重置（stream was reset: INTERNAL_ERROR 等）：原文对用户无意义，
-    // 先给可操作说明（已吐字断流不自动重发，用户可手动重试整轮），原文随后保留排查。
+    // 先给可操作说明（断流自动重发次数用完后才走到这里，用户可手动重试整轮），原文随后保留排查。
     this is IOException && message?.let { msg ->
         STREAM_RESET_MESSAGES.any { msg.contains(it, ignoreCase = true) }
     } == true -> context.getString(R.string.network_error_stream_reset)

@@ -17,6 +17,7 @@ import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimi
 import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.fixedTemperature
 import com.hulicode.feature.agent.domain.provider.isBalanceOrQuotaError
+import com.hulicode.feature.agent.domain.provider.isForbidden403Error
 import com.hulicode.feature.agent.domain.provider.isKeySwitchFailure
 import com.hulicode.feature.agent.domain.provider.isRateLimitError
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
@@ -100,12 +101,15 @@ class ProviderInstanceFactory @Inject constructor(
                         if (switched == null) {
                             val summary = summarizeKeyFailures(failures, activeKeys.size)
                             if (summary.retryableExhausted) {
-                                // 已试 Key 均限流/余额不足（无鉴权等确定性失败）：不是终态。
-                                // 携带重开的轮换起点抛出，由 switchKeyOnFailure 应用后交回
-                                // RetryPolicy 的退避预算——Retry-After 优先，限流缺省指数退避、
-                                // 余额缺省至少 5 秒翻倍封顶 60 秒，等待后从轮换起点重新轮起
-                                // （余额可能恢复/额度可能刷新），重试轮数受 maxNetworkRetries
-                                // 约束。混合了鉴权/权限失败时走下方全部失败终错。
+                                // 已试 Key 均限流/余额不足/普通 403（无鉴权等确定性失败）：
+                                // 不是终态。携带重开的轮换起点抛出，由 switchKeyOnFailure
+                                // 应用后交回 RetryPolicy 的退避预算——Retry-After 优先，
+                                // 限流与普通 403 缺省指数退避（公益站/WAF/网关 403 常是
+                                // 瞬时限流/风控/线路拒绝）、余额缺省至少 5 秒翻倍封顶
+                                // 60 秒，等待后从轮换起点重新轮起（余额可能恢复/额度
+                                // 可能刷新/风控窗口可能过去），重试轮数受
+                                // maxNetworkRetries 约束（用户填多少就是多少，不封顶）。
+                                // 混合了鉴权等确定性失败时走下方全部失败终错。
                                 val restartEntry = keyRotator.beginRateLimitRetry(
                                     resolved.id,
                                     scopeId,
@@ -174,13 +178,18 @@ class ProviderInstanceFactory @Inject constructor(
     }
 }
 
-/** 单把 Key 的失败类型：余额/额度、限流、其它（鉴权/权限等确定性失败）。 */
-internal enum class KeyFailureKind { BALANCE, RATE_LIMIT, OTHER }
+/** 单把 Key 的失败类型：余额/额度、限流、普通 403、其它（鉴权等确定性失败）。 */
+internal enum class KeyFailureKind { BALANCE, RATE_LIMIT, FORBIDDEN, OTHER }
 
-/** 分类一次 Key 失败：余额优先于限流（429 insufficient_quota 两者都沾，按余额退避）。 */
+/**
+ * 分类一次 Key 失败：余额优先于限流（429 insufficient_quota 两者都沾，按余额退避），
+ * 限流优先于普通 403（带限流文案的 403 按限流退避，两者退避口径相同）；
+ * 流内明确权限码不算普通 403，仍归其它快速失败。
+ */
 internal fun classifyKeyFailure(error: Throwable): KeyFailureKind = when {
     error.isBalanceOrQuotaError() -> KeyFailureKind.BALANCE
     isRateLimitError(error) -> KeyFailureKind.RATE_LIMIT
+    error.isForbidden403Error() -> KeyFailureKind.FORBIDDEN
     else -> KeyFailureKind.OTHER
 }
 
@@ -221,11 +230,12 @@ internal data class KeyFailureSummary(
     val totalKeys: Int,
     val balance: Int,
     val rateLimit: Int,
+    val forbidden: Int,
     val other: Int
 ) {
-    val recorded: Int get() = balance + rateLimit + other
+    val recorded: Int get() = balance + rateLimit + forbidden + other
 
-    /** 已试 Key 全是余额/限流（无确定性失败）：耗尽后可退避重开轮换。 */
+    /** 已试 Key 全是余额/限流/普通 403（无确定性失败）：耗尽后可退避重开轮换。 */
     val retryableExhausted: Boolean get() = recorded > 0 && other == 0
 
     /** 全部 Key 都已试且全是余额不足：只有这时才能说「均余额不足」。 */
@@ -234,8 +244,11 @@ internal data class KeyFailureSummary(
     /** 全部 Key 都已试且全是限流。 */
     val allRateLimit: Boolean get() = recorded >= totalKeys && rateLimit == recorded
 
+    /** 全部 Key 都已试且全是普通 403。 */
+    val allForbidden: Boolean get() = recorded >= totalKeys && forbidden == recorded
+
     fun describe(): String =
-        "余额不足 $balance、限流 $rateLimit、其他失败 $other"
+        "余额不足 $balance、限流 $rateLimit、403 拒绝 $forbidden、其他失败 $other"
 }
 
 internal fun summarizeKeyFailures(
@@ -245,6 +258,7 @@ internal fun summarizeKeyFailures(
     totalKeys = totalKeys,
     balance = failures.values.count { it == KeyFailureKind.BALANCE },
     rateLimit = failures.values.count { it == KeyFailureKind.RATE_LIMIT },
+    forbidden = failures.values.count { it == KeyFailureKind.FORBIDDEN },
     other = failures.values.count { it == KeyFailureKind.OTHER }
 )
 
@@ -253,8 +267,9 @@ internal fun keyFailureExhaustedMessage(providerName: String, summary: KeyFailur
     when {
         summary.allBalance -> "「$providerName」的 ${summary.totalKeys} 个 Key 均余额不足"
         summary.allRateLimit -> "「$providerName」的 ${summary.totalKeys} 个 Key 均限流"
+        summary.allForbidden -> "「$providerName」的 ${summary.totalKeys} 个 Key 均返回 403"
         summary.recorded >= summary.totalKeys ->
-            "「$providerName」的 ${summary.totalKeys} 个 Key 均余额不足或限流（${summary.describe()}）"
+            "「$providerName」的 ${summary.totalKeys} 个 Key 均余额不足、限流或返回 403（${summary.describe()}）"
         else ->
-            "「$providerName」的可用 Key 均余额不足或限流（${summary.describe()}，其余 Key 冷却中）"
+            "「$providerName」的可用 Key 均余额不足、限流或返回 403（${summary.describe()}，其余 Key 冷却中）"
     }

@@ -106,6 +106,7 @@ class KeyFailureClassifierTest {
         val body = """{"error":{"message":"Insufficient account balance","code":"INSUFFICIENT_BALANCE"}}"""
         val error = httpErrorWithBody(403, body)
         assertTrue(error.isBalanceOrQuotaError())
+        assertFalse(error.isForbidden403Error())
         assertTrue(error.isKeySwitchFailure())
         // 读过错误体后 enrich 仍能复用原文拼出可读文案（缓存不丢）
         val enriched = error.enrichWithHttpErrorBody()
@@ -113,14 +114,47 @@ class KeyFailureClassifierTest {
         assertTrue(enriched.isBalanceOrQuotaError())
     }
 
-    /** 普通 403 权限拒绝无余额证据：不是余额错误，仍切 Key、耗尽后快速失败。 */
+    /** 普通 403 无余额证据：不是余额错误，仍先切 Key，耗尽后按普通 403 退避重试。 */
     @Test
     fun plain_http403_permission_is_not_balance_error() {
         val error = httpErrorWithBody(403, """{"error":{"message":"permission denied","code":"forbidden"}}""")
         assertFalse(error.isBalanceOrQuotaError())
         assertTrue(error.isKeySwitchFailure())
+        assertTrue(error.isForbidden403Error())
+        assertTrue(error.enrichWithHttpErrorBody().isForbidden403Error())
         assertFalse(httpError(403).isBalanceOrQuotaError())
         assertFalse(httpError(402).isBalanceOrQuotaError())
+    }
+
+    /**
+     * 普通 403 分类：结构化 403 与文案 HTTP 403（WS 握手形态）都算；
+     * 流内明确权限码、401/402/400 与确定性 cause 不算，仍快速失败。
+     */
+    @Test
+    fun forbidden403_classification() {
+        assertTrue(httpError(403).isForbidden403Error())
+        assertTrue(StreamApiException("403", "m").isForbidden403Error())
+        assertTrue(
+            IllegalStateException("Responses WebSocket handshake failed with HTTP 403: Forbidden")
+                .isForbidden403Error()
+        )
+        assertTrue(IllegalStateException("wrapped", httpError(403)).isForbidden403Error())
+        // 流内明确权限码不是普通 403
+        listOf("permission_error", "PERMISSION_DENIED", "forbidden", "unauthorized")
+            .forEach { code ->
+                assertFalse("流内码 $code 不应算普通 403", StreamApiException(code, "m").isForbidden403Error())
+            }
+        assertFalse(httpError(401).isForbidden403Error())
+        assertFalse(httpError(402).isForbidden403Error())
+        assertFalse(httpError(429).isForbidden403Error())
+        // 确定性 cause 否决外层 403 文案
+        assertFalse(IllegalStateException("HTTP 403 forbidden", httpError(401)).isForbidden403Error())
+        assertFalse(
+            IllegalStateException(
+                "HTTP 403 forbidden",
+                StreamApiException("invalid_request_error", "bad param")
+            ).isForbidden403Error()
+        )
     }
 
     /** 流内余额/额度码与文案、包装异常都应识别为余额错误并触发切 Key。 */

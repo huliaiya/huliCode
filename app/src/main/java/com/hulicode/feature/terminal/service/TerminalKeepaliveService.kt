@@ -223,7 +223,24 @@ class TerminalKeepaliveService : Service() {
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .build()
 
-        runCatching { startForeground(NOTIFICATION_ID, notification) }
+        // 渠道兜底：正常由 NotificationInitStep 在 Application.onCreate 创建，
+        // 但初始化步失败/渠道被删时 startForeground 会因通知无效抛错、服务
+        // 被迫 stopSelf，退后台后整轮运行失去前台保活。进前台前幂等补建。
+        ensureNotificationChannel()
+        runCatching {
+            // 显式传 dataSync 类型（与 Manifest 声明一致）：targetSdk 提升到
+            // 34+ 后不传 type 会抛 MissingForegroundServiceTypeException，
+            // 现在传对类型也避免系统按无类型服务做更严的后台限制。
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
             .onSuccess {
                 inForeground = true
                 acquireWifiLocks()
@@ -236,6 +253,26 @@ class TerminalKeepaliveService : Service() {
                     stopSelf()
                 }
             }
+    }
+
+    /** 幂等补建保活通知渠道（重要性与 NotificationInitStep 一致，已存在时系统忽略）。 */
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        runCatching {
+            val manager = getSystemService(android.app.NotificationManager::class.java) ?: return
+            if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+            manager.createNotificationChannel(
+                android.app.NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.notification_channel_terminal_service),
+                    android.app.NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = getString(R.string.notification_channel_terminal_service_desc)
+                    setShowBadge(false)
+                    lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+                }
+            )
+        }.onFailure { FileLogger.w(TAG, "ensureNotificationChannel failed", it) }
     }
 
     /**

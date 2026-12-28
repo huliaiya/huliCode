@@ -162,7 +162,14 @@ class GroupChatEngine @Inject constructor(
                         // 排队/重试/压缩都是「活着但没增量」：发心跳刷新空闲计时，
                         // 否则等并发名额或退避重试超过空闲上限会被误杀。
                         is AgentEvent.RequestQueued -> output.send(GroupAgentRunEvent.Activity("", running = false))
-                        is AgentEvent.Retrying -> output.send(GroupAgentRunEvent.Activity("", running = false))
+                        // 已吐字断流重发：上层累积器已重置，当前段半截正文/思考必须
+                        // 同步清掉，否则重试段无增量（纯工具调用）时半截内容会混进定稿。
+                        is AgentEvent.Retrying -> {
+                            segmentContent = ""
+                            segmentReasoning = ""
+                            output.send(GroupAgentRunEvent.Delta(mergedContent(), mergedReasoning()))
+                            output.send(GroupAgentRunEvent.Activity("", running = false))
+                        }
                         is AgentEvent.CompactionStarted -> output.send(GroupAgentRunEvent.Activity("", true, GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED))
                         is AgentEvent.CompactionProgress -> output.send(GroupAgentRunEvent.Activity("", true, GroupAgentRunEvent.Activity.Kind.COMPACTION_STARTED))
                         // 压缩任一终态都必须解除看门狗的压缩暂停：只认 Finished 时，

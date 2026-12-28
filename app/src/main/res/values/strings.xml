@@ -1689,6 +1689,7 @@
     <string name="slash_command_usage_desc">查看今日与累计的调用次数、token 用量与预估费用</string>
     <string name="slash_command_goal_desc">设定会话持续目标，AI 自主循环推进至达成或预算耗尽</string>
     <string name="retry_error_rate_limit">速率限制</string>
+    <string name="retry_error_forbidden">访问被拒绝</string>
     <string name="retry_error_server_overloaded">服务器负载过高</string>
     <string name="retry_error_gateway_timeout">上游网关超时（504）：大上下文时自动裁剪旧工具输出、降思考档、压缩后重试，不再原样重发大包；仍失败请换模型或新建会话</string>
     <string name="retry_error_server">服务端错误</string>

@@ -716,6 +716,7 @@ private fun retryErrorLabel(error: RetryErrorInfo): String {
     val base = stringResource(
         when (error.kind) {
             RetryErrorKind.RATE_LIMIT -> R.string.retry_error_rate_limit
+            RetryErrorKind.FORBIDDEN -> R.string.retry_error_forbidden
             RetryErrorKind.SERVER_OVERLOADED -> R.string.retry_error_server_overloaded
             RetryErrorKind.SERVER_ERROR -> R.string.retry_error_server
             RetryErrorKind.GATEWAY_TIMEOUT -> R.string.retry_error_gateway_timeout

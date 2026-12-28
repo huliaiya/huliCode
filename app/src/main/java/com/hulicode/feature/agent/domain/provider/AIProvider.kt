@@ -127,10 +127,11 @@ data class KeySwitchOutcome(
 class AllKeysFailedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
- * 所有候选 Key 都因限流（HTTP 429 / 流内 rate_limit_*）失败时抛出。[restart] 为退避后重开
- * 一轮轮换应改用的 Key 条目（由装配方按冷却现状挑出）。它不是终态：[switchKeyOnFailure] 会
- * 应用该条目并返回 null，把重发交回 RetryPolicy 的限流退避预算（Retry-After 优先、指数退避
- * 兑底，重试轮数受 maxNetworkRetries 约束）；预算耗尽后向上抛最后一个原始限流错误。
+ * 所有候选 Key 都因限流（HTTP 429 / 流内 rate_limit_*）、余额/额度不足或普通 403
+ * 失败时抛出。[restart] 为退避后重开一轮轮换应改用的 Key 条目（由装配方按冷却
+ * 现状挑出）。它不是终态：[switchKeyOnFailure] 会应用该条目并返回 null，把重发
+ * 交回 RetryPolicy 的退避预算（Retry-After 优先，限流/403 指数退避、余额至少
+ * 5 秒起，重试轮数受 maxNetworkRetries 约束）；预算耗尽后向上抛最后一个原始错误。
  */
 class KeysRateLimitedException(
     message: String,
@@ -226,8 +227,9 @@ interface AIProvider {
      * 多 Key 自动切换钩子，由工作流在装配 provider 时注入；为 null 表示不启用（如生图等旁路）。
      * 入参为本次失败异常、当前 Key 条目的身份（[ProviderKey.id]）、本次请求已试过的条目身份集合。
      * 返回非 null 表示已切到 [KeySwitchOutcome.newEntry]，adapter 应改写 [apiKey] 并重发；返回 null
-     * 表示不是「Key 不可用」类失败或候选已用尽（非限流用尽时实现方抛 [AllKeysFailedException]；
-     * 限流用尽时抛 [KeysRateLimitedException]，由 [switchKeyOnFailure] 重开一轮轮换并返回 null）。
+     * 表示不是「Key 不可用」类失败或候选已用尽（鉴权等确定性失败用尽时实现方抛
+     * [AllKeysFailedException]；限流/余额/普通 403 用尽时抛 [KeysRateLimitedException]，
+     * 由 [switchKeyOnFailure] 重开一轮轮换并返回 null 交回退避重试）。
      */
     var keySwitcher: (suspend (Throwable, String, Set<String>) -> KeySwitchOutcome?)?
 
@@ -411,8 +413,9 @@ private const val SWITCH_KEY_LOG_TAG = "AIProvider"
  * 或没有可切换的候选；切换成功时改写 [AIProvider.apiKey]、[AIProvider.baseUrl] 与 [AIProvider.keyEntry]，
  * 并把新条目身份并入 [triedKeys]。
  *
- * 全部 Key 均限流（[KeysRateLimitedException]）时不按切换处理：应用重开的轮换起点后返回 null，
- * 由 RetryPolicy 的限流退避预算驱动重发，避免切换成功语义把重试计数清零造成无限轮换；已试集合
+ * 全部 Key 均限流/余额不足/普通 403（[KeysRateLimitedException]）时不按切换处理：
+ * 应用重开的轮换起点后返回 null，由 RetryPolicy 的退避预算驱动重发，避免切换成功
+ * 语义把重试计数清零造成无限轮换；已试集合
  * 保留（重开轮换由装配方按冷却现状重选，不依赖它），耗尽后的切换去重继续生效。
  */
 suspend fun AIProvider.switchKeyOnFailure(error: Throwable, triedKeys: MutableSet<String>): KeySwitchOutcome? {

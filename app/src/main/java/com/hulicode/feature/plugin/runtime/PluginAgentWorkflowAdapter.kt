@@ -841,6 +841,8 @@ class PluginAgentWorkflowAdapter(
             return when {
                 normalized == "rate_limit" || normalized.contains("rate_limit") || statusCode == 429 ->
                     RetryErrorKind.RATE_LIMIT
+                normalized == "forbidden" || statusCode == 403 ->
+                    RetryErrorKind.FORBIDDEN
                 normalized == "server_overloaded" || normalized.contains("overload") || statusCode == 503 ->
                     RetryErrorKind.SERVER_OVERLOADED
                 normalized == "server_error" || normalized == "internal_error" ||

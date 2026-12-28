@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.provider
 
+import com.hulicode.core.net.NetworkStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -211,25 +212,64 @@ class RetryPolicyTest {
     }
 
     @Test
-    fun partialContentDisconnect_doesNotResend() = runTest {
+    fun partialContentDisconnect_retriesAndRecovers() = runTest {
         var requests = 0
         val retries = mutableListOf<Int>()
+        streamWithStaircaseRetry(
+            maxRetries = 2,
+            backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+            attemptOnce = { onContent ->
+                requests++
+                onContent()
+                // 退后台链路被收回：已吐字后断流，重发后成功（上层 Retrying 清空半截正文）。
+                if (requests == 1) throw IOException("Connection reset")
+            },
+            onRetry = { attempt, _, _ -> retries.add(attempt) },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(2, requests)
+        assertEquals(listOf(1), retries)
+    }
+
+    @Test
+    fun partialContentDisconnect_exhaustsConfiguredRetries() = runTest {
+        var requests = 0
         try {
             streamWithStaircaseRetry(
                 maxRetries = 2,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
                 attemptOnce = { onContent ->
                     requests++
                     onContent()
-                    if (requests > 3) org.junit.Assert.fail("Retry limit exceeded")
                     throw IOException("Connection reset")
                 },
-                onRetry = { attempt, _, _ -> retries.add(attempt) }
+                jitterRandom = { 0.0 }
             )
             org.junit.Assert.fail("Expected IOException")
         } catch (_: IOException) {
-            // 已吐字不重发：只发一次、不触发重试回调。
+            // 已吐字断流重发仍受用户重试次数约束：首次 + 2 次重试。
+            assertEquals(3, requests)
+        }
+    }
+
+    @Test
+    fun partialContentStreamApiError_doesNotResend() = runTest {
+        var requests = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 2,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+                attemptOnce = { onContent ->
+                    requests++
+                    onContent()
+                    // 结构化服务端错误已吐字不重发，避免重复计费/同样失败。
+                    throw StreamApiException("server_error", "boom")
+                },
+                jitterRandom = { 0.0 }
+            )
+            org.junit.Assert.fail("Expected StreamApiException")
+        } catch (_: StreamApiException) {
             assertEquals(1, requests)
-            assertEquals(emptyList<Int>(), retries)
         }
     }
 
@@ -254,23 +294,23 @@ class RetryPolicyTest {
     }
 
     @Test
-    fun http2StreamReset_afterContent_doesNotResend() = runTest {
+    fun http2StreamReset_afterContent_retries() = runTest {
         var requests = 0
-        try {
-            streamWithStaircaseRetry(
-                maxRetries = 2,
-                attemptOnce = { onContent ->
-                    requests++
-                    onContent()
-                    throw IOException("stream was reset: INTERNAL_ERROR")
-                }
-            )
-            org.junit.Assert.fail("Expected IOException")
-        } catch (e: IOException) {
-            // 已吐字不重发（防重复正文/计费），错误归类连接中断供友好文案。
-            assertEquals(1, requests)
-            assertEquals(RetryErrorKind.CONNECTION_RESET, e.toRetryErrorInfo().kind)
-        }
+        val retryKinds = mutableListOf<RetryErrorKind>()
+        streamWithStaircaseRetry(
+            maxRetries = 2,
+            backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+            attemptOnce = { onContent ->
+                requests++
+                onContent()
+                if (requests == 1) throw IOException("stream was reset: INTERNAL_ERROR")
+            },
+            onRetry = { _, _, error -> retryKinds.add(error.kind) },
+            jitterRandom = { 0.0 }
+        )
+        // 已吐字后 HTTP/2 流重置属传输层断流：退避重发，UI 收到连接中断类别。
+        assertEquals(2, requests)
+        assertEquals(listOf(RetryErrorKind.CONNECTION_RESET), retryKinds)
     }
 
     @Test
@@ -288,6 +328,32 @@ class RetryPolicyTest {
             org.junit.Assert.fail("Expected IOException")
         } catch (_: IOException) {
             assertEquals(1, requests)
+        }
+    }
+
+    @Test
+    fun offlineWait_longerThanThirtySeconds_doesNotBurnRetry() = runTest {
+        var requests = 0
+        NetworkStatus.update(false)
+        try {
+            // 退后台网络被收回约 1 分钟才恢复：等待期间不发请求、不烧重试次数。
+            backgroundScope.launch {
+                delay(60_000)
+                NetworkStatus.update(true)
+            }
+            streamWithStaircaseRetry(
+                maxRetries = 1,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+                attemptOnce = { onContent ->
+                    requests++
+                    if (requests == 1) throw IOException("Connection reset")
+                    onContent()
+                },
+                jitterRandom = { 0.0 }
+            )
+            assertEquals(2, requests)
+        } finally {
+            NetworkStatus.update(true)
         }
     }
 
@@ -586,7 +652,8 @@ class RetryPolicyTest {
         assertEquals(true, isRetriableNetworkError(httpError(408)))
         assertEquals(true, isRetriableNetworkError(httpError(500)))
         assertEquals(true, isRetriableNetworkError(httpError(503)))
-        // 鉴权/权限/计费类由多 Key 切换处理，不重试
+        // 鉴权/权限/计费类由多 Key 切换处理，不走同 Key 网络重试
+        // （普通 403 无 Key 可切时改走退避重试，见下方确定性判定）
         assertEquals(false, isRetriableNetworkError(httpError(401)))
         assertEquals(false, isRetriableNetworkError(httpError(402)))
         assertEquals(false, isRetriableNetworkError(httpError(403)))
@@ -898,17 +965,113 @@ class RetryPolicyTest {
     }
 
     /**
-     * 余额/额度错误不是确定性失败：先走切 Key（isRetriableNetworkError 为
-     * false），无 Key 可切时按余额退避重试；普通 403 仍确定性快速失败。
+     * 余额/额度与普通 403 都不是确定性失败：先走切 Key（isRetriableNetworkError
+     * 为 false），无 Key 可切时退避重试（余额至少 5 秒起、普通 403 与 429 同口径
+     * 指数退避）；流内明确权限码与 401 仍确定性快速失败。
      */
     @Test
-    fun balance_error_is_not_deterministic_but_plain_403_is() {
+    fun balance_and_plain_403_are_not_deterministic_but_permission_codes_are() {
         assertFalse(isRetriableNetworkError(httpBalanceError()))
         assertFalse(isDeterministicClientError(httpBalanceError()))
         assertFalse(isDeterministicClientError(StreamApiException("insufficient_balance", "m")))
         assertFalse(isDeterministicClientError(StreamApiException("insufficient_quota", "m")))
-        assertTrue(isDeterministicClientError(httpError(403)))
+        // 普通 403：原始 / enrich 包装 / 流内数字码都不确定性快速失败
+        assertFalse(isDeterministicClientError(httpError(403)))
+        assertFalse(isDeterministicClientError(httpError(403).enrichWithHttpErrorBody()))
+        assertFalse(isDeterministicClientError(StreamApiException("403", "m")))
+        assertFalse(isDeterministicClientError(IllegalStateException("wrapped", httpError(403))))
+        // 流内明确权限码与鉴权码仍快速失败，不被普通 403 口径带偏
         assertTrue(isDeterministicClientError(StreamApiException("permission_error", "m")))
+        assertTrue(isDeterministicClientError(StreamApiException("PERMISSION_DENIED", "m")))
+        assertTrue(isDeterministicClientError(StreamApiException("forbidden", "m")))
+        assertTrue(isDeterministicClientError(httpError(401)))
+        assertTrue(isDeterministicClientError(httpError(402)))
+        // UI 摘要：403 归 FORBIDDEN 并带状态码
+        assertEquals(RetryErrorKind.FORBIDDEN, httpError(403).toRetryErrorInfo().kind)
+        assertEquals(403, httpError(403).toRetryErrorInfo().statusCode)
+        assertEquals(
+            RetryErrorKind.FORBIDDEN,
+            StreamApiException("403", "m").toRetryErrorInfo().kind
+        )
+    }
+
+    /** 单 Key 普通 403：按用户重试次数指数退避重试（与 429 同口径），不再快速失败。 */
+    @Test
+    fun single_key_plain_403_retries_with_backoff_until_budget_exhausted() = runTest {
+        var attempts = 0
+        try {
+            retryStaircase<Unit>(
+                maxRetries = 2,
+                backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+                jitterRandom = { 0.0 }
+            ) {
+                attempts++
+                throw httpError(403)
+            }
+            org.junit.Assert.fail("Expected HttpException")
+        } catch (e: HttpException) {
+            assertEquals(403, e.code())
+        }
+        // 首次 + 2 次重试，等待 10ms + 20ms
+        assertEquals(3, attempts)
+        assertEquals(30L, testScheduler.currentTime)
+    }
+
+    /** 单 Key 普通 403 恢复后重试成功；带 Retry-After 时按服务端等待。 */
+    @Test
+    fun single_key_plain_403_recovers_and_retry_after_wins() = runTest {
+        var attempts = 0
+        val result = retryStaircase(
+            maxRetries = 3,
+            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+            jitterRandom = { 0.0 }
+        ) {
+            attempts++
+            if (attempts < 3) throw httpError(403)
+            "ok"
+        }
+        assertEquals("ok", result)
+        assertEquals(3, attempts)
+        assertEquals(30L, testScheduler.currentTime)
+        // Retry-After 优先于指数退避（与 429 同口径）
+        assertEquals(
+            7_000L,
+            retryDelayMillis(0, httpErrorWithRetryAfter("7", code = 403), jitterRandom = { 0.0 })
+        )
+    }
+
+    /** 流式普通 403 未吐字时退避重发；已吐字后绝不重发（保持原规则）。 */
+    @Test
+    fun stream_plain_403_retries_before_content_but_not_after() = runTest {
+        var attempts = 0
+        streamWithStaircaseRetry(
+            maxRetries = 2,
+            backoff = RetryBackoff(baseDelayMs = 10L, maxDelayMs = 20L),
+            attemptOnce = {
+                attempts++
+                if (attempts < 2) throw httpError(403)
+            },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(2, attempts)
+        assertEquals(10L, testScheduler.currentTime)
+
+        var afterContentAttempts = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 3,
+                backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+                attemptOnce = { onContent ->
+                    afterContentAttempts++
+                    onContent()
+                    throw httpError(403)
+                }
+            )
+            org.junit.Assert.fail("Expected HttpException")
+        } catch (e: HttpException) {
+            assertEquals(403, e.code())
+        }
+        assertEquals(1, afterContentAttempts)
     }
 
     /** 余额退避：至少 5 秒起逐次翻倍封顶 60 秒；Retry-After 优先。 */

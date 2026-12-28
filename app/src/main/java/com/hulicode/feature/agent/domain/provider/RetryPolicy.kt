@@ -84,8 +84,13 @@ data class RetryBackoff(
 /** 默认退避：首次 1 秒、逐次翻倍、单次最长 10 秒（对应 opencode 的 factor=2, maxDelay=10000）。 */
 val DEFAULT_RETRY_BACKOFF = RetryBackoff(baseDelayMs = 1_000L, maxDelayMs = 10_000L)
 
-/** 网络不可用时单次等待恢复的上限；超时后照常重试，交由重试逻辑自行失败。 */
-private const val NETWORK_WAIT_TIMEOUT_MS = 30_000L
+/**
+ * 网络不可用时单次等待恢复的上限；超时后照常重试，交由重试逻辑自行失败。
+ * 退后台后网络被系统收回/切换链路（Wi-Fi ⇄ 移动网络、Doze 维护窗口）的
+ * 恢复常以分钟计，30 秒上限会让有限的重试次数在断网窗口内被逐个烧掉、
+ * 回到前台时轮次已经报错中断；放宽到 2 分钟，等待期间不消耗重试次数。
+ */
+private const val NETWORK_WAIT_TIMEOUT_MS = 120_000L
 
 /**
  * 每次流式尝试从发起请求到首个有效内容的等待上限，包含等待响应头。
@@ -447,8 +452,9 @@ private val NON_RETRYABLE_LOCAL_SIZE_CODES = setOf(
  *
  * 除传统的 IOException 判定外，还支持 HTTP 状态码感知：
  * - 408（请求超时）、5xx（500/502/503/504 等）→ 可重试（服务端瞬时故障）
- * - 429（限流）与余额/额度类（如 403 insufficient_balance）→ 不走这里，交给多 Key
- *   自动切换；无 Key 可切时由调用方按限流/余额退避重试（见 [isRateLimitError] 与
+ * - 429（限流）、普通 403 与余额/额度类（如 403 insufficient_balance）→ 不走这里，
+ *   先交给多 Key 自动切换；无 Key 可切或切完后由调用方按限流/403/余额退避重试
+ *   （见 [isRateLimitError]、[Throwable.isForbidden403Error] 与
  *   [Throwable.isBalanceOrQuotaError]）
  * - 其他 4xx → 不重试（客户端错误，重试无意义）
  *
@@ -476,7 +482,8 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
             // 上下文超限需要上层先压缩历史再重试；原样重发只会浪费退避和额度。
             if (isContextOverflowError(cause)) return false
             // 数字码按 HTTP 状态码同等判定（与下方 HttpException 分支一致）：408/5xx 可重试，
-            // 其余 4xx（含 401/403/404/429）不可重试、先走多 Key 切换。
+            // 其余 4xx（含 401/403/404/429）不走同 Key 网络重试、先走多 Key 切换，
+            // 无 Key 可切时 403/429 再由确定性判定放行退避重试。
             val status = cause.code.streamStatusCode()
             if (status != null) {
                 if (status == 408 || status >= 500) structuredRetriable = true else return false
@@ -486,7 +493,7 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
                 structuredRetriable = true
             }
         }
-        // HTTP 状态码感知：408/5xx 视为瞬时故障可重试；429 与余额类 403 归多 Key 切换；
+        // HTTP 状态码感知：408/5xx 视为瞬时故障可重试；429、普通 403 与余额类 403 归多 Key 切换；
         // 1xx 或非 2xx-5xx 的非标准状态码（如代理网关返回 120）也按链路异常重试。
         if (cause is HttpException) {
             val code = cause.code()
@@ -528,13 +535,55 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
 }
 
 /**
+ * 已吐字后是否仍可整请求重发：仅限传输层断流（连接重置/EOF/流空闲看门狗掐断
+ * 等 IOException 类，或被包装后的断流文案）。
+ *
+ * 退后台时链路最容易被系统收回或切换（NAT 失效、Wi-Fi ⇄ 移动网络），
+ * 流往往已吐了一半才断；此前一律不重发，整轮直接报错中断——用户回到
+ * 前台只看到「莫名中断」。重发前上层收到 Retrying 事件会清空已展示的
+ * 正文/思考与累积器（StreamAccumulator.reset / RunStreamState.onRetrying），
+ * 工具调用在本轮流结束前不会执行，故重发不会重复正文或重复执行工具；
+ * 次数仍受用户配置的重试上限约束（填 0 即不重发）。
+ *
+ * 结构化服务端错误（HTTP 状态码 / 流内 error 事件）已吐字后不重发：
+ * 服务端明确报错时原样重发多半同样失败，且可能重复计费，交用户决定。
+ * 非流式本地超时（结果不确定、可能已计费）与证书/本地策略拒绝同理。
+ */
+internal fun isPostContentResendable(t: Throwable): Boolean {
+    var cause: Throwable? = t
+    var depth = 0
+    var transportDisconnect = false
+    while (cause != null && depth < MAX_CAUSE_DEPTH) {
+        when (cause) {
+            is AmbiguousRequestTimeoutException -> return false
+            is LocalPolicyException -> return false
+            is java.security.cert.CertificateException -> return false
+            is StreamApiException -> return false
+            is HttpException -> return false
+            is EnrichedHttpException -> return false
+            is IOException -> transportDisconnect = true
+        }
+        val message = cause.message?.lowercase()
+        if (message != null && TRANSIENT_MESSAGES.any { message.contains(it) }) {
+            transportDisconnect = true
+        }
+        cause = cause.cause
+        depth++
+    }
+    return transportDisconnect
+}
+
+/**
  * 结构化确定性客户端错误：本地策略拒绝、证书校验失败、HTTP/流内 4xx
- * （408/429 除外）。这类错误原样重发必然同样失败，无 Key 可切时快速失败，
+ * （403/408/429 除外）。这类错误原样重发必然同样失败，无 Key 可切时快速失败，
  * 不按用户重试次数反复烧额度。
  *
- * 余额/额度类例外（见 [Throwable.isBalanceOrQuotaError]）：403
- * insufficient_balance 等不是确定性失败，余额可能恢复、公益站额度可能刷新，
- * 全部 Key 余额不足或单 Key 时应按用户重试次数退避重试，不在此快速失败。
+ * 普通 403 与余额/额度类例外：公益站 / 上游 WAF / 网关的 403 常是瞬时限流、
+ * 风控或线路拒绝（见 [Throwable.isForbidden403Error]），403
+ * insufficient_balance 等余额可能恢复、公益站额度可能刷新；两者都先切 Key，
+ * 无 Key 可切或全部 Key 都失败时按用户重试次数退避重试（403 与 429 同口径
+ * 指数退避、余额至少 5 秒起），不在此快速失败。真权限拒绝也只重试到用户
+ * 次数用完为止。流内明确权限码（permission_error 等）仍是确定性错误。
  */
 fun isDeterministicClientError(t: Throwable): Boolean {
     if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null) return true
@@ -579,18 +628,20 @@ fun isDeterministicClientError(t: Throwable): Boolean {
             is EnrichedHttpException -> {
                 val code = current.statusCode
                 // 2xx/3xx 以异常形式到达（重定向未跟随/网关改写）原样重发必然同样结果，
-                // 不进退避重试烧次数。
+                // 不进退避重试烧次数。403 例外：见上方普通 403 退避口径。
                 if (code in 200..399) return true
-                if (code in 400..499 && code != 408 && code != 429) return true
+                if (code in 400..499 && code != 403 && code != 408 && code != 429) return true
             }
             is HttpException -> {
                 val code = current.code()
                 if (code in 200..399) return true
-                if (code in 400..499 && code != 408 && code != 429) return true
+                if (code in 400..499 && code != 403 && code != 408 && code != 429) return true
             }
             is StreamApiException -> {
                 val status = current.code.streamStatusCode()
-                if (status != null && status in 400..499 && status != 408 && status != 429) {
+                if (status != null && status in 400..499 &&
+                    status != 403 && status != 408 && status != 429
+                ) {
                     return true
                 }
                 val normalized = current.code.normalizedStreamCode()
@@ -682,6 +733,8 @@ fun isRateLimitError(t: Throwable): Boolean {
 enum class RetryErrorKind {
     /** HTTP 429 / 服务端 rate limit 类错误。 */
     RATE_LIMIT,
+    /** HTTP 403 拒绝（公益站/WAF/网关瞬时拒绝或权限不足），退避重试中。 */
+    FORBIDDEN,
     /** HTTP 503 服务过载（或流式错误码 server_is_overloaded / overloaded）。 */
     SERVER_OVERLOADED,
     /** HTTP 5xx（除 503）等服务端错误。 */
@@ -715,8 +768,20 @@ data class RetryErrorInfo(
 
 /** 把触发重试的异常归类为 UI 可展示的错误摘要。 */
 fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
+    this is EnrichedHttpException -> when {
+        statusCode == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, statusCode)
+        statusCode == 403 -> RetryErrorInfo(RetryErrorKind.FORBIDDEN, statusCode)
+        statusCode == 503 || statusCode == 529 ->
+            RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, statusCode)
+        statusCode == 504 || statusCode == 502 || statusCode == 408 ->
+            RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, statusCode)
+        statusCode >= 500 -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, statusCode)
+        isNonStandardHttpStatus(statusCode) -> RetryErrorInfo(RetryErrorKind.NETWORK, statusCode)
+        else -> RetryErrorInfo(RetryErrorKind.UNKNOWN, statusCode)
+    }
     this is HttpException -> when {
         code() == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, code())
+        code() == 403 -> RetryErrorInfo(RetryErrorKind.FORBIDDEN, code())
         // 503 服务不可用 / 529 Anthropic overloaded
         code() == 503 || code() == 529 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, code())
         code() == 504 || code() == 502 || code() == 408 -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, code())
@@ -748,13 +813,14 @@ fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
  * 流内错误码 → UI 错误摘要：覆盖 Anthropic type（`overloaded_error`/`api_error`/
  * `not_found_error` 等）与 Gemini status（`RESOURCE_EXHAUSTED`/`UNAVAILABLE`/
  * `DEADLINE_EXCEEDED`/`PERMISSION_DENIED` 等）别名；数字码按 HTTP 状态码同等归类，
- * 并把状态码带给 UI（如「速率限制 (429)」）。鉴权/权限/未找到类无对应 UI 类别，
- * 保持 UNKNOWN（与 HTTP 401/403/404 现状一致），不新增枚举以免波及 UI 的穷举 when。
+ * 并把状态码带给 UI（如「速率限制 (429)」）。数字码 403 与 HTTP 403 同归
+ * FORBIDDEN；鉴权/未找到类无对应 UI 类别，保持 UNKNOWN。
  */
 private fun StreamApiException.streamRetryErrorInfo(): RetryErrorInfo {
     code.streamStatusCode()?.let { status ->
         val kind = when {
             status == 429 -> RetryErrorKind.RATE_LIMIT
+            status == 403 -> RetryErrorKind.FORBIDDEN
             status == 503 || status == 529 -> RetryErrorKind.SERVER_OVERLOADED
             status == 504 || status == 502 || status == 408 -> RetryErrorKind.GATEWAY_TIMEOUT
             status >= 500 -> RetryErrorKind.SERVER_ERROR
@@ -958,8 +1024,9 @@ private fun Throwable.describeForRetryLog(): String {
  * @param onKeyFailure 多 Key 切换回调：在判定为「不可重试」的失败时先调用，入参为
  *        (触发失败, 是否允许重发)。返回 true 表示调用方已切 Key、可重置重试计数并重发；
  *        返回 false（单 Key 无候选、或非 Key 故障）时按原有语义退避重试当前 Key，
- *        次数受 [maxRetries] 约束——限流类靠此等过限流窗口、余额/额度类靠此等
- *        余额恢复或额度刷新，全部 Key 鉴权失败则由调用方在回调内抛终错快速失败。
+ *        次数受 [maxRetries] 约束——限流与普通 403 靠此等过限流/风控窗口、
+ *        余额/额度类靠此等余额恢复或额度刷新，全部 Key 鉴权失败则由调用方
+ *        在回调内抛终错快速失败。
  *        网络类失败（408/5xx/超时等）不会触发该回调。
  * @param onRetry 重试前回调，参数为 (当前重试次数, 最大重试次数)；用于通知上层"正在重试"。
  *                置于 [block] 之前以保证 `retryStaircase { ... }` 的 trailing lambda 仍绑定到 [block]。
@@ -1010,9 +1077,9 @@ suspend fun <T> retryStaircase(
                     if (wait > 0) withPermitReleased { delay(wait) }
                     continue
                 }
-                // 确定性错误（结构化 4xx、本地策略拒绝、证书失败）无 Key 可切时
-                // 直接抛错，不按用户次数反复重试；429 与余额/额度类（403
-                // insufficient_balance 等）单 Key 仍走下方退避重试，
+                // 确定性错误（403/408/429 以外的结构化 4xx、本地策略拒绝、证书失败）
+                // 无 Key 可切时直接抛错，不按用户次数反复重试；429、普通 403 与
+                // 余额/额度类（403 insufficient_balance 等）单 Key 仍走下方退避重试，
                 // 无结构化状态码的其余错误仍按用户次数重试（既有设计）。
                 if (isDeterministicClientError(e)) throw e
             }
@@ -1038,8 +1105,8 @@ suspend fun <T> retryStaircase(
  *        (触发失败, 是否允许重发)。仅当本次尝试尚未收到任何内容时才会传入允许重发；
  *        已吐字时仍可能切换（供后续请求用新 Key）但不会重发，避免用户看到重复内容。
  *        返回 false（单 Key 无候选、或非 Key 故障）时按原有语义退避重试当前 Key，
- *        次数受 [maxRetries] 约束（含限流与余额/额度类）；全部 Key 鉴权失败由
- *        调用方在回调内抛终错快速失败。
+ *        次数受 [maxRetries] 约束（含限流、普通 403 与余额/额度类；已吐字仍
+ *        不重发）；全部 Key 鉴权失败由调用方在回调内抛终错快速失败。
  * @param onRetry 重试前回调，参数为 (当前重试次数, 最大重试次数)；用于通知上层"正在重试"。
  *                回调在 delay 之前调用，确保 UI 能立即展示重试状态。声明为 suspend 以便
  *                调用方在其中通过 Flow 的 emit() 推送重试事件。
@@ -1076,7 +1143,9 @@ suspend fun streamWithStaircaseRetry(
             coroutineContext.ensureActive()
             if (!isRetriableConversationError(e)) throw e
             if (!isRetriableNetworkError(e)) {
-                if (onKeyFailure?.invoke(e, !receivedContent) == true) {
+                // 已吐字时切 Key 只供后续请求用、绝不重发本请求（结构化错误
+                // 不走断流重发）；此处再硬门控，不只靠调用方遵守 canRetry。
+                if (onKeyFailure?.invoke(e, !receivedContent) == true && !receivedContent) {
                     // Key 切换计入总次数，不重置（见 retryStaircase 同口径）；
                     // 切后退避再重发，不对同一限流窗口立即连打。
                     val keyEffectiveMax = effectiveMaxRetries(
@@ -1093,9 +1162,11 @@ suspend fun streamWithStaircaseRetry(
                 }
                 if (!receivedContent && isDeterministicClientError(e)) throw e
             }
-            // 已吐字后绝不重发：重发会让用户看到重复正文/思考、重复计费，
-            // 且工具调用片段可能已展示。断流以错误收尾，交用户决定是否重发整轮。
-            if (receivedContent) throw e
+            // 已吐字后仅传输层断流可重发（见 isPostContentResendable）：退后台
+            // 链路被收回/切换时流常吐到一半才断，不重发整轮就直接中断；
+            // 重发前 Retrying 事件会清空已展示正文/思考，不会重复展示，
+            // 工具在本轮流结束前未执行。结构化服务端错误已吐字仍不重发。
+            if (receivedContent && !isPostContentResendable(e)) throw e
             val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
             // 退避序号跨阶段续数：瘦身后不从头等，单次等待仍按退避上限封顶。
