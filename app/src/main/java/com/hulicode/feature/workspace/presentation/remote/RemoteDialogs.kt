@@ -1,4 +1,5 @@
 package com.hulicode.feature.workspace.presentation.remote
+import com.hulicode.core.ui.AppExposedDropdownMenu
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -389,7 +390,7 @@ fun AddRemoteConnectionDialog(
                                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = keyExpanded) },
                                     modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                                 )
-                                ExposedDropdownMenu(
+                                AppExposedDropdownMenu(
                                     expanded = keyExpanded,
                                     onDismissRequest = { keyExpanded = false },
                                     modifier = Modifier.background(MaterialTheme.colorScheme.surface)
@@ -642,7 +643,7 @@ fun AddRemoteMountDialog(
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = connExpanded) },
                             modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         )
-                        ExposedDropdownMenu(
+                        AppExposedDropdownMenu(
                             expanded = connExpanded,
                             onDismissRequest = { connExpanded = false },
                             modifier = Modifier.background(MaterialTheme.colorScheme.surface)
@@ -688,7 +689,7 @@ fun AddRemoteMountDialog(
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = wsExpanded) },
                             modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                         )
-                        ExposedDropdownMenu(
+                        AppExposedDropdownMenu(
                             expanded = wsExpanded,
                             onDismissRequest = { wsExpanded = false },
                             modifier = Modifier.background(MaterialTheme.colorScheme.surface)

@@ -533,6 +533,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.appearance_background_blur, null, SettingsSection.Appearance, "背景图 模糊 background blur")
     entry(R.string.appearance_card_corner, null, SettingsSection.Appearance, "卡片 圆角 card corner radius")
     entry(R.string.appearance_liquid_glass_global, R.string.appearance_liquid_glass_global_desc, SettingsSection.Appearance, "全局 液态玻璃 毛玻璃 卡片 弹层 liquid glass frosted")
+    entry(R.string.appearance_popup_menu_material, R.string.appearance_popup_menu_material_desc, SettingsSection.Appearance, "弹出菜单 材质 下拉菜单 玻璃 默认 popup menu dropdown material glass")
     entry(R.string.nav_bar_style_section, null, SettingsSection.Appearance, "导航栏 风格 默认 液态玻璃 miui navigation bar liquid glass")
     entry(R.string.appearance_customization_section, null, SettingsSection.Appearance, "个性化 主题包 customization")
     entry(R.string.font_settings_section, null, SettingsSection.Appearance, "字体 font")

@@ -75,7 +75,7 @@ class ThemePackAssetReaderTest {
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{" +
                 "\"cardAlpha\":0.6,\"navBarAlpha\":0.8,\"backgroundBlurDp\":8," +
                 "\"cardCornerRadiusDp\":20,\"liquidGlassGlobal\":true," +
-                "\"navBarStyle\":\"LIQUID_GLASS\",\"themeMode\":\"DARK\"," +
+                "\"navBarStyle\":\"LIQUID_GLASS\",\"popupMenuMaterial\":\"GLASS\",\"themeMode\":\"DARK\"," +
                 "\"presetId\":\"custom\",\"customPrimary\":\"#2563EB\"," +
                 "\"backgroundAlpha\":0.1,\"fontMode\":\"SERIF\"," +
                 "\"fontScale\":1.1,\"lineHeightScale\":1.2}}"
@@ -85,6 +85,7 @@ class ThemePackAssetReaderTest {
         assertFalse(spec.supplies(ThemePackSlot.APP))
         assertEquals(0.6f, spec.personalization?.cardAlpha ?: -1f, 0.001f)
         assertEquals("LIQUID_GLASS", spec.personalization?.navBarStyle)
+        assertEquals("GLASS", spec.personalization?.popupMenuMaterial)
         assertEquals(null, spec.forSlot(ThemePackSlot.APP).personalization)
         assertTrue(spec.forSlot(ThemePackSlot.PERSONALIZATION).personalization != null)
     }
@@ -97,6 +98,7 @@ class ThemePackAssetReaderTest {
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{}}",
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"cardAlpha\":0.1}}",
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"navBarStyle\":\"IOS\"}}",
+            "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"popupMenuMaterial\":\"FROSTED\"}}",
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"presetId\":\"pink\"}}",
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"customPrimary\":\"#FFF\"}}",
             "{\"schemaVersion\":2,\"name\":\"Example\",\"personalization\":{\"fontMode\":\"CUSTOM\"}}",

@@ -136,6 +136,8 @@ data class ThemePackPersonalization(
     val liquidGlassGlobal: Boolean? = null,
     /** 导航栏风格：DEFAULT / LIQUID_GLASS / MIUI。 */
     val navBarStyle: String? = null,
+    /** 弹出菜单材质：DEFAULT / GLASS。 */
+    val popupMenuMaterial: String? = null,
     /** 明暗模式：AUTO / LIGHT / DARK。 */
     val themeMode: String? = null,
     /** 内置配色方案 id（default/coffee/graphite/forest）或 custom（配合下方自定义四色）。 */
@@ -159,7 +161,7 @@ data class ThemePackPersonalization(
     val hasAny: Boolean
         get() = listOf<Any?>(
             cardAlpha, navBarAlpha, backgroundBlurDp, cardCornerRadiusDp, liquidGlassGlobal,
-            navBarStyle, themeMode, presetId, dynamicColor, customPrimary, customSecondary,
+            navBarStyle, popupMenuMaterial, themeMode, presetId, dynamicColor, customPrimary, customSecondary,
             customTertiary, customBackground, backgroundAlpha, fontMode, fontScale, lineHeightScale
         ).any { it != null }
 
@@ -243,6 +245,7 @@ object ThemePackAssetReader {
             p.fontScale?.let { checkAsset(it in 0.85f..1.3f, "personalization.fontScale") }
             p.lineHeightScale?.let { checkAsset(it in 0.9f..1.5f, "personalization.lineHeightScale") }
             p.navBarStyle?.let { checkAsset(it in setOf("DEFAULT", "LIQUID_GLASS", "MIUI"), "personalization.navBarStyle") }
+            p.popupMenuMaterial?.let { checkAsset(it in setOf("DEFAULT", "GLASS"), "personalization.popupMenuMaterial") }
             p.themeMode?.let { checkAsset(it in setOf("AUTO", "LIGHT", "DARK"), "personalization.themeMode") }
             p.presetId?.let {
                 checkAsset(it in setOf("default", "coffee", "graphite", "forest", "custom"), "personalization.presetId")

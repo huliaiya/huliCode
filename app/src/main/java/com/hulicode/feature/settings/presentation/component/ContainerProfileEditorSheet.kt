@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.AppExposedDropdownMenu
 
 import android.content.Context
 import android.net.Uri
@@ -400,7 +401,7 @@ internal fun ProfileEditSheet(
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = connExpanded) },
                                 modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                             )
-                            ExposedDropdownMenu(
+                            AppExposedDropdownMenu(
                                 expanded = connExpanded,
                                 onDismissRequest = { connExpanded = false }
                             ) {

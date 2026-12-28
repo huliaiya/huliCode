@@ -83,6 +83,9 @@ val LocalCardCornerRadiusDp = staticCompositionLocalOf { 14f }
 /** 全局液态玻璃开关（默认关）：卡片/导航采样静态背景层 Backdrop 真折射，不录入页面内容。 */
 val LocalLiquidGlassGlobal = staticCompositionLocalOf { false }
 
+/** 弹出菜单材质（默认玻璃）：全站下拉/弹出菜单统一走 AppDropdownMenu。 */
+val LocalPopupMenuMaterial = staticCompositionLocalOf { PopupMenuMaterial.GLASS }
+
 val MaterialTheme.semanticColors: AppSemanticColors
     @Composable
     @ReadOnlyComposable
@@ -197,6 +200,7 @@ fun AIEditorTheme(
     navBarAlpha: Float = 1f,
     cardCornerRadiusDp: Float = 14f,
     liquidGlassGlobal: Boolean = false,
+    popupMenuMaterial: PopupMenuMaterial = PopupMenuMaterial.GLASS,
     hasCustomBackground: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -269,7 +273,8 @@ fun AIEditorTheme(
         LocalThemeIcons provides icons,
         LocalNavBarAlpha provides navBarAlpha.coerceIn(0.4f, 1f),
         LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f),
-        LocalLiquidGlassGlobal provides liquidGlassGlobal
+        LocalLiquidGlassGlobal provides liquidGlassGlobal,
+        LocalPopupMenuMaterial provides popupMenuMaterial
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

@@ -110,6 +110,8 @@ class BackgroundSettingsRepository @Inject constructor(
         themePacks.editAppearance { it[CARD_CORNER_RADIUS_KEY] = dp.coerceIn(0f, 28f) }
     suspend fun setLiquidGlassGlobal(enabled: Boolean) =
         themePacks.editAppearance { it[LIQUID_GLASS_GLOBAL_KEY] = enabled }
+    suspend fun setPopupMenuMaterial(material: String) =
+        themePacks.editAppearance { it[POPUP_MENU_MATERIAL_KEY] = material }
     suspend fun setCustomThemeColor(slot: String, hex: String) =
         themePacks.editAppearance {
             when (slot) {

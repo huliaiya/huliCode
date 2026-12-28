@@ -1,4 +1,5 @@
 package com.hulicode.feature.git.presentation.component
+import com.hulicode.core.ui.AppExposedDropdownMenu
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.core.tween
@@ -210,7 +211,7 @@ internal fun BranchesTab(
                             .fillMaxWidth()
                             .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
                     )
-                    ExposedDropdownMenu(
+                    AppExposedDropdownMenu(
                         expanded = expanded,
                         onDismissRequest = { expanded = false }
                     ) {

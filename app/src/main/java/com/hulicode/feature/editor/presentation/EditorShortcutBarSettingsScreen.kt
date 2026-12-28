@@ -1,4 +1,5 @@
 package com.hulicode.feature.editor.presentation
+import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -21,7 +22,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -193,7 +193,7 @@ fun EditorShortcutBarSettingsScreen(
                                 contentDescription = stringResource(R.string.editor_shortcut_more)
                             )
                         }
-                        DropdownMenu(
+                        AppDropdownMenu(
                             expanded = showOverflow,
                             onDismissRequest = { showOverflow = false }
                         ) {

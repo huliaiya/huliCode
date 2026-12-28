@@ -361,6 +361,9 @@ class MainActivity : ComponentActivity() {
                 navBarAlpha = appearance.settings.navBarAlpha,
                 cardCornerRadiusDp = appearance.settings.cardCornerRadiusDp,
                 liquidGlassGlobal = appearance.settings.liquidGlassGlobal,
+                popupMenuMaterial = com.hulicode.core.theme.PopupMenuMaterial.fromPersisted(
+                    appearance.settings.popupMenuMaterial
+                ),
                 hasCustomBackground = appearance.settings.backgroundPath != null &&
                     appearance.settings.backgroundAlpha > 0f,
                 dynamicColor = appearance.settings.dynamicColor,

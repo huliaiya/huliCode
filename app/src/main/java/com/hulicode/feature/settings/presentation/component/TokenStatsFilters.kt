@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -119,7 +119,7 @@ private fun CallFilterMenu(
             ),
             modifier = Modifier.fillMaxWidth()
         )
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { (value, labelRes) ->
                 DropdownMenuItem(
                     text = { Text(stringResource(labelRes)) },
@@ -200,7 +200,7 @@ internal fun TokenStatsFilterBar(
                     .fillMaxWidth()
                     .height(40.dp)
             )
-            DropdownMenu(
+            AppDropdownMenu(
                 expanded = providerMenuExpanded,
                 onDismissRequest = { providerMenuExpanded = false }
             ) {
@@ -270,7 +270,7 @@ internal fun TokenStatsFilterBar(
                     .fillMaxWidth()
                     .height(40.dp)
             )
-            DropdownMenu(
+            AppDropdownMenu(
                 expanded = modelMenuExpanded,
                 onDismissRequest = { modelMenuExpanded = false }
             ) {

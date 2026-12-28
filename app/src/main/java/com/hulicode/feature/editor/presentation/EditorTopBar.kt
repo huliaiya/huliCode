@@ -1,4 +1,5 @@
 package com.hulicode.feature.editor.presentation
+import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -11,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -145,7 +145,7 @@ internal fun EditorTopBar(
                             contentDescription = stringResource(R.string.editor_lsp_more)
                         )
                     }
-                    DropdownMenu(
+                    AppDropdownMenu(
                         expanded = state.showLspMenu,
                         onDismissRequest = { actions.onShowLspMenuChange(false) }
                     ) {

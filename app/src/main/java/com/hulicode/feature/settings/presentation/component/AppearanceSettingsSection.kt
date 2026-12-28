@@ -50,6 +50,7 @@ import com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID
 import com.hulicode.core.theme.normalizeHexColor
 import com.hulicode.core.theme.parseHexColor
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.theme.PopupMenuMaterial
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.ui.AppSwitch
@@ -105,7 +106,9 @@ internal fun AppearanceSettingsSection(
     customBackground: String = "#F4F5F7",
     onCustomThemeColorChanged: (String, String) -> Unit = { _, _ -> },
     liquidGlassGlobal: Boolean = false,
-    onLiquidGlassGlobalChanged: (Boolean) -> Unit = {}
+    onLiquidGlassGlobalChanged: (Boolean) -> Unit = {},
+    popupMenuMaterial: PopupMenuMaterial = PopupMenuMaterial.GLASS,
+    onPopupMenuMaterialSelected: (PopupMenuMaterial) -> Unit = {}
 ) {
     val useDynamicColor = isDynamicColorSupported && dynamicColorEnabled
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -340,6 +343,32 @@ internal fun AppearanceSettingsSection(
             }
 
             SettingsGroupHeader(stringResource(R.string.appearance_personalization_section))
+            SettingsGroup {
+                SettingsRow(
+                    title = stringResource(R.string.appearance_popup_menu_material),
+                    subtitle = stringResource(R.string.appearance_popup_menu_material_desc)
+                )
+                SettingsDivider()
+                PopupMenuMaterial.entries.forEachIndexed { index, material ->
+                    if (index > 0) SettingsDivider()
+                    val selected = material == popupMenuMaterial
+                    SettingsRow(
+                        title = stringResource(
+                            when (material) {
+                                PopupMenuMaterial.DEFAULT -> R.string.appearance_popup_menu_material_default
+                                PopupMenuMaterial.GLASS -> R.string.appearance_popup_menu_material_glass
+                            }
+                        ),
+                        subtitle = if (material == PopupMenuMaterial.GLASS) {
+                            stringResource(R.string.appearance_popup_menu_material_glass_desc)
+                        } else null,
+                        modifier = Modifier.selectable(selected = selected, role = Role.RadioButton) {
+                            onPopupMenuMaterialSelected(material)
+                        },
+                        trailing = { if (selected) SelectedAppearanceOption() }
+                    )
+                }
+            }
             SettingsGroup {
                 SettingsRow(
                     title = stringResource(R.string.appearance_liquid_glass_global),

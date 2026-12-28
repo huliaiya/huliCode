@@ -265,6 +265,8 @@ class AppearanceSettingsStateHolder @Inject constructor(
     fun setCardCornerRadiusDp(dp: Float) = writePersonalization { backgroundSettingsRepository.setCardCornerRadiusDp(dp) }
     fun setLiquidGlassGlobal(enabled: Boolean) =
         writePersonalization { backgroundSettingsRepository.setLiquidGlassGlobal(enabled) }
+    fun setPopupMenuMaterial(material: com.hulicode.core.theme.PopupMenuMaterial) =
+        writePersonalization { backgroundSettingsRepository.setPopupMenuMaterial(material.name) }
     fun setCustomThemeColor(slot: String, hex: String) =
         writePersonalization { backgroundSettingsRepository.setCustomThemeColor(slot, hex) }
 }

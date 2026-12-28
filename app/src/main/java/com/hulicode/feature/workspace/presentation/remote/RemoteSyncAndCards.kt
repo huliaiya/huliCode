@@ -1,4 +1,5 @@
 package com.hulicode.feature.workspace.presentation.remote
+import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -404,7 +404,7 @@ fun RemoteMountCard(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
-                        DropdownMenu(
+                        AppDropdownMenu(
                             expanded = actionsExpanded,
                             onDismissRequest = { actionsExpanded = false }
                         ) {

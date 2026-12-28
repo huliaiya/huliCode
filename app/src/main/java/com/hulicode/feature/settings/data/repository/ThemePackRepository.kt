@@ -126,6 +126,8 @@ internal data class AppearanceConfiguration(
     val liquidGlassGlobal: Boolean = false,
     /** 导航栏风格名（DEFAULT/LIQUID_GLASS/MIUI），主题包个性化槽位可打包。 */
     val navBarStyle: String = "DEFAULT",
+    /** 弹出菜单材质名（DEFAULT/GLASS，默认 GLASS），主题包个性化槽位可打包。 */
+    val popupMenuMaterial: String = "GLASS",
     val fontMode: String = "SYSTEM",
     val fontScale: Float = 1f,
     val lineHeightScale: Float = 1f
@@ -151,6 +153,7 @@ internal data class AppearanceConfiguration(
             backgroundPath == null &&
             cardAlpha == 1f && navBarAlpha == 1f && backgroundBlurDp == 0f &&
             cardCornerRadiusDp == 14f && !liquidGlassGlobal && navBarStyle == "DEFAULT" &&
+            popupMenuMaterial == "GLASS" &&
             fontMode == "SYSTEM" && fontScale == 1f && lineHeightScale == 1f
 
     companion object {
@@ -232,6 +235,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7",
             liquidGlassGlobal = prefs[LIQUID_GLASS_GLOBAL_KEY] == true,
             navBarStyle = prefs[NAV_BAR_STYLE_KEY] ?: "DEFAULT",
+            popupMenuMaterial = prefs[POPUP_MENU_MATERIAL_KEY] ?: "GLASS",
             fontMode = prefs[FONT_MODE_KEY] ?: "SYSTEM",
             fontScale = (prefs[FONT_SCALE_KEY] ?: 1f).coerceIn(0.85f, 1.3f),
             lineHeightScale = (prefs[FONT_LINE_HEIGHT_SCALE_KEY] ?: 1f).coerceIn(0.9f, 1.5f)
@@ -419,6 +423,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         p.cardCornerRadiusDp?.let { prefs[CARD_CORNER_RADIUS_KEY] = it.coerceIn(0f, 28f) }
         p.liquidGlassGlobal?.let { prefs[LIQUID_GLASS_GLOBAL_KEY] = it }
         p.navBarStyle?.let { prefs[NAV_BAR_STYLE_KEY] = it }
+        p.popupMenuMaterial?.let { prefs[POPUP_MENU_MATERIAL_KEY] = it }
         p.themeMode?.let { prefs[THEME_MODE_KEY] = it }
         p.fontMode?.let { prefs[FONT_MODE_KEY] = it }
         p.fontScale?.let { prefs[FONT_SCALE_KEY] = it.coerceIn(0.85f, 1.3f) }
@@ -448,6 +453,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         prefs.remove(BACKGROUND_BLUR_KEY)
         prefs.remove(CARD_CORNER_RADIUS_KEY)
         prefs.remove(LIQUID_GLASS_GLOBAL_KEY)
+        prefs.remove(POPUP_MENU_MATERIAL_KEY)
         prefs.remove(NAV_BAR_STYLE_KEY)
         prefs.remove(FONT_MODE_KEY)
         prefs.remove(FONT_SCALE_KEY)

@@ -1,4 +1,5 @@
 package com.hulicode.feature.agent.presentation.component
+import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +31,6 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.semanticColors
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.compositionLocalOf
@@ -125,7 +125,7 @@ internal fun RenderInputSelect(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            DropdownMenu(
+            AppDropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
                 modifier = Modifier.background(MaterialTheme.semanticColors.cardSurface)

@@ -1,4 +1,5 @@
 package com.hulicode.feature.agent.presentation.component
+import com.hulicode.core.ui.AppDropdownMenu
 
 import android.os.Build
 import androidx.compose.animation.core.animateDpAsState
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -224,7 +224,7 @@ private fun WorkbenchMenuButton(
                 }
             )
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        AppDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             WorkbenchMenuItem(
                 iconKey = "navigation.terminal",
                 icon = FeatherIcons.Terminal,

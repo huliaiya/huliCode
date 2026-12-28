@@ -149,6 +149,8 @@ class SettingsViewModel @Inject constructor(
     fun setCardCornerRadiusDp(dp: Float) = appearanceHolder.setCardCornerRadiusDp(dp)
     fun setCustomThemeColor(slot: String, hex: String) = appearanceHolder.setCustomThemeColor(slot, hex)
     fun setLiquidGlassGlobal(enabled: Boolean) = appearanceHolder.setLiquidGlassGlobal(enabled)
+    fun setPopupMenuMaterial(material: com.hulicode.core.theme.PopupMenuMaterial) =
+        appearanceHolder.setPopupMenuMaterial(material)
 
     // ── 全局代理 ──
 

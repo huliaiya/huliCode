@@ -1,0 +1,105 @@
+package com.hulicode.core.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBoxScope
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
+import com.hulicode.core.theme.LocalPopupMenuMaterial
+import com.hulicode.core.theme.PopupMenuMaterial
+
+/**
+ * 全站弹出菜单统一入口，禁止再直接用 Material3 DropdownMenu /
+ * ExposedDropdownMenu：材质由外观主题「弹出菜单材质」决定。
+ *
+ * - 玻璃（默认）：半透明毛玻璃面 + 1dp 渐变高光描边 + 大圆角。
+ *   菜单在独立 Popup 窗口，跨窗口采样主窗口 Backdrop 做真折射/模糊
+ *   不可靠（坐标与生命周期），所以用高不透明度（0.88）磨砂面：
+ *   透得出下层氛围，但下层文字不会透上来与菜单文字重叠发糊
+ *   （此前全局液态玻璃把 surfaceContainer 压到 0.5，菜单就是
+ *   半透明白底、下层文字透上来糊成一片）。
+ * - 默认：Material3 原样（MenuDefaults 面色/形状/阴影），不加描边。
+ */
+@Composable
+fun AppDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (LocalPopupMenuMaterial.current == PopupMenuMaterial.GLASS) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            shape = RoundedCornerShape(16.dp),
+            containerColor = popupMenuGlassColor(),
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, navBarGlassBorderBrush(popupMenuIsLight())),
+            content = content
+        )
+    } else {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            content = content
+        )
+    }
+}
+
+/** Exposed 版（带输入框锚点的下拉），材质口径与 [AppDropdownMenu] 一致。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (LocalPopupMenuMaterial.current == PopupMenuMaterial.GLASS) {
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            shape = RoundedCornerShape(16.dp),
+            containerColor = popupMenuGlassColor(),
+            tonalElevation = 0.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.dp, navBarGlassBorderBrush(popupMenuIsLight())),
+            content = content
+        )
+    } else {
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            modifier = modifier,
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun popupMenuIsLight(): Boolean =
+    MaterialTheme.colorScheme.background.luminance() >= 0.5f
+
+/**
+ * 玻璃菜单面色：浅色磨砂白、深色磨砂深灰，不透明度 0.88。
+ * 深色取 surfaceContainerHigh 的 RGB（其 alpha 可能已被全局液态
+ * 玻璃压到 0.5，这里强制抬回，保证文字可读）。
+ */
+@Composable
+private fun popupMenuGlassColor(): Color =
+    if (popupMenuIsLight()) {
+        Color.White.copy(alpha = 0.88f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+    }

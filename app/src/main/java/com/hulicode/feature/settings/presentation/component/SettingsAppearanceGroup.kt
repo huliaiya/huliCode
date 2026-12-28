@@ -75,7 +75,11 @@ internal fun SettingsAppearanceGroupBody(
                     customBackground = appearance.customBackground,
                     onCustomThemeColorChanged = viewModel::setCustomThemeColor,
                     liquidGlassGlobal = appearance.liquidGlassGlobal,
-                    onLiquidGlassGlobalChanged = viewModel::setLiquidGlassGlobal
+                    onLiquidGlassGlobalChanged = viewModel::setLiquidGlassGlobal,
+                    popupMenuMaterial = com.hulicode.core.theme.PopupMenuMaterial.fromPersisted(
+                        appearance.popupMenuMaterial
+                    ),
+                    onPopupMenuMaterialSelected = viewModel::setPopupMenuMaterial
                 )
                 SettingsSection.ThemePacks -> {
                     val themes by viewModel.availableThemePacks.collectAsStateWithLifecycle()

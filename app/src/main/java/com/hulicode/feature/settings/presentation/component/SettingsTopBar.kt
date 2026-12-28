@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.AppDropdownMenu
 
 import android.content.Intent
 import android.net.Uri
@@ -6,7 +7,6 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -330,7 +330,7 @@ internal fun SettingsTopBar(state: SettingsTopBarState, ui: SettingsUiState) {
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                DropdownMenu(
+                                AppDropdownMenu(
                                     expanded = showLogShareMenu,
                                     onDismissRequest = { showLogShareMenu = false }
                                 ) {
@@ -392,7 +392,7 @@ internal fun SettingsTopBar(state: SettingsTopBarState, ui: SettingsUiState) {
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                DropdownMenu(
+                                AppDropdownMenu(
                                     expanded = showLogMoreMenu,
                                     onDismissRequest = { showLogMoreMenu = false }
                                 ) {
