@@ -25,6 +25,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -85,7 +86,8 @@ fun SettingsScreen(
     onOnboardingModelAdded: (() -> Unit)? = null,
     onOnboardingDismissFetchDialog: (() -> Unit)? = null,
     reselectSignal: Int = 0,
-    onOpenAccount: (() -> Unit)? = null
+    onOpenAccount: (() -> Unit)? = null,
+    onProviderEditorVisibleChanged: (Boolean) -> Unit = {}
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val logLevel by viewModel.logLevel.collectAsStateWithLifecycle()
@@ -206,6 +208,14 @@ fun SettingsScreen(
     val appearanceScope = rememberCoroutineScope()
     val ui = remember(context, appearanceScope) {
         SettingsUiState(context, appearanceScope, resetAppearanceState)
+    }
+    // 供应商编辑页自带「配置 / 模型」浮动栏，与主底部导航同处屏幕底部会互相遮挡；
+    // 打开时通知上层隐藏主导航，离开设置页时复位，避免切到其它 tab 后导航仍不见。
+    LaunchedEffect(ui.section) {
+        onProviderEditorVisibleChanged(ui.section == SettingsSection.ProviderEditor)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onProviderEditorVisibleChanged(false) }
     }
     // 底部栏重选「设置」回菜单根（信号变化才触发，初次进入不重置）。
     var lastReselectSignal by remember { mutableStateOf(reselectSignal) }

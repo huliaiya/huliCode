@@ -583,6 +583,7 @@ fun AppNavigation(
     val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var homeReselectSignal by remember { mutableStateOf(0) }
+    var providerEditorOpen by remember { mutableStateOf(false) }
     var settingsReselectSignal by remember { mutableStateOf(0) }
     val selectTab: (MainTab) -> Unit = { tab ->
         if (tab != currentTab) {
@@ -615,7 +616,10 @@ fun AppNavigation(
       // （Kyant0/AndroidLiquidGlass 的 layerBackdrop + drawBackdrop 配对用法）；
       // 其它风格保持布局流内贴边栏。液态玻璃是悬浮覆盖层，四栏页面统一按
       // 栏高 + 系统导航条留底距，否则首页/文件/设置最后一项会被栏挡住点不到。
-      val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active
+      val showBottomBar = currentTab != null && !imeVisible && !onboardingUiState.active &&
+          // 供应商编辑页自带「配置 / 模型」浮动栏，窄窗下隐藏主导航避免两栏叠挡；
+          // 大屏双栏编辑区不在主导航正上方，保持导航可见。
+          !(providerEditorOpen && !expanded)
       // backdrop 录入层只跟导航栏风格走，键盘弹起时不摘：摘掉全屏 layerBackdrop 与
       // 玻璃栏卸载、视口留距跳变挤在键盘动画同一帧，暂停结算/列表重建再撞上来时
       // 容易触发 backdrop 的 RenderThread 崩溃（表现为点输入框弹键盘瞬间闪退）。
@@ -727,7 +731,8 @@ fun AppNavigation(
                 scope = scope,
                 drawerState = drawerState,
                 revealChatOnPhone = { editorSurface.revealChatOnPhone() },
-                reselectSignal = settingsReselectSignal
+                reselectSignal = settingsReselectSignal,
+                onProviderEditorVisibleChanged = { providerEditorOpen = it }
             )
             toolsNavGraph(
                 navController = navController,
