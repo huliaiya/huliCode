@@ -104,4 +104,57 @@ class InvalidParamsErrorTest {
         )
         assertNull(IllegalStateException("context limit of 65536 exceeded").maxOutputTokensLimitFromError())
     }
+
+    @Test
+    fun bad_response_status_code_400_is_gateway_transient_not_deterministic() {
+        // 线上形态：LLM 调用失败: HTTP 400: openai_error (code=bad_response_status_code)
+        val body = """{"error":{"message":"openai_error","type":"openai_error",""" +
+            """"code":"bad_response_status_code"}}"""
+        val enriched = httpErrorWithBody(400, body).enrichWithHttpErrorBody()
+        assertTrue(enriched.isBadResponseStatusCodeError())
+        assertTrue(httpErrorWithBody(400, body).isBadResponseStatusCodeError())
+        assertTrue(
+            IllegalStateException(
+                "LLM 调用失败: HTTP 400: openai_error (code=bad_response_status_code)"
+            ).isBadResponseStatusCodeError()
+        )
+        // 按网关类瞬时错误退避重试，不再按普通 400 快速失败一次都不重试。
+        assertTrue(isRetriableNetworkError(enriched))
+        assertFalse(isDeterministicClientError(enriched))
+        assertTrue(isGatewayTimeoutError(enriched))
+        assertEquals(RetryErrorKind.SERVER_ERROR, enriched.toRetryErrorInfo().kind)
+        assertEquals(400, enriched.toRetryErrorInfo().statusCode)
+        // 网关退避下限 5 秒起（无 jitter 时精确值）。
+        assertEquals(5_000L, retryDelayMillis(0, enriched) { 0.0 })
+        // 流内同名错误码同样算；param 纯数字是网关透传的上游状态码，放行。
+        assertTrue(
+            StreamApiException("bad_response_status_code", "openai_error")
+                .isBadResponseStatusCodeError()
+        )
+        val paramStatusBody = """{"error":{"message":"bad response status code 400",""" +
+            """"type":"upstream_error","code":"bad_response_status_code","param":"400"}}"""
+        assertTrue(httpErrorWithBody(400, paramStatusBody).isBadResponseStatusCodeError())
+    }
+
+    @Test
+    fun bad_response_status_code_vetoes_keep_deterministic_and_key_paths() {
+        // param 指出具体参数：确定性参数错，不被 opaque 包装口径带偏。
+        val paramBody = """{"error":{"message":"openai_error",""" +
+            """"code":"bad_response_status_code","param":"temperature"}}"""
+        assertFalse(httpErrorWithBody(400, paramBody).isBadResponseStatusCodeError())
+        assertTrue(isDeterministicClientError(httpErrorWithBody(400, paramBody)))
+        // 401/429 另有切 Key/限流专属处理，不走这条原样重试口径。
+        val body = """{"error":{"message":"openai_error","code":"bad_response_status_code"}}"""
+        assertFalse(httpErrorWithBody(401, body).isBadResponseStatusCodeError())
+        assertFalse(httpErrorWithBody(429, body).isBadResponseStatusCodeError())
+        // 普通参数错 400 与无状态锚点的裸文案不算。
+        val plainBody = """{"error":{"message":"Invalid value for 'temperature'",""" +
+            """"type":"invalid_request_error","param":"temperature"}}"""
+        assertFalse(httpErrorWithBody(400, plainBody).isBadResponseStatusCodeError())
+        assertTrue(isDeterministicClientError(httpErrorWithBody(400, plainBody)))
+        assertFalse(
+            IllegalStateException("openai_error (code=bad_response_status_code)")
+                .isBadResponseStatusCodeError()
+        )
+    }
 }

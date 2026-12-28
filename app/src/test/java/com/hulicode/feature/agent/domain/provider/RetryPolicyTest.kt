@@ -537,6 +537,38 @@ class RetryPolicyTest {
         }
     }
 
+    @Test
+    fun stream_badResponseStatusCode400_retriesThenRecovers() = runTest {
+        // 线上形态 HTTP 400 openai_error/bad_response_status_code：此前确定性
+        // 快速失败一次都不重试；现在按网关类瞬时错误退避重发，恢复即继续。
+        var attempts = 0
+        val displayed = mutableListOf<Pair<Int, Int>>()
+        streamWithStaircaseRetry(
+            maxRetries = 6,
+            backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+            attemptOnce = {
+                attempts++
+                if (attempts < 3) {
+                    throw HttpException(
+                        Response.error<Any>(
+                            400,
+                            ("""{"error":{"message":"openai_error",""" +
+                                """"code":"bad_response_status_code"}}""").toResponseBody(null)
+                        )
+                    ).enrichWithHttpErrorBody()
+                }
+            },
+            onRetry = { attempt, max, info ->
+                displayed += attempt to max
+                assertEquals(RetryErrorKind.SERVER_ERROR, info.kind)
+                assertEquals(400, info.statusCode)
+            },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(3, attempts)
+        assertEquals(listOf(1 to 6, 2 to 6), displayed)
+    }
+
     /**
      * 模拟 LlmRequestPipeline 的跨阶段累计：两级瘦身各先原样重试阶段预算次、
      * 瘦身重发计入总次数，之后用剩余次数继续；总重试恰为用户设置值，

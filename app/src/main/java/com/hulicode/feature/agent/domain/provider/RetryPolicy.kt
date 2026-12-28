@@ -463,6 +463,22 @@ private val NON_RETRYABLE_LOCAL_SIZE_CODES = setOf(
  * 文案里偶然出现断流词、cause 却是 401 时，仍应先走切 Key 而非同 Key 重试。
  */
 fun isRetriableNetworkError(t: Throwable): Boolean {
+    // 网关 opaque 包装 400（bad_response_status_code）：上游错误体不可读、
+    // 不指出具体参数，按网关类瞬时错误退避重发，不按普通 400 快速失败
+    // （见 isBadResponseStatusCodeError）；取消/本地策略/证书仍优先否决。
+    if (t.isBadResponseStatusCodeError()) {
+        var veto: Throwable? = t
+        var vetoDepth = 0
+        while (veto != null && vetoDepth < MAX_CAUSE_DEPTH) {
+            if (veto is CancellationException || veto is AmbiguousRequestTimeoutException ||
+                veto is LocalPolicyException ||
+                veto is java.security.cert.CertificateException
+            ) return false
+            veto = veto.cause
+            vetoDepth++
+        }
+        return true
+    }
     // 第一遍沿 cause 链全扫描：确定性拒绝直接否决（哪怕外层是 503/server_error
     // 这类瞬时包装），结构化瞬时错误先记下、扫完整条链确认无否决才定性。
     // 本地策略确定性拒绝（公网明文、跨源重定向）与证书校验失败原样重试
@@ -587,6 +603,8 @@ internal fun isPostContentResendable(t: Throwable): Boolean {
  */
 fun isDeterministicClientError(t: Throwable): Boolean {
     if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null) return true
+    // 网关 opaque 包装 400 不是确定性参数错，按网关类瞬时错误退避重试。
+    if (t.isBadResponseStatusCodeError()) return false
     // 先扫硬否决：本地策略/证书、鉴权与参数类流内码、402/403/400 之外的 4xx。
     // cause 链里只要有这类确定性错误，哪怕外层是余额包装也快速失败。
     var current: Throwable? = t
@@ -768,6 +786,8 @@ data class RetryErrorInfo(
 
 /** 把触发重试的异常归类为 UI 可展示的错误摘要。 */
 fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
+    // 网关 opaque 包装 400 按服务端错误展示，不显示成未知/参数错。
+    isBadResponseStatusCodeError() -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
     this is EnrichedHttpException -> when {
         statusCode == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, statusCode)
         statusCode == 403 -> RetryErrorInfo(RetryErrorKind.FORBIDDEN, statusCode)
@@ -935,11 +955,14 @@ fun extractRetryAfterMillis(t: Throwable): Long? {
     return null
 }
 
-// 网关类失败：HTTP 502/504，或流内 DEADLINE_EXCEEDED / bad_gateway / 数字码
-// 502、504。502 与 504 同为上游网关掐断大请求，瘦身恢复同样适用；
-// 沿 cause 链查找，兼容上层包装过的异常。只认结构化错误码，不做消息子串匹配，
-// 避免正文里出现 504 数字就误判。
+// 网关类失败：HTTP 502/504、流内 DEADLINE_EXCEEDED / bad_gateway / 数字码
+// 502、504，或网关 opaque 包装 400（bad_response_status_code，上游错误体
+// 不可读）。三者同为上游网关/渠道故障，退避下限与大上下文瘦身恢复同样适用；
+// 沿 cause 链查找，兼容上层包装过的异常。502/504 只认结构化错误码；
+// opaque 包装 400 只认 bad_response_status_code 专属码（见其识别口径），
+// 不做泛化消息子串匹配，避免正文里出现 504 数字就误判。
 internal fun isGatewayTimeoutError(error: Throwable): Boolean {
+    if (error.isBadResponseStatusCodeError()) return true
     var current: Throwable? = error
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
@@ -977,7 +1000,7 @@ fun retryDelayMillis(
     val serverDelay = extractRetryAfterMillis(error)
         ?.takeIf { it > 0 }
         ?.let { min(it, max(MAX_RETRY_AFTER_MILLIS, backoff.maxDelayMs)) }
-    // 502/504 是上游网关掐断：立即重发大概率再次撞上同一拥堵窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
+    // 502/504 与 opaque 包装 400 是上游网关/渠道故障：立即重发大概率再次撞上同一窗口，退避至少 5 秒起、逐次翻倍（上限 30 秒）。
     // 同时尊重 Retry-After：服务端要求等更久时以服务端为准，要求更短时也不早于 504 的退避下限。
     if (isGatewayTimeoutError(error)) {
         val cap = max(30_000L, backoff.maxDelayMs)

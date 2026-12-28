@@ -84,6 +84,69 @@ fun Throwable.isRecoverableInvalidParamsError(): Boolean {
     return knownWrapperCode || serverSideHint
 }
 
+/**
+ * new-api 类网关把上游非 2xx 响应包装成的 opaque 错误，如
+ * `HTTP 400: openai_error (code=bad_response_status_code)`：上游错误体不可读、
+ * 网关只透传状态码并给出该 code，message 甚至只是 `openai_error`，不指出任何
+ * 具体参数。这与「参数真的写错」的确定性 400 不同——多为上游渠道瞬时故障/
+ * 线路拒绝，原样退避重发常能恢复；此前按普通 400 快速失败，整轮直接中断、
+ * 一次都不重试。按网关类瞬时错误处理：退避至少 5 秒起、按用户配置次数重试，
+ * 大上下文时先原样试阶段预算、仍失败再逐级瘦身（见 RetryPolicy 的网关口径）。
+ *
+ * 识别必须同时满足：命中 `bad_response_status_code`（或其文案形态
+ * `bad response status code`）、状态确为 400（或流内同名错误码、无其它 4xx）、
+ * param 为空/缺失/纯数字（new-api 用 param 透传上游状态码）；param 指出具体
+ * 参数、或状态是 401/403/404/429 等另有专属处理（切 Key/限流）的，一律不算，
+ * 不被这条口径带偏。已吐字后仍不重发（结构化错误口径不变）。
+ */
+fun Throwable.isBadResponseStatusCodeError(): Boolean {
+    if (isConversationBlocked(this)) return false
+    if (isContextOverflowError(this)) return false
+    if (isMultimodalNotEnabledError() || maxOutputTokensLimitFromError() != null) return false
+    val statuses = mutableSetOf<Int>()
+    var streamCodeHit = false
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < 6) {
+        when (current) {
+            is EnrichedHttpException -> statuses += current.statusCode
+            is HttpException -> statuses += current.code()
+            is StreamApiException -> {
+                current.code.streamStatusCode()?.let { statuses += it }
+                if (current.code.normalizedStreamCode() == "bad_response_status_code") {
+                    streamCodeHit = true
+                }
+                val code = current.code.normalizedStreamCode()
+                if (code in AUTH_PERMISSION_STREAM_CODES ||
+                    code in NON_KEY_DETERMINISTIC_STREAM_CODES
+                ) {
+                    statuses += -1
+                }
+            }
+            else -> {}
+        }
+        current = current.cause
+        depth++
+    }
+    if (statuses.any { it == -1 || (it in 400..499 && it != 400) }) return false
+    val text = providerErrorText()
+    val codeHit = streamCodeHit ||
+        "bad_response_status_code" in text ||
+        "bad response status code" in text
+    if (!codeHit) return false
+    val has400 = 400 in statuses ||
+        Regex("""\bhttp\s*400\b""").containsMatchIn(text) ||
+        Regex("""bad response status code\s*400\b""").containsMatchIn(text)
+    if (!has400 && !streamCodeHit) return false
+    // param 指出具体参数即确定性参数错；纯数字是网关透传的上游状态码，放行。
+    val paramValues = PARAM_VALUE_REGEX.findAll(text).map { match ->
+        match.groupValues[1].trim().trim('"', '\'', ',', ')', ']', '}')
+    }
+    return paramValues.none {
+        it.isNotEmpty() && it != "null" && it != "none" && it.toIntOrNull() == null
+    }
+}
+
 /** param 字段取值：JSON `"param":"x"` / `"param":""`、enrich 文案 `param=x` 都认。 */
 private val PARAM_VALUE_REGEX =
     Regex("""["']?\bparam\b["']?\s*[:=]\s*("[^"]*"|'[^']*'|[^,\s}\]\)]*)""")
