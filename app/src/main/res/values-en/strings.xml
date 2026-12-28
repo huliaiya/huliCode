@@ -734,6 +734,13 @@
     <string name="home_ssh_failed">Connection failed</string>
     <string name="home_ssh_disconnected">Disconnected</string>
     <string name="home_stats_sampling">Sampling CPU / memory usage…</string>
+    <string name="home_stats_unavailable">Usage data unavailable for now</string>
+    <string name="home_stats_load">Load %1$.1f</string>
+    <string name="home_stats_memory">Mem %1$d%%</string>
+    <string name="home_stats_cpu">CPU %1$d%%</string>
+    <string name="home_recent_sessions_title">Recent sessions</string>
+    <string name="home_recent_sessions_empty">No sessions yet</string>
+    <string name="home_recent_session_untitled">Untitled session</string>
     <string name="nav_bar_style_section">Navigation bar style</string>
     <string name="nav_bar_style_default">Default</string>
     <string name="nav_bar_style_liquid_glass">iOS Liquid Glass</string>

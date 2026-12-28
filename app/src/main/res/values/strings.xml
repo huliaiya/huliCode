@@ -733,6 +733,13 @@
     <string name="home_ssh_failed">连接失败</string>
     <string name="home_ssh_disconnected">未连接</string>
     <string name="home_stats_sampling">正在采样 CPU / 内存占用…</string>
+    <string name="home_stats_unavailable">暂时无法采集占用数据</string>
+    <string name="home_stats_load">负载 %1$.1f</string>
+    <string name="home_stats_memory">内存 %1$d%%</string>
+    <string name="home_stats_cpu">CPU %1$d%%</string>
+    <string name="home_recent_sessions_title">最近会话</string>
+    <string name="home_recent_sessions_empty">暂无会话</string>
+    <string name="home_recent_session_untitled">未命名会话</string>
     <string name="nav_bar_style_section">导航栏风格</string>
     <string name="nav_bar_style_default">默认</string>
     <string name="nav_bar_style_liquid_glass">iOS 液态玻璃</string>

@@ -672,11 +672,16 @@ fun AppNavigation(
             composable("home") {
                 HomeScreen(
                     settingsViewModel = settingsViewModel,
+                    agentViewModel = agentViewModel,
                     reselectSignal = homeReselectSignal,
                     onOpenAccount = {
                         if (navController.currentDestination?.route != "account") {
                             navController.navigate("account") { launchSingleTop = true }
                         }
+                    },
+                    onOpenSession = { sessionId ->
+                        agentViewModel.selectSession(sessionId)
+                        selectTab(MainTab.CHAT)
                     }
                 )
             }

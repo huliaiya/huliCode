@@ -236,12 +236,14 @@ internal fun TabIcon(
     }
 }
 
-/** 首页：公益站账号、今日免费配额与容器/SSH 状态。 */
+/** 首页：公益站账号、今日免费配额、容器/SSH 状态与最近会话。 */
 @Composable
 internal fun HomeScreen(
     settingsViewModel: SettingsViewModel,
+    agentViewModel: AIAgentViewModel,
     reselectSignal: Int = 0,
-    onOpenAccount: (() -> Unit)? = null
+    onOpenAccount: (() -> Unit)? = null,
+    onOpenSession: (String) -> Unit = {}
 ) {
     val providers by settingsViewModel.providers.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -277,6 +279,7 @@ internal fun HomeScreen(
             }
             item { HomeQuotaCard(settingsViewModel) }
             item { HomeEnvironmentCard(settingsViewModel) }
+            item { HomeRecentSessionsCard(agentViewModel, onOpenSession) }
         }
     }
 }

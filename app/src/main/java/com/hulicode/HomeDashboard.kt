@@ -1,6 +1,13 @@
 package com.hulicode
 
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Process
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +34,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.theme.Spacing
+import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.RemoteSystemStatsViewModel
 import com.hulicode.feature.execution.domain.ConnectionState
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
@@ -47,6 +57,9 @@ import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.component.HULI_PUBLIC_BASE_URL
 import java.io.File
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -195,10 +208,10 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
                 ok = true
             )
             val stats = localStats
-            if (stats != null) {
-                StatsLines(stats)
-            } else {
-                DashboardLine(stringResource(R.string.home_stats_sampling))
+            when {
+                stats == null -> DashboardLine(stringResource(R.string.home_stats_sampling))
+                stats.isEmpty -> DashboardLine(stringResource(R.string.home_stats_unavailable))
+                else -> LocalStatsLine(stats)
             }
         }
     }
@@ -216,46 +229,215 @@ private fun StatsLines(stats: RemoteSystemStats) {
     )
 }
 
-/** 本地容器与宿主同机：直接读 /proc 采样 CPU/内存/负载，首页可见期间每 2 秒刷新。 */
+/** 本地占用采样结果：任一项读不到只缺该项，不整卡卡在采样中。 */
+private data class LocalSystemStats(
+    val load1: Float? = null,
+    val memoryUsedPercent: Int? = null,
+    val cpuUsedPercent: Int? = null
+) {
+    val isEmpty: Boolean get() = load1 == null && memoryUsedPercent == null && cpuUsedPercent == null
+}
+
 @Composable
-private fun rememberLocalSystemStats(enabled: Boolean): RemoteSystemStats? {
-    var stats by remember { mutableStateOf<RemoteSystemStats?>(null) }
+private fun LocalStatsLine(stats: LocalSystemStats) {
+    val parts = listOfNotNull(
+        stats.load1?.let { stringResource(R.string.home_stats_load, it) },
+        stats.memoryUsedPercent?.let { stringResource(R.string.home_stats_memory, it) },
+        stats.cpuUsedPercent?.let { stringResource(R.string.home_stats_cpu, it) }
+    )
+    DashboardLine(parts.joinToString(" · "))
+}
+
+/** 首页最近会话卡：当前工作区最近更新的 3 个根会话，点按打开。 */
+@Composable
+internal fun HomeRecentSessionsCard(
+    agentViewModel: AIAgentViewModel,
+    onOpenSession: (String) -> Unit
+) {
+    val sessions by agentViewModel.sessions.collectAsStateWithLifecycle()
+    val recent = remember(sessions) { selectRecentSessions(sessions) }
+    val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    DashboardCard(title = stringResource(R.string.home_recent_sessions_title)) {
+        if (recent.isEmpty()) {
+            DashboardLine(stringResource(R.string.home_recent_sessions_empty))
+        } else {
+            recent.forEach { session ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenSession(session.id) }
+                        .padding(vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        session.title.ifBlank {
+                            stringResource(R.string.home_recent_session_untitled)
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.size(Spacing.sm))
+                    Text(
+                        dateFormat.format(Date(session.updatedAt)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 最近会话选择：根会话按更新时间降序取 3 个（置顶不插队）。 */
+internal fun selectRecentSessions(sessions: List<ChatSession>): List<ChatSession> =
+    sessions.filter { it.parentId == null }
+        .sortedByDescending { it.updatedAt }
+        .take(3)
+
+/**
+ * 本地容器与宿主同机：逐项采样 CPU/内存/负载，首页可见期间每 2 秒刷新。
+ *
+ * 部分机型限制普通应用读 /proc/stat、/proc/loadavg，旧实现任一文件读不到
+ * 就整轮丢弃且三项齐全才显示，于是永久停在「正在采样」。现在逐文件独立读，
+ * 内存退回 ActivityManager，CPU 退回本 UID 进程（含容器子进程）累计时间差，
+ * 负载读不到就只缺负载一项。
+ */
+@Composable
+private fun rememberLocalSystemStats(enabled: Boolean): LocalSystemStats? {
+    val context = LocalContext.current
+    var stats by remember { mutableStateOf<LocalSystemStats?>(null) }
     LaunchedEffect(enabled) {
         if (!enabled) {
             stats = null
             return@LaunchedEffect
         }
-        var prevCpu: RemoteSystemStatsParser.CpuTimes? = null
+        var prevSystemCpu: RemoteSystemStatsParser.CpuTimes? = null
+        var prevProcessCpu: ProcessCpuSample? = null
+        var first = true
         while (isActive) {
-            val snapshot = withContext(Dispatchers.IO) { readLocalProcSnapshot() }
-            if (snapshot != null) {
-                val cpu = RemoteSystemStatsParser.parseCpuTimes(snapshot)
-                val load1 = RemoteSystemStatsParser.parseLoad1(snapshot)
-                val memory = RemoteSystemStatsParser.parseMemoryUsedPercent(snapshot)
-                val base = prevCpu
-                if (cpu != null) prevCpu = cpu
-                val cpuPercent = if (cpu != null && base != null) {
-                    RemoteSystemStatsParser.cpuUsedPercent(base, cpu)
-                } else {
-                    null
-                }
-                if (load1 != null && memory != null && cpuPercent != null) {
-                    stats = RemoteSystemStats(load1, memory, cpuPercent)
-                }
+            val snapshot = withContext(Dispatchers.IO) { readLocalSnapshot(context) }
+            val systemCpu = snapshot.stat?.let { RemoteSystemStatsParser.parseCpuTimes(it) }
+            val systemPercent = if (systemCpu != null && prevSystemCpu != null) {
+                RemoteSystemStatsParser.cpuUsedPercent(prevSystemCpu!!, systemCpu)
+            } else {
+                null
             }
-            delay(2_000L)
+            if (systemCpu != null) prevSystemCpu = systemCpu
+            val processPercent = if (snapshot.processCpuTicks != null && prevProcessCpu != null) {
+                processCpuPercent(prevProcessCpu!!, snapshot)
+            } else {
+                null
+            }
+            if (snapshot.processCpuTicks != null) {
+                prevProcessCpu = ProcessCpuSample(snapshot.processCpuTicks, snapshot.elapsedMs)
+            }
+            val memory = snapshot.meminfo?.let {
+                RemoteSystemStatsParser.parseMemoryUsedPercent(it)
+            } ?: snapshot.memoryUsedPercent
+            val load1 = snapshot.loadavg?.let { RemoteSystemStatsParser.parseLoad1(it) }
+            val cpuPercent = systemPercent ?: processPercent
+            // 首轮 CPU 还没有差值：先把内存/负载显示出来，短等一轮补 CPU，
+            // 不让整卡停在采样提示。
+            stats = LocalSystemStats(load1, memory, cpuPercent)
+            delay(if (first && cpuPercent == null) 500L else 2_000L)
+            first = false
         }
     }
     return stats
 }
 
-private fun readLocalProcSnapshot(): String? = runCatching {
-    // loadavg 必须在最前（解析器取首行）；任一文件读不到就整轮跳过，不拼半截数据。
-    val loadavg = File("/proc/loadavg").readText()
-    val meminfo = File("/proc/meminfo").readText()
-    val stat = File("/proc/stat").readText()
-    loadavg + meminfo + stat
+private data class ProcessCpuSample(val ticks: Long, val elapsedMs: Long)
+
+private data class LocalSnapshot(
+    val loadavg: String?,
+    val meminfo: String?,
+    val stat: String?,
+    val memoryUsedPercent: Int?,
+    val processCpuTicks: Long?,
+    val elapsedMs: Long
+)
+
+private fun readLocalSnapshot(context: Context): LocalSnapshot {
+    fun read(path: String): String? = runCatching { File(path).readText() }.getOrNull()
+    return LocalSnapshot(
+        loadavg = read("/proc/loadavg"),
+        meminfo = read("/proc/meminfo"),
+        stat = read("/proc/stat"),
+        memoryUsedPercent = activityManagerMemoryPercent(context),
+        processCpuTicks = ownUidCpuTicks(),
+        elapsedMs = SystemClock.elapsedRealtime()
+    )
+}
+
+private fun activityManagerMemoryPercent(context: Context): Int? = runCatching {
+    val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        ?: return null
+    val info = ActivityManager.MemoryInfo()
+    manager.getMemoryInfo(info)
+    if (info.totalMem <= 0) return null
+    val used = (info.totalMem - info.availMem).coerceIn(0L, info.totalMem)
+    ((used * 100 + info.totalMem / 2) / info.totalMem).toInt()
 }.getOrNull()
+
+/**
+ * 本 UID 全部进程的 utime+stime（ticks）：容器命令是同 UID 子进程，一并计入。
+ * /proc 进程目录读不到时退回主进程累计 CPU 时间，至少有数可显。
+ */
+private fun ownUidCpuTicks(): Long? {
+    val uid = Process.myUid()
+    var total = 0L
+    var found = false
+    runCatching {
+        File("/proc").listFiles()?.forEach { dir ->
+            if (!dir.name.all { it.isDigit() }) return@forEach
+            val status = runCatching { File(dir, "status").readText() }.getOrNull()
+                ?: return@forEach
+            val processUid = status.lineSequence()
+                .firstOrNull { it.startsWith("Uid:") }
+                ?.trim()?.split(Regex("\\s+"))?.getOrNull(1)?.toIntOrNull()
+            if (processUid != uid) return@forEach
+            val stat = runCatching { File(dir, "stat").readText() }.getOrNull()
+                ?: return@forEach
+            parseProcessCpuTicks(stat)?.let {
+                total += it
+                found = true
+            }
+        }
+    }
+    if (found) return total
+    val ticksPerSecond = clockTicksPerSecond()
+    return runCatching { Process.getElapsedCpuTime() * ticksPerSecond / 1_000L }.getOrNull()
+}
+
+/** /proc/<pid>/stat 的 utime+stime：comm 可能含空格/括号，从最后一个右括号后数。 */
+internal fun parseProcessCpuTicks(stat: String): Long? {
+    val rest = stat.substringAfterLast(") ", missingDelimiterValue = "")
+    if (rest.isEmpty()) return null
+    val fields = rest.trim().split(Regex("\\s+"))
+    // 右括号后首字段是 state（总第 3 字段），utime/stime 为总第 14/15 字段。
+    val utime = fields.getOrNull(11)?.toLongOrNull() ?: return null
+    val stime = fields.getOrNull(12)?.toLongOrNull() ?: return null
+    return utime + stime
+}
+
+private fun processCpuPercent(prev: ProcessCpuSample, snapshot: LocalSnapshot): Int? {
+    val ticks = snapshot.processCpuTicks ?: return null
+    val elapsedMs = snapshot.elapsedMs - prev.elapsedMs
+    val deltaTicks = ticks - prev.ticks
+    if (elapsedMs <= 0 || deltaTicks < 0) return null
+    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    val capacityTicks = elapsedMs * clockTicksPerSecond() * cores / 1_000.0
+    if (capacityTicks <= 0) return null
+    return (deltaTicks * 100.0 / capacityTicks).toInt().coerceIn(0, 100)
+}
+
+private fun clockTicksPerSecond(): Long =
+    runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrNull()
+        ?.takeIf { it > 0 } ?: 100L
 
 @Composable
 private fun DashboardCard(title: String, content: @Composable () -> Unit) {
