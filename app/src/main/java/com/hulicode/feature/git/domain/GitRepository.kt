@@ -404,7 +404,7 @@ class GitRepository @Inject constructor(
     /** stash 引用只认 `stash@{n}` 形态，防 index 参数注入 `--index` 等选项。 */
     private fun validateStashRef(raw: String): String {
         val v = raw.trim()
-        if (!v.matches(Regex("stash@\{\d{1,6}\}"))) throw GitCommandFailureException("非法储藏引用：$raw")
+        if (!v.matches(Regex("stash@\\{\\d{1,6}\\}"))) throw GitCommandFailureException("非法储藏引用：$raw")
         return v
     }
 
