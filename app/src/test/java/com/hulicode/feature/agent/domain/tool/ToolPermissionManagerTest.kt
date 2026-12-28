@@ -190,7 +190,7 @@ class ToolPermissionManagerTest {
     }
 
     @Test
-    fun strongConfirmation_notificationCanAllow_externalChannelCannot() = runTest {
+    fun strongConfirmation_notificationAndExternalChannelCannotAllow() = runTest {
         val mgr = ToolPermissionManager(PluginObservationEvents { null })
         val request = req("strong-id", "s1").copy(requiresInAppConfirmation = true)
         val decision = async { mgr.awaitApproval(request) }
@@ -201,11 +201,15 @@ class ToolPermissionManagerTest {
         runCurrent()
         assertTrue(decision.isActive)
 
-        // 本地通知「允许」直接放行（截图命令审批只有拒绝的回归）。
-        assertTrue(mgr.resolveFromNotification("strong-id", PermissionChoice.ONCE))
-        assertEquals(PermissionChoice.ONCE, decision.await())
-        // 通知通道绝不落「始终允许」。
+        // 本地通知同样不得批准强确认：按钮未展开就可点，折叠态看不全
+        // 即盲批，须回 App；请求保持挂起。
+        assertFalse(mgr.resolveFromNotification("strong-id", PermissionChoice.ONCE))
+        runCurrent()
+        assertTrue(decision.isActive)
+        // 通知通道绝不落「始终允许」；拒绝不受限。
         assertFalse(mgr.resolveFromNotification("strong-id", PermissionChoice.ALWAYS))
+        assertTrue(mgr.resolveFromNotification("strong-id", PermissionChoice.REJECT))
+        assertEquals(PermissionChoice.REJECT, decision.await())
     }
 
     @Test

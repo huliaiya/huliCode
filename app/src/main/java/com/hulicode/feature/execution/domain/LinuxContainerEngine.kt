@@ -1,4 +1,5 @@
 package com.hulicode.feature.execution.domain
+import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.LINE_TRUNCATED_NOTE
@@ -974,6 +975,15 @@ class LinuxContainerEngine @Inject constructor(
     private fun buildSharedContainerEnv(profile: ContainerProfile): Map<String, String> {
         // 确保容器内 /tmp 存在（TMPDIR=/tmp）
         containerInstaller.prootTmpDirFor(profile).apply { mkdirs() }
+        val gitConfigPairs = listOf("safe.directory" to "*") +
+            GitCommandGuard.agentEnvConfigOverrides("/root/.hulicode/git-credential-hulicode")
+        val gitConfigEnv = buildMap {
+            put("GIT_CONFIG_COUNT", gitConfigPairs.size.toString())
+            gitConfigPairs.forEachIndexed { index, (key, value) ->
+                put("GIT_CONFIG_KEY_$index", key)
+                put("GIT_CONFIG_VALUE_$index", value)
+            }
+        }
         return mapOf(
             // 说明（statx / seccomp）：旧 proot 5.1.0 的 seccomp 过滤表没有 statx，Node 用 statx 解析
             // 模块路径会拿到未翻译的 ~/workspace/xxx → ENOENT「Cannot find module」。Termux proot
@@ -1002,25 +1012,17 @@ class LinuxContainerEngine @Inject constructor(
             // 能用、push 在 /tmp 不能）。helper 本身按 host 精确匹配、命中已保存凭据仍需用户
             // 批准放行（10 分钟窗口），token 不落盘到仓库配置，故可全局生效覆盖任意目录的
             // clone/pull/push。环境变量注入对已初始化的旧容器也立即生效。
-            // 不可信仓库 .git/config 命令键的环境层钉死（覆盖 agent 自动放行的
-            // git status/log 等盲执行面；Git 页另有 GitCommandGuard 全量覆盖）：
-            // credential.helper 先空值重置清掉仓库预置 helper 再挂自己的，
-            // fsmonitor 关（status 即触发）、ext/fd 传输永不放行。
-            // hooksPath/sshCommand 不在此钉死：终端/agent 经审批的 commit/push
-            // 仍可使用用户自己的 hooks 与 ssh 配置。
-            "GIT_CONFIG_COUNT" to "6",
-            "GIT_CONFIG_KEY_0" to "safe.directory",
-            "GIT_CONFIG_VALUE_0" to "*",
-            "GIT_CONFIG_KEY_1" to "credential.helper",
-            "GIT_CONFIG_VALUE_1" to "",
-            "GIT_CONFIG_KEY_2" to "credential.helper",
-            "GIT_CONFIG_VALUE_2" to "/root/.hulicode/git-credential-hulicode",
-            "GIT_CONFIG_KEY_3" to "core.fsmonitor",
-            "GIT_CONFIG_VALUE_3" to "false",
-            "GIT_CONFIG_KEY_4" to "protocol.ext.allow",
-            "GIT_CONFIG_VALUE_4" to "never",
-            "GIT_CONFIG_KEY_5" to "protocol.fd.allow",
-            "GIT_CONFIG_VALUE_5" to "never",
+            // 不可信仓库 .git/config 命令键的环境层钉死见下方 gitConfigEnv
+            // （GitCommandGuard.agentEnvConfigOverrides 与远程 SSH 共用
+            // 同一份清单）：credential.helper 先空值重置清掉仓库预置
+            // helper 再挂自己的，fsmonitor 关、ext/fd 永不放行，
+            // log.showSignature/gpg.*.program 等单值执行键钉死，防
+            // agent 自动放行的 git log 被仓库 config 触发无审批执行。
+            // hooksPath/sshCommand/http.proxy 不在此钉死：终端/agent
+            // 经审批的 commit/push 仍可使用用户自己的 hooks 与配置。
+            // GIT_PAGER=cat 覆盖 pager.<cmd> 通配族（移动终端无分页
+            // 需求，agent 捕获输出也不该被分页程序劫持）。
+            "GIT_PAGER" to "cat",
             "TERM" to "xterm-256color",
             "LANG" to "C.UTF-8",
             // 时区跟随手机：容器镜像默认写死 UTC（/etc/localtime → Etc/UTC），注入 TZ 后
@@ -1028,7 +1030,7 @@ class LinuxContainerEngine @Inject constructor(
             "TZ" to containerTimeZone(profile)
             // 全局 HTTP 代理：开启时注入 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY，
             // 容器内 curl/git/npm/pip 等一律走代理；关闭或配置不完整时为空 map 不影响直连。
-        ) + com.hulicode.core.net.AppProxy.proxyEnv(context)
+        ) + gitConfigEnv + com.hulicode.core.net.AppProxy.proxyEnv(context)
     }
 
     /**

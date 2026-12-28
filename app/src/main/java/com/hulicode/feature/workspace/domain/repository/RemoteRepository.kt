@@ -24,6 +24,8 @@ import com.hulicode.feature.execution.domain.RemoteAuth
 import com.hulicode.feature.workspace.domain.remote.RemoteSyncClient
 import com.hulicode.feature.workspace.domain.remote.SyncEngine
 import com.hulicode.feature.workspace.domain.remote.SyncIndexStore
+import com.hulicode.feature.workspace.domain.remote.ftp.FtpPlaintextConfirmationRequiredException
+import com.hulicode.feature.workspace.domain.remote.ftp.FtpPlaintextConfirmationStore
 import com.hulicode.feature.workspace.domain.remote.ftp.FtpSyncClient
 import com.hulicode.feature.workspace.domain.remote.sftp.SftpSyncClient
 import kotlinx.coroutines.CancellationException
@@ -66,6 +68,19 @@ class RemoteRepository @Inject constructor(
 ) {
     /** 每个挂载的同步指纹索引，用于跳过未变文件；落在 app 私有的 `hulicode/sync-index/` 下。 */
     private val syncIndexStore = SyncIndexStore(File(containerInstaller.hulicodeDir, "sync-index"))
+    /** 局域网 FTP 明文降级的用户确认记录（按 host:port）。 */
+    private val ftpPlaintextStore = FtpPlaintextConfirmationStore(
+        File(containerInstaller.hulicodeDir, "ftp-plaintext-confirmed")
+    )
+
+    private fun ftpClientFor(host: String, port: Int): FtpSyncClient =
+        FtpSyncClient(allowPlaintextLan = ftpPlaintextStore.isConfirmed(host, port))
+
+    /** 保存用户对局域网 FTP 明文连接的明确确认，之后同 host:port 直接放行。 */
+    fun confirmFtpPlaintext(host: String, port: Int) {
+        ftpPlaintextStore.confirm(host, port)
+    }
+
     private val activeEngines = ConcurrentHashMap<String, SyncEngine>()
     private val connectionLock = Any()
     private val connectionAttempts = mutableMapOf<String, Any>()
@@ -270,7 +285,7 @@ class RemoteRepository @Inject constructor(
 
             val connectingClient = when (conn.protocol) {
                 RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
-                RemoteProtocol.FTP -> FtpSyncClient()
+                RemoteProtocol.FTP -> ftpClientFor(conn.host, conn.port)
             }
 
             client = connectingClient
@@ -313,6 +328,10 @@ class RemoteRepository @Inject constructor(
             val pending = hostKeyVerifier.consumePending()
             if (pending != null) {
                 Result.failure(Exception("主机密钥未确认，请先在「连接配置」页测试连通性完成确认"))
+            } else if (e is FtpPlaintextConfirmationRequiredException) {
+                Result.failure(
+                    Exception("FTP 服务器不支持 FTPS 加密且明文连接未确认，请先在「连接配置」页测试连通性并确认明文连接", e)
+                )
             } else {
                 Result.failure(Exception(friendlySshError(e), e))
             }
@@ -433,11 +452,14 @@ class RemoteRepository @Inject constructor(
         try {
             val created = when (protocol) {
                 RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
-                RemoteProtocol.FTP -> FtpSyncClient()
+                RemoteProtocol.FTP -> ftpClientFor(host, port)
             }
             client = created
             created.connect(host, port, username, auth)
             Result.success(Unit)
+        } catch (e: FtpPlaintextConfirmationRequiredException) {
+            // 局域网明文降级待确认：抛给 UI 弹确认框，用户同意后重试。
+            throw e
         } catch (e: Exception) {
             val pending = hostKeyVerifier.consumePending()
             if (pending != null) {
@@ -459,7 +481,7 @@ class RemoteRepository @Inject constructor(
             
             val created = when (conn.protocol) {
                 RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
-                RemoteProtocol.FTP -> FtpSyncClient()
+                RemoteProtocol.FTP -> ftpClientFor(conn.host, conn.port)
             }
             client = created
             val auth = resolveAuth(connEntity)

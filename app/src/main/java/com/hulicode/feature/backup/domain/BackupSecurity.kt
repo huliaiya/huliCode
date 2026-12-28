@@ -959,33 +959,57 @@ object BackupSecurity {
      * hooks 在 git 操作时自动执行，备份导出不带、还原不写，
      * 否则恶意备份/明文备份可借 hooks 在还原后执行任意命令。
      */
-    fun isGitHooksPath(parts: List<String>): Boolean =
-        parts.windowed(2).any { it[0] == ".git" && it[1] == "hooks" } ||
-            parts.windowed(4).any { it[0] == ".git" && it[1] == "modules" && it[3] == "hooks" }
+    fun isGitHooksPath(parts: List<String>): Boolean {
+        val gitIndex = parts.indexOf(".git")
+        if (gitIndex < 0) return false
+        val rel = parts.drop(gitIndex + 1)
+        return rel.firstOrNull() == "hooks" ||
+            // 子模块（含嵌套子模块）与 worktree gitdir 下的 hooks。
+            rel.windowed(3).any {
+                (it[0] == "modules" || it[0] == "worktrees") && it[2] == "hooks"
+            }
+    }
 
-    /** 工作区相对路径是否为 git 配置文件（`.git/config`、子模块 config、worktree config）。 */
+    /**
+     * 工作区相对路径是否为 git 配置文件：`.git/config`、
+     * `.git/config.worktree`、子模块 `.git/modules/<name>/config`
+     * （含嵌套子模块）、worktree 专属
+     * `.git/worktrees/<name>/config.worktree`（及子模块下的 worktree）。
+     * 此前不认 worktree config，还原时其命令键不净化直接落盘。
+     */
     fun isGitConfigPath(parts: List<String>): Boolean {
         val name = parts.lastOrNull() ?: return false
         if (name != "config" && name != "config.worktree") return false
-        return parts.dropLast(1).lastOrNull() == ".git" ||
-            parts.windowed(3).any { it[0] == ".git" && it[1] == "modules" }
+        val gitIndex = parts.indexOf(".git")
+        if (gitIndex < 0) return false
+        val rel = parts.drop(gitIndex + 1).dropLast(1)
+        return when {
+            rel.isEmpty() -> true
+            // modules/<name>(/modules/<name>)* 任意层级子模块 gitdir。
+            rel.size % 2 == 0 && rel.filterIndexed { i, _ -> i % 2 == 0 }
+                .all { it == "modules" } -> true
+            // worktrees/<name>，或 modules/<name>/worktrees/<name>。
+            rel.size >= 2 && rel[rel.size - 2] == "worktrees" -> true
+            else -> false
+        }
     }
 
     /**
      * 指向工作区外的 git 指针文件：`.git` gitdir 指针、`.git/commondir`、
-     * `.git/worktrees/<name>/gitdir`、对象库 alternates（可让 git 读外部对象库）。
-     * 导出不带、还原不写。
+     * `.git/worktrees/<name>/gitdir` 与 `commondir`、子模块 gitdir 下的
+     * `commondir`、对象库 alternates（可让 git 读外部对象库，含嵌套
+     * 子模块）。导出不带、还原不写。
      */
     fun isGitDirPointerPath(parts: List<String>): Boolean {
         if (parts.lastOrNull() == ".git") return true
         val gitIndex = parts.indexOf(".git")
         if (gitIndex < 0) return false
         val rel = parts.drop(gitIndex + 1)
-        return rel == listOf("commondir") ||
-            rel == listOf("objects", "info", "alternates") ||
+        return rel.lastOrNull() == "commondir" ||
+            rel.takeLast(3) == listOf("objects", "info", "alternates") ||
             (rel.size == 3 && rel[0] == "worktrees" && rel[2] == "gitdir") ||
-            (rel.size >= 5 && rel[0] == "modules" &&
-                rel.takeLast(3) == listOf("objects", "info", "alternates"))
+            (rel.size >= 4 && rel[rel.size - 4] == "worktrees" &&
+                rel.lastOrNull() == "gitdir")
     }
 
     /**
@@ -1009,8 +1033,10 @@ object BackupSecurity {
     }
 
     private val BARE_SECRET_PATTERNS = listOf(
-        // 中文/口语形态的裸密码：密码：xxx、口令是 xxx、password is xxx。
-        Regex("(?i)(?:密码|口令|密钥|令牌|password|passwd|pwd|secret|token)\\s*(?:是|为|:|：|=)\\s*\\S{4,}"),
+        // 中文/口语形态的裸密码：密码：xxx、口令是 xxx、password is xxx；
+        // 含「登录密码/账号密码」前缀、全角空格、引号包裹与无连接词形态
+        // （密码 abc123 / 密码：【abc】），此前只认 是/为/:/：/= 连接。
+        Regex("(?i)(?:登录密码|账号密码|账户密码|密码|口令|密钥|令牌|password|passwd|pwd|secret|token)(?:[\\s\\u3000]*(?:是|为|:|：|=)[\\s\\u3000]*|[\\s\\u3000]+)[「【\\"'‘“]?\\S{4,}"),
         // 连接串形态：scheme://user:pass@host（LogRedactor 只覆盖 http/https）。
         Regex("(?i)\\b(?:postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|amqp|ftp|ssh)://[^\\s/@:]+:[^\\s/@]+@"),
         // AWS secret access key 形态：40 字符 base64 且邻近 aws 关键词。
@@ -1024,61 +1050,141 @@ object BackupSecurity {
      * 裸高熵/无上下文的短密码在原理上无法可靠识别，残留靠明文备份
      * 本身要求可信位置兜底；这里堵住可识别的常见形态。
      */
-    fun containsPlaintextSecret(text: String): Boolean =
-        com.hulicode.core.util.LogRedactor.redactInlineSecrets(text) != text ||
-            BARE_SECRET_PATTERNS.any { it.containsMatchIn(text) }
+    fun containsPlaintextSecret(text: String): Boolean {
+        // UTF-16LE/BE 文本按 ISO-8859-1 读入时 ASCII 字符间夹 NUL，
+        // 去 NUL 后再扫一遍（中文 UTF-16 由扫描器按 UTF-16 解码兜底，
+        // 见 PlaintextSecretScanner）。
+        val normalized = if ('\u0000' in text) text.replace("\u0000", "") else text
+        return com.hulicode.core.util.LogRedactor.redactInlineSecrets(normalized) != normalized ||
+            BARE_SECRET_PATTERNS.any { it.containsMatchIn(normalized) }
+    }
 
     /**
-     * 净化 `.git/config`：远程 URL 的 userinfo/令牌剥离（明文与自动备份
-     * 不得带 token），可执行命令的键整段丢弃（core.hooksPath/fsmonitor/
-     * sshCommand/gitProxy/pager、credential.helper、include.path、
-     * protocol.ext、http.extraHeader、url.insteadOf 重定向等）。
+     * 净化 `.git/config`（含 `config.worktree`、子模块 config）：远程
+     * URL 的 userinfo/令牌剥离（明文与自动备份不得带 token），可执行
+     * 命令/重定向的键整段丢弃——credential/include/url/protocol/alias/
+     * pager/difftool/mergetool 整段，filter 段只留已知安全 git-lfs 值，
+     * 其余段按段丢危险键（core.hooksPath/fsmonitor/sshCommand/worktree、
+     * http.proxy/extraHeader/cookieFile/ssl*、remote.*.proxy/vcs/
+     * uploadPack/receivePack、branch.*.mergeoptions、pull.twohead、
+     * gpg.*.program/defaultKeyCommand、interactive.diffFilter、
+     * submodule.*.update=!命令、log.showSignature 等）。
      * 保留 remote/branch/user 等无害配置，仓库还原后仍可直接使用，
      * 只是远程地址不带凭据、需经凭据系统重新鉴权。
+     * 被丢键的续行（行尾 `\`）一并丢弃，防续行残留拼成新键注入。
      */
     fun sanitizeGitConfig(content: String): String {
-        val dangerousSections = setOf("credential", "include", "includeif", "url", "protocol")
-        val dangerousKeys = setOf(
-            "hookspath", "fsmonitor", "sshcommand", "gitproxy", "pager", "editor",
-            "askpass", "extraheader", "proxy", "sslkey", "sslcert", "sslcainfo",
-            "helper", "path", "insteadof", "pushinsteadof", "command",
-            "program", "textconv", "driver", "worktree", "commondir"
+        val droppedSections = setOf(
+            "credential", "include", "includeif", "url", "protocol",
+            "alias", "pager", "difftool", "mergetool"
+        )
+        // 任意段都丢的执行键（diff.textconv/filter.clean/gpg.program 等）。
+        val execKeys = setOf(
+            "command", "textconv", "driver", "program", "editor", "askpass",
+            "pager", "sshcommand", "fsmonitor", "hookspath", "gitproxy",
+            "difffilter", "defaultkeycommand", "uploadpack", "receivepack",
+            "packobjectshook", "alternaterefscommand", "extraheader",
+            "cookiefile", "mergeoptions", "twohead", "octopus", "vcs",
+            "helper", "insteadof", "pushinsteadof", "showsignature",
+            "allowedSignersfile".lowercase()
+        )
+        // 按段丢的危险键：同名无害键在其它段保留（如 submodule.path）。
+        val sectionDangerousKeys: Map<String, Set<String>> = mapOf(
+            "core" to setOf(
+                "worktree", "commondir", "attributesfile", "excludesfile",
+                "gitdir", "alternates"
+            ),
+            "http" to setOf(
+                "proxy", "sslverify", "sslcainfo", "sslcapath", "sslcert",
+                "sslkey", "savecookies", "pinnedpubkey", "proxyauthmethod",
+                "sslcertpasswordprotected"
+            ),
+            "https" to setOf(
+                "proxy", "sslverify", "sslcainfo", "sslcapath", "sslcert",
+                "sslkey", "savecookies", "pinnedpubkey", "proxyauthmethod",
+                "sslcertpasswordprotected"
+            ),
+            "remote" to setOf("proxy", "promisor", "partialclonefilter"),
+            "merge" to setOf("tool", "guitool", "default"),
+            "diff" to setOf("external", "tool", "guitool"),
+            "submodule" to setOf("recurse"),
+            "fetch" to setOf("recursesubmodules"),
+            "push" to setOf("recursesubmodules")
         )
         val result = StringBuilder()
         var section = ""
+        var subsection = ""
         var sectionDropped = false
+        var sectionHeaderPending: String? = null
+        var droppingContinuation = false
+        fun emitHeaderIfPending() {
+            sectionHeaderPending?.let { result.append(it).append('\n') }
+            sectionHeaderPending = null
+        }
         for (rawLine in content.lineSequence()) {
             val line = rawLine.trim()
-            if (line.startsWith("[") && line.contains(']')) {
-                section = line.substring(1, line.indexOf(']'))
-                    .substringBefore(' ').substringBefore('"').trim().lowercase()
-                sectionDropped = section in dangerousSections
-                if (!sectionDropped) result.append(rawLine).append('\n')
+            if (droppingContinuation) {
+                droppingContinuation = line.endsWith("\\")
                 continue
             }
-            if (sectionDropped) continue
+            if (line.startsWith("[") && line.contains(']')) {
+                val header = line.substring(1, line.indexOf(']'))
+                section = header.substringBefore(' ').substringBefore('"')
+                    .trim().lowercase()
+                subsection = header.substringAfter('"', "")
+                    .substringBefore('"').lowercase()
+                // filter 段只可能留已知安全 LFS 值，表头延迟到首个保留键。
+                sectionDropped = section in droppedSections
+                sectionHeaderPending = if (sectionDropped) null else rawLine
+                continue
+            }
+            if (sectionDropped) {
+                droppingContinuation = line.endsWith("\\")
+                continue
+            }
             if (line.isEmpty() || line.startsWith("#") || line.startsWith(";")) {
+                emitHeaderIfPending()
                 result.append(rawLine).append('\n')
                 continue
             }
             val eq = line.indexOf('=')
             val key = (if (eq >= 0) line.substring(0, eq) else line).trim().lowercase()
-            // 可执行命令的键在任何段都丢（diff.textconv/filter.clean/gpg.program 等）；
-            // 其余危险键只在 core/http 等段丢，避免误伤 submodule.path 等无害同名键。
-            val execKeys = setOf("command", "textconv", "driver", "program", "editor", "askpass", "pager", "sshcommand", "fsmonitor", "hookspath")
-            if (key in execKeys) continue
-            if (key in dangerousKeys && section in setOf("core", "http", "https", "transfer")) {
+            val value = if (eq >= 0) line.substring(eq + 1).trim() else ""
+            val drop = when {
+                section == "filter" -> !isKnownSafeLfsFilter(subsection, key, value)
+                key in execKeys -> true
+                key in (sectionDangerousKeys[section] ?: emptySet()) -> true
+                // submodule.<name>.update = !<command> 还原后更新子模块即执行。
+                section == "submodule" && key == "update" && value.startsWith("!") -> true
+                else -> false
+            }
+            if (drop) {
+                droppingContinuation = line.endsWith("\\")
                 continue
             }
+            emitHeaderIfPending()
             if (eq >= 0 && (key == "url" || key == "pushurl")) {
-                val value = line.substring(eq + 1).trim()
                 result.append(rawLine.substringBefore('=')).append("= ")
                     .append(stripUrlSecrets(value)).append('\n')
                 continue
             }
             result.append(rawLine).append('\n')
         }
+        // 末段全部键被丢时不输出空表头；有保留键时表头已随首键输出。
         return result.toString()
+    }
+
+    /** git-lfs 标准 filter 值（与 GitCommandGuard 同一口径）净化时保留。 */
+    private fun isKnownSafeLfsFilter(subsection: String, key: String, value: String): Boolean {
+        if (subsection != "lfs") return false
+        val normalized = value.trim().replace(Regex("\\s+"), " ")
+        return when (key) {
+            "clean" -> normalized == "git-lfs clean -- %f"
+            "smudge" -> normalized == "git-lfs smudge -- %f"
+            "process" -> normalized == "git-lfs filter-process"
+            "required" -> normalized.lowercase() in setOf("true", "false")
+            else -> false
+        }
     }
 
     /** 还原的 MCP 一律禁用：stdio command 不得因还原备份被自动执行，用户手动启用。 */

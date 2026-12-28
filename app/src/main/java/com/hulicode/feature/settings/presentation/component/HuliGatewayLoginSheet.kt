@@ -633,15 +633,24 @@ internal fun HuliGatewayAccountContent(
         errorText = null
         scope.launch {
             try {
-                val cooldownSeconds = client.requestEmailCode(target)
+                val sendResult = client.requestEmailCode(target)
                 codeSent = true
                 emailCooldownFor = target
                 emailCooldownUntilMs =
-                    System.currentTimeMillis() + cooldownSeconds * 1000L
+                    System.currentTimeMillis() + sendResult.cooldownSeconds * 1000L
+                // 撞冷却未确认发码（邮件可能失败）：不报已发送，
+                // 提示如未收到等冷却结束再重试；仍允许先填可能收到的码。
                 Toast.makeText(
                     context,
-                    context.getString(R.string.huli_gateway_code_sent, target),
-                    Toast.LENGTH_SHORT
+                    if (sendResult.sentConfirmed) {
+                        context.getString(R.string.huli_gateway_code_sent, target)
+                    } else {
+                        context.getString(
+                            R.string.huli_gateway_code_cooldown_unconfirmed,
+                            sendResult.cooldownSeconds
+                        )
+                    },
+                    Toast.LENGTH_LONG
                 ).show()
             } catch (e: CancellationException) {
                 throw e
@@ -710,10 +719,18 @@ internal fun HuliGatewayAccountContent(
                     bindCooldownFor = target
                     bindCooldownUntilMs = System.currentTimeMillis() +
                         sendResult.cooldownSeconds * 1000L
+                    // 同登录发码：撞冷却未确认时不报已发送。
                     Toast.makeText(
                         context,
-                        context.getString(R.string.huli_gateway_code_sent, target),
-                        Toast.LENGTH_SHORT
+                        if (sendResult.sentConfirmed) {
+                            context.getString(R.string.huli_gateway_code_sent, target)
+                        } else {
+                            context.getString(
+                                R.string.huli_gateway_code_cooldown_unconfirmed,
+                                sendResult.cooldownSeconds
+                            )
+                        },
+                        Toast.LENGTH_LONG
                     ).show()
                 }
             } catch (e: CancellationException) {

@@ -12,6 +12,12 @@
 --        ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
 --        ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
 --        ALTER TABLE email_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login';
+--        ALTER TABLE email_codes ADD COLUMN consumed_request_hash TEXT;
+--      consumed_request_hash 是新代码必填列（验码幂等重放凭据哈希）：
+--      存量库漏补且 ALLOW_AUTO_MIGRATION=false（默认）时，部署后
+--      业务接口全站 503 migration_required，直到手动补列。SQLite
+--      无 ADD COLUMN IF NOT EXISTS，重复执行报 duplicate column
+--      可忽略；补列后 /health 约 1 秒内恢复（未就绪缓存短）。
 --      bind_requests / email_codes 表还不存在时跳过对应条，schema.sql
 --      建表已含该列。purpose 列补上后还须换唯一索引（旧索引只按 email，
 --      登录码与绑邮箱码会互相失效）：
@@ -27,10 +33,14 @@
 --        UPDATE email_codes SET consumed_at = strftime('%s','now') * 1000
 --         WHERE consumed_at IS NULL;
 --      再重跑本文件（当时未用的验证码失效，用户重新获取即可）。
---   4. 设置 EMAIL_CODE_PEPPER 与 GITHUB_OAUTH_CLIENT_SECRET 两个 secret
---      （后者缺失时 GitHub 登录 fail-closed、/health ok=false）、显式
---      填写 ALLOWED_MODELS，部署后 curl /health 确认 ok=true 且
---      email_canonical_missing=0，再自己 GitHub 登录一次确认不误杀。
+--   4. 设置 EMAIL_CODE_PEPPER（至少 32 位高熵随机串，弱 pepper
+--      /health 不放量、业务 503）与 GITHUB_OAUTH_CLIENT_SECRET
+--      两个 secret（后者缺失时 GitHub 登录 fail-closed、/health
+--      ok=false）、显式填写 ALLOWED_MODELS，后台表（本文件下半）
+--      必须建齐（表缺失时开关 fail-closed 关闭），部署后 curl
+--      /health 确认 ok=true 且 email_canonical_missing=0、
+--      admin_settings_ready=true、admin_password_hash_legacy_override
+--      =false，再自己 GitHub 登录一次确认不误杀。
 -- email_codes.code_hash 为 v2 加盐格式存于原字段（v2:<salt>:<hash>），无需改表；
 -- 部署前已发出的旧码最长 10 分钟内仍可校验，之后自然过期。
 
@@ -193,10 +203,12 @@ CREATE INDEX IF NOT EXISTS idx_chat_in_flight_account_expires
 CREATE INDEX IF NOT EXISTS idx_chat_in_flight_expires
   ON chat_in_flight(expires_at);
 
--- ===== 管理后台（可选表：故意不进代码强制迁移清单） =====
--- 已加入代码在线自动迁移，部署后首次请求幂等建齐；万一建表失败，
--- 业务接口回退 env 默认照常运行，只有 /admin 写操作提示手动跑本文件。
--- 启用后台还需设置 secret ADMIN_TOKEN（见 README「管理后台」）。
+-- ===== 管理后台表（部署前必须建齐） =====
+-- 不进代码 REQUIRED_TABLES，但在 ALLOW_AUTO_MIGRATION=false
+-- （默认）时表缺失会让设置 hard degraded：注册/模型/对话开关
+-- fail-closed 关闭、停用判定 503、/health 不放量，绝不回退 env
+-- 重新开放。存量设置值损坏同样 fail-closed。启用后台还需按
+-- README「管理后台」设置 secret（哈希/会话 secret 只走 secret）。
 
 -- 后台设置覆盖层：key 见代码 ADMIN_NUMERIC_SETTINGS / allowed_models /
 -- chat_enabled，value 为文本；删行即回退 wrangler.toml/env 默认值。
@@ -261,6 +273,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_email_canonical
 -- ALTER TABLE accounts ADD COLUMN email_canonical TEXT;
 -- ALTER TABLE bind_requests ADD COLUMN confirm_nonce TEXT;
 -- ALTER TABLE email_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login';
+-- ALTER TABLE email_codes ADD COLUMN consumed_request_hash TEXT;
 -- DROP INDEX IF EXISTS idx_email_codes_one_active; -- 再跑本文件重建 (email, purpose) 索引
 -- 回填规范化邮箱（与代码 canonicalEmail 同规则：域名剥单个尾点；仅已知
 -- 支持子地址的域名剥 +tag；googlemail->gmail、gmail 去点号；先用

@@ -344,6 +344,8 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             .map { it.id }.filter { it !in providerSnapshotIds }
         if (addedProviders.isNotEmpty()) aiProviderDao.deleteProviders(addedProviders)
         aiProviderDao.insertAllProviders(snapshot.providers)
+        // 回滚后并发上限回到快照口径，不留恢复写入的权威值。
+        syncConcurrencyLimitsFromDb()
     }
     rollbackSection("远程连接") {
         val connectionSnapshotIds = snapshot.remoteConnections.map { it.id }.toSet()
@@ -1210,6 +1212,9 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         }
         val entities = providers.map { it.toEntity(aiProviderDao.getProviderById(it.id)) }
         if (entities.isNotEmpty()) aiProviderDao.insertAllProviders(entities)
+        // 恢复直写 DAO 不经 saveProvider：并发上限立即同步回限流器，
+        // 否则权威上限仍是恢复前的值与恢复后配置脱节。
+        syncConcurrencyLimitsFromDb()
         restoredProviders = entities.map { it.id }.distinct().size
     }
     restoreStage = context.getString(R.string.backup_restore_stage_remote)

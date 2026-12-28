@@ -2,15 +2,21 @@ name = "huli-gateway"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 workers_dev = true
-# 自有域名入口：workers.dev 在部分移动网络会被重置，App 优先走此域名、workers.dev 兜底。
+# 双入口：自有域名 + workers.dev 兜底（部分移动网络会重置
+# workers.dev，App 优先走自有域名）。面板 WAF / Rate Limiting
+# 规则按 hostname 生效时两个入口都要配，只配自有域名挡不住
+# 直打 workers.dev；同时开 Always Use HTTPS（代码也拒绝 http）。
 routes = [{ pattern = "gateway.huliaiya.icu", custom_domain = true }]
 
 # 非敏感配置可直接写在这里；密钥请用 wrangler secret put 设置，不要写进仓库。
+# 注意：部署时 [vars] 会覆盖面板同名变量，部署前逐项对账
+# （ALLOWED_MODELS/开关/限额/Turnstile 清单等，见 README）。
 # 密钥清单：
 #   UPSTREAM_API_KEY       上游 API 密钥（必填）
 #   MAIL_API_KEY           邮件服务密钥（邮箱登录必填）
-#   EMAIL_CODE_PEPPER      验证码哈希 pepper（必填：未设置时业务接口
-#                          503 gateway_not_ready，不只 /health 标示；
+#   EMAIL_CODE_PEPPER      验证码哈希 pepper（必填且至少 32 位高熵
+#                          随机串：未设置或太弱时业务接口 503
+#                          gateway_not_ready、/health 不放量；
 #                          轮换时把旧值放 EMAIL_CODE_PEPPER_PREVIOUS
 #                          保留至少 2 天，已发验证码与释放邮箱墓碑
 #                          按新旧两代 pepper 都能校验/消费）
@@ -18,15 +24,20 @@ routes = [{ pattern = "gateway.huliaiya.icu", custom_domain = true }]
 #   AUDIT_HASH_PEPPER[_PREVIOUS] 审计/限流键哈希 pepper（可选，缺省
 #                          用 EMAIL_CODE_PEPPER）
 #   TURNSTILE_SECRET_KEY   Turnstile secret（可选；配置后发码/GitHub 登录必须带
-#                          turnstile_token，App 支持传 token 前不要配置，见 README）
+#                          turnstile_token，App 支持传 token 前严禁配置，
+#                          误配会让现有 App 登录全挂，见 README）
 #   ADMIN_TOKEN            管理后台 /admin 登录令牌（可选，与账号密码
-#                          登录可同时用：至少 32 位随机串）
+#                          登录可同时用：至少 32 位高熵随机串）
 #   ADMIN_PASSWORD_HASH    后台密码 PBKDF2 哈希（账号密码登录必填，
-#                          只用 secret 设置，哈希绝不进仓库；旧名
-#                          ADMIN_PASSWORD_HASH_OVERRIDE 仍可读）
+#                          只用 secret 设置，哈希绝不进仓库。旧名
+#                          ADMIN_PASSWORD_HASH_OVERRIDE 曾进公开 git
+#                          历史：残留该 secret 时密码登录 fail-closed
+#                          且 /health 不放量，必须换新密码+新哈希、
+#                          删旧名并同轮换会话 secret，见 README）
 #   ADMIN_SESSION_SECRET   后台会话签名独立 secret（账号密码登录必填，
-#                          至少 32 位随机串；未配时密码登录 fail-closed，
-#                          轮换即作废全部已签发后台会话）
+#                          至少 32 位高熵随机串；未配/太弱时密码登录
+#                          fail-closed，轮换即作废全部已签发会话；
+#                          只换密码哈希也作废会话）
 #   GITHUB_OAUTH_CLIENT_SECRET  GitHub OAuth client secret（GitHub 登录
 #                          必填：audience 默认强制校验，未配置时 GitHub
 #                          登录 503 github_audience_not_configured
@@ -112,9 +123,11 @@ REQUIRE_GITHUB_AUDIENCE = "true"
 REQUIRE_BIND_CONFIRM_REPROOF = "false"
 # 管理后台账号密码登录：账号名可写在这里；密码 PBKDF2-SHA256 哈希
 # 与会话 secret 只用 wrangler secret put 设置（见文件头清单），
-# 绝不写进本文件/仓库。部署本版前必须先配 ADMIN_PASSWORD_HASH
-# （建议同时轮换管理员密码）与 ADMIN_SESSION_SECRET，否则账号
-# 密码登录 fail-closed（旧会话全部作废，需重新登录）。
+# 绝不写进本文件/仓库。部署本版前必须换新管理员密码+新哈希写入
+# ADMIN_PASSWORD_HASH、删除旧名 ADMIN_PASSWORD_HASH_OVERRIDE
+# 并同轮换 ADMIN_SESSION_SECRET（旧哈希曾进公开 git 历史，
+# 步骤见 README「旧密码哈希轮换」），否则账号密码登录
+# fail-closed、/health 不放量（旧会话全部作废，需重新登录）。
 ADMIN_USERNAME = "huli"
 # 管理后台管理员账号白名单（可选，与账号密码 / ADMIN_TOKEN 可同时用）：
 # 填管理员自己的邮箱 / GitHub 数字 id（逗号分隔），该账号在 App 登录后
@@ -138,7 +151,9 @@ MODEL_AUTO_SYNC_ENABLED = "false"
 MODELS_ENABLED = "true"
 
 # 在线自动迁移 DDL 开关：默认 "false"（未鉴权请求不能触发 DDL，
-# 部署前先跑 schema.sql）；需要自愈补表时临时改 "true" 部署、
+# 存量库部署前必须先手动 ALTER 补列（含 email_codes.
+# consumed_request_hash）并跑 schema.sql，否则全站 503
+# migration_required）；需要自愈补表时临时改 "true" 部署、
 # 迁移完成后改回 "false"。
 ALLOW_AUTO_MIGRATION = "false"
 

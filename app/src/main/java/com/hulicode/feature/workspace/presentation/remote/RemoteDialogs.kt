@@ -219,6 +219,9 @@ fun AddRemoteConnectionDialog(
     pendingHostKey: PendingHostKeyConfirmation? = null,
     onConfirmHostKey: () -> Unit = {},
     onRejectHostKey: () -> Unit = {},
+    pendingFtpPlaintext: PendingFtpPlaintextConfirmation? = null,
+    onConfirmFtpPlaintext: () -> Unit = {},
+    onRejectFtpPlaintext: () -> Unit = {},
     onDismiss: () -> Unit,
     onAdd: (String, String, String, String, RemoteAuth, RemoteProtocol, (Boolean, String?) -> Unit) -> Unit,
     onTestConnection: (String, String, String, RemoteAuth, RemoteProtocol, (Boolean, String) -> Unit) -> Unit
@@ -551,6 +554,40 @@ fun AddRemoteConnectionDialog(
                     onReject = {
                         onRejectHostKey()
                         isTesting = false
+                    }
+                )
+            }
+
+            // 局域网 FTP 明文降级确认：服务器不支持 FTPS 时由测试连通性触发，
+            // 用户明确确认前不发送口令。
+            pendingFtpPlaintext?.let { pending ->
+                AlertDialog(
+                    onDismissRequest = {
+                        onRejectFtpPlaintext()
+                        isTesting = false
+                    },
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    title = { Text(stringResource(R.string.remote_ftp_plaintext_title)) },
+                    text = {
+                        Text(
+                            stringResource(
+                                R.string.remote_ftp_plaintext_message,
+                                pending.host, pending.port
+                            )
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = onConfirmFtpPlaintext) {
+                            Text(stringResource(R.string.remote_ftp_plaintext_confirm))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            onRejectFtpPlaintext()
+                            isTesting = false
+                        }) {
+                            Text(stringResource(R.string.common_cancel))
+                        }
                     }
                 )
             }

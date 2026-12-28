@@ -9,12 +9,15 @@ class ProviderPresetLibraryTest {
     private fun preset(
         id: String = "hulicode",
         baseUrl: String = "https://aiapi.huliaiya.icu",
-        websiteUrl: String? = null
+        websiteUrl: String? = null,
+        type: String = "OPENAI",
+        models: List<String> = emptyList()
     ) = ProviderPreset(
         id = id,
         name = "Huli公益站",
-        type = "OPENAI",
+        type = type,
         baseUrl = baseUrl,
+        models = models,
         isRecommended = true,
         websiteUrl = websiteUrl
     )
@@ -59,5 +62,35 @@ class ProviderPresetLibraryTest {
         )
         assertEquals(1, result.size)
         assertEquals(null, result[0].websiteUrl)
+    }
+
+    @Test
+    fun sanitize_pinsPortPathTypeAndModels() {
+        // 端口/路径/type 任一偏离钉扎表整条丢弃；未钉扎模型被剥掉。
+        assertTrue(
+            ProviderPresetLibrary.sanitize(
+                listOf(preset(baseUrl = "https://aiapi.huliaiya.icu:8443"))
+            ).isEmpty()
+        )
+        assertTrue(
+            ProviderPresetLibrary.sanitize(
+                listOf(preset(baseUrl = "https://aiapi.huliaiya.icu/v1"))
+            ).isEmpty()
+        )
+        assertTrue(
+            ProviderPresetLibrary.sanitize(listOf(preset(type = "ANTHROPIC"))).isEmpty()
+        )
+        val withModels = ProviderPresetLibrary.sanitize(
+            listOf(preset(models = listOf("injected-model")))
+        )
+        assertEquals(1, withModels.size)
+        assertTrue(withModels[0].models.isEmpty())
+        // 显式 443 与根路径仍放行。
+        assertEquals(
+            1,
+            ProviderPresetLibrary.sanitize(
+                listOf(preset(baseUrl = "https://aiapi.huliaiya.icu:443/"))
+            ).size
+        )
     }
 }

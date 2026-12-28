@@ -181,4 +181,68 @@ class ProviderRequestConcurrencyLimiterTest {
         testScheduler.advanceTimeBy(10_000)
         assertEquals("ok", first.await())
     }
+
+    @Test
+    fun replaceAuthoritativeLimitsSyncsRestoredConfigAndAdmitsWaiters() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        limiter.updateLimit("provider-a", 1)
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                releaseFirst.await()
+            }
+        }
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                secondEntered.complete(Unit)
+            }
+        }
+        assertFalse(secondEntered.isCompleted)
+        // 备份恢复把上限调高到 2：全量同步后排队者立即放行，
+        // 不等当前请求结束，也不被恢复前的权威值压住。
+        limiter.replaceAuthoritativeLimits(mapOf("provider-a" to 2))
+        assertTrue(secondEntered.isCompleted)
+        releaseFirst.complete(Unit)
+        first.await()
+        second.await()
+    }
+
+    @Test
+    fun replaceAuthoritativeLimitsClearsRemovedProviderAndRemoveLimitForgets() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        limiter.updateLimit("provider-a", 1)
+        // 恢复后 provider-a 已不在库里：权威值清除，新快照上限生效。
+        limiter.replaceAuthoritativeLimits(emptyMap())
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 2) {
+                releaseFirst.await()
+            }
+        }
+        limiter.withPermit("provider-a", maxConcurrentRequests = 2) {
+            secondEntered.complete(Unit)
+        }
+        assertTrue(secondEntered.isCompleted)
+        releaseFirst.complete(Unit)
+        first.await()
+
+        // 删除供应商清权威值：同 id 重建不继承旧上限 1。
+        limiter.updateLimit("provider-b", 1)
+        limiter.removeLimit("provider-b")
+        val releaseB = CompletableDeferred<Unit>()
+        val secondBEntered = CompletableDeferred<Unit>()
+        val firstB = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-b", maxConcurrentRequests = 2) {
+                releaseB.await()
+            }
+        }
+        limiter.withPermit("provider-b", maxConcurrentRequests = 2) {
+            secondBEntered.complete(Unit)
+        }
+        assertTrue(secondBEntered.isCompleted)
+        releaseB.complete(Unit)
+        firstB.await()
+    }
 }

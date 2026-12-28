@@ -87,19 +87,59 @@ fun Throwable.isRecoverableInvalidParamsError(): Boolean {
 /**
  * new-api 类网关把上游非 2xx 响应包装成的 opaque 错误，如
  * `HTTP 400: openai_error (code=bad_response_status_code)`：上游错误体不可读、
- * 网关只透传状态码并给出该 code，message 甚至只是 `openai_error`，不指出任何
- * 具体参数。这与「参数真的写错」的确定性 400 不同——多为上游渠道瞬时故障/
- * 线路拒绝，原样退避重发常能恢复；此前按普通 400 快速失败，整轮直接中断、
- * 一次都不重试。按网关类瞬时错误处理：退避至少 5 秒起、按用户配置次数重试，
- * 大上下文时先原样试阶段预算、仍失败再逐级瘦身（见 RetryPolicy 的网关口径）。
+ * 网关只透传状态码（放在 param 里）并给出该 code，message 甚至只是
+ * `openai_error`，不指出任何具体参数。
  *
- * 识别必须同时满足：命中 `bad_response_status_code`（或其文案形态
- * `bad response status code`）、状态确为 400（或流内同名错误码、无其它 4xx）、
- * param 为空/缺失/纯数字（new-api 用 param 透传上游状态码）；param 指出具体
- * 参数、或状态是 401/403/404/429 等另有专属处理（切 Key/限流）的，一律不算，
- * 不被这条口径带偏。已吐字后仍不重发（结构化错误口径不变）。
+ * 透传的上游状态码决定分流，不能一律当网关瞬时错误原样重发（坏 Key 会被
+ * 反复重发、永不切 Key）：
+ * - param 为 401/403/402 → 鉴权/权限/计费类，走多 Key 切换（见
+ *   [Throwable.isKeySwitchFailure] 对 [badResponseUpstreamStatusCode] 的识别），
+ *   无 Key 可切时 403 按普通 403 退避、401/402 确定性快速失败；
+ * - param 为 429 → 限流，走切 Key / 限流退避；
+ * - param 为其它 4xx（404/422 等）→ 确定性客户端错误，快速失败；
+ * - param 缺失/为空、为 400、408 或 5xx → 上游渠道瞬时故障/线路拒绝，
+ *   按网关类瞬时错误退避重发（至少 5 秒起、按用户配置次数，大上下文时
+ *   先原样试阶段预算、仍失败再逐级瘦身，见 RetryPolicy 的网关口径）。
+ *
+ * 本函数只判最后一类。识别必须同时满足：命中 `bad_response_status_code`
+ * （或文案形态 `bad response status code`）、外层状态确为 400（或流内同名
+ * 错误码、无其它 4xx）、param 为空/缺失/纯数字；param 指出具体参数、
+ * 或外层状态本身是 401/403/404/429 等另有专属处理的，一律不算。
+ * 已吐字后仍不重发（结构化错误口径不变）。
  */
 fun Throwable.isBadResponseStatusCodeError(): Boolean {
+    val upstream = badResponseUpstreamStatusCode()
+    if (upstream != null) {
+        return upstream == 400 || upstream == 408 || upstream >= 500
+    }
+    return hasBadResponseWrapper()
+}
+
+/**
+ * 解析 bad_response_status_code 包装里透传的上游状态码：new-api 把上游
+ * 状态码放在 param（纯数字）里，部分形态写在文案 `bad response status
+ * code 401` 里。不是该包装、param 指出具体参数、或 param 缺失/为空时
+ * 返回 null（上游码未知，按网关瞬时错误口径处理，见上）。
+ */
+fun Throwable.badResponseUpstreamStatusCode(): Int? {
+    if (!hasBadResponseWrapper()) return null
+    val text = providerErrorText()
+    val paramCodes = PARAM_VALUE_REGEX.findAll(text).mapNotNull { match ->
+        match.groupValues[1].trim().trim('"', '\'', ',', ')', ']', '}')
+            .toIntOrNull()?.takeIf { it in 400..599 }
+    }.toList()
+    // 多个数字 param 时取第一个非 400 的：400 可能只是外层包装码回显，
+    // 真正的上游码（如 401）不能被它盖住。
+    paramCodes.firstOrNull { it != 400 }?.let { return it }
+    Regex("""bad response status code\s*(\d{3})\b""").find(text)
+        ?.groupValues?.get(1)?.toIntOrNull()
+        ?.takeIf { it in 400..599 }
+        ?.let { return it }
+    return paramCodes.firstOrNull()
+}
+
+/** 是否确为 bad_response_status_code 的 400 包装形态（不看上游码分流）。 */
+private fun Throwable.hasBadResponseWrapper(): Boolean {
     if (isConversationBlocked(this)) return false
     if (isContextOverflowError(this)) return false
     if (isMultimodalNotEnabledError() || maxOutputTokensLimitFromError() != null) return false
@@ -137,7 +177,7 @@ fun Throwable.isBadResponseStatusCodeError(): Boolean {
     if (!codeHit) return false
     val has400 = 400 in statuses ||
         Regex("""\bhttp\s*400\b""").containsMatchIn(text) ||
-        Regex("""bad response status code\s*400\b""").containsMatchIn(text)
+        Regex("""bad response status code\s*\d{3}\b""").containsMatchIn(text)
     if (!has400 && !streamCodeHit) return false
     // param 指出具体参数即确定性参数错；纯数字是网关透传的上游状态码，放行。
     val paramValues = PARAM_VALUE_REGEX.findAll(text).map { match ->
@@ -147,6 +187,72 @@ fun Throwable.isBadResponseStatusCodeError(): Boolean {
         it.isNotEmpty() && it != "null" && it != "none" && it.toIntOrNull() == null
     }
 }
+
+/**
+ * HTTP 403 且响应体明确给出鉴权/参数类确定性错误，如
+ * `HTTP 403: {"error":{"code":"invalid_api_key",...}}`、
+ * `invalid_request_error` 且 param 指出具体参数、模型不存在等。
+ *
+ * 普通 403（WAF/风控/线路拒绝、无明确证据）保留切 Key + 退避重试口径；
+ * 但响应体已经明说 Key 无效/参数错时，同 Key 原样重发必然同样失败，
+ * 切完 Key 仍失败就应快速失败，不再按用户次数反复烧额度。
+ * 余额/额度类 403（可能恢复）与限流类 403 不在此列，仍退避重试；
+ * bad_response_status_code 透传的上游 403 错误体不可读、无明确证据，
+ * 同样按普通 403 处理。
+ */
+fun Throwable.isExplicitNonRetryable403Error(): Boolean {
+    if (isConversationBlocked(this)) return false
+    if (isBalanceOrQuotaError()) return false
+    if (isRateLimitError(this)) return false
+    var has403 = badResponseUpstreamStatusCode() == 403
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < MAX_EXPLICIT_403_DEPTH) {
+        when (current) {
+            is EnrichedHttpException -> if (current.statusCode == 403) has403 = true
+            is HttpException -> if (current.code() == 403) has403 = true
+            is StreamApiException -> if (current.code.streamStatusCode() == 403) has403 = true
+            else -> {}
+        }
+        current = current.cause
+        depth++
+    }
+    if (!has403) {
+        // 类型已被剥掉时只认文案里明写的 HTTP 403。
+        has403 = Regex("""\bhttp\s*403\b""").containsMatchIn(providerErrorText())
+    }
+    if (!has403) return false
+    val text = providerErrorText()
+    if (EXPLICIT_403_EVIDENCE.any { it in text }) return true
+    // param 指出具体参数（非纯数字上游码）即参数错。
+    return PARAM_VALUE_REGEX.findAll(text).any { match ->
+        val value = match.groupValues[1].trim().trim('"', '\'', ',', ')', ']', '}')
+        value.isNotEmpty() && value != "null" && value != "none" &&
+            value.toIntOrNull() == null
+    }
+}
+
+private const val MAX_EXPLICIT_403_DEPTH = 6
+
+/** 403 响应体里的确定性鉴权/参数证据（小写子串，文案已小写化）。 */
+private val EXPLICIT_403_EVIDENCE = listOf(
+    "invalid_api_key",
+    "invalid api key",
+    "incorrect api key",
+    "api key not valid",
+    "api_key_invalid",
+    "invalid x-api-key",
+    "authentication_error",
+    "invalid_request_error",
+    "invalid_parameter",
+    "invalidparameter",
+    "invalid_argument",
+    "model_not_found",
+    "not_found_error",
+    "cyber_policy",
+    "context_window_exceeded",
+    "context_length_exceeded"
+)
 
 /** param 字段取值：JSON `"param":"x"` / `"param":""`、enrich 文案 `param=x` 都认。 */
 private val PARAM_VALUE_REGEX =

@@ -34,16 +34,23 @@ private fun formatToolLine(
 /**
  * 桥接流式进度跟踪器：把落库消息与 AgentRunStateStore 的实时快照合并成增量文本。
  *
- * 同一助手消息的正文/思考按字符位置增量发送；工具按 messageId 只在状态变化时发送
+ * 同一助手消息的正文/思考按已发送前缀增量发送；工具按 messageId 只在状态变化时发送
  * （准备中 / 执行中 / 完成 / 失败+错误摘要），避免每轮轮询重复推送。
+ *
+ * 断流重发时同一 messageId 的正文会被清空重写（Retrying 清空累积器）：
+ * 只按字符数增量会把新回复开头截掉、旧半截留在 IM 里拼接错乱。故保存
+ * 已发送的完整前缀逐字比对——新文本不再以已发前缀开头即判定重写，
+ * 重置计数并把新回复全文带重发标注发出；文本被清空（重发开始）同样
+ * 重置，等新回复到达时从头发送。
  */
 internal class BridgeStreamTracker(
     /** 非所有者（allowAll）不回传深度思考与工具参数，只给工具名/状态与最终答复。 */
     private val includeReasoning: Boolean = true,
     private val includeToolArgs: Boolean = true
 ) {
-    private val sentAssistantChars = mutableMapOf<String, Int>()
-    private val sentReasoningChars = mutableMapOf<String, Int>()
+    /** 已发送正文/思考的完整前缀（按 messageId），供断流重写比对。 */
+    private val sentAssistantTextById = mutableMapOf<String, String>()
+    private val sentReasoningTextById = mutableMapOf<String, String>()
     private val sentToolLines = mutableMapOf<String, String>()
     private var preparingTool: String? = null
 
@@ -57,20 +64,36 @@ internal class BridgeStreamTracker(
         val toolEvents = mutableListOf<String>()
         val assistantParts = StringBuilder()
 
-        fun consumeAssistantDelta(id: String, text: String): String {
-            if (text.isEmpty()) return ""
-            val sent = sentAssistantChars[id] ?: 0
-            if (text.length <= sent) return ""
-            sentAssistantChars[id] = text.length
-            return text.substring(sent)
+        fun consumeDelta(sentById: MutableMap<String, String>, id: String, text: String): String {
+            val sent = sentById[id].orEmpty()
+            if (text.isEmpty()) {
+                // 正文被清空 = 断流重发开始（Retrying 清空累积器）：重置已发
+                // 前缀，新回复到达时从头发送，不截掉开头。
+                if (sent.isNotEmpty()) sentById[id] = ""
+                return ""
+            }
+            if (text.startsWith(sent)) {
+                if (text.length == sent.length) return ""
+                sentById[id] = text
+                return text.substring(sent.length)
+            }
+            if (sent.startsWith(text)) {
+                // 新文本仍是已发前缀的子串：可能是重发后正重新生成相同开头，
+                // 也可能是循环截断。先不发，等它分叉（走下方重写分支）或
+                // 长过已发前缀（走上方增量分支）再定，避免重复推送。
+                return ""
+            }
+            // 与已发前缀分叉 = 同一消息被重写（断流重发的新回复）：旧半截
+            // 已发到 IM 撤不回，标注后把新回复全文发出，不拼接错乱。
+            sentById[id] = text
+            return if (sent.isEmpty()) text else RESEND_NOTICE + text
         }
 
+        fun consumeAssistantDelta(id: String, text: String): String =
+            consumeDelta(sentAssistantTextById, id, text)
+
         fun consumeReasoningDelta(id: String, text: String): String {
-            if (text.isEmpty()) return ""
-            val sent = sentReasoningChars[id] ?: 0
-            if (text.length <= sent) return ""
-            sentReasoningChars[id] = text.length
-            val delta = text.substring(sent)
+            val delta = consumeDelta(sentReasoningTextById, id, text)
             return if (delta.isBlank()) "" else delta
         }
 
@@ -160,3 +183,6 @@ internal class BridgeStreamTracker(
         return blocks.joinToString("\n\n")
     }
 }
+
+/** 断流重发后新回复的标注：IM 里旧半截撤不回，明示以下为重发后的新回复。 */
+private const val RESEND_NOTICE = "\n【断流重发，以下为新回复】\n"

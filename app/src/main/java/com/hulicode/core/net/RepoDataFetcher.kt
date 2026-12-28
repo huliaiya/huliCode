@@ -29,7 +29,15 @@ class RepoDataFetcher(
     private val branch: String = DEFAULT_BRANCH,
     private val defaultMaxAgeMs: Long = DEFAULT_CACHE_MAX_AGE_MS,
     private val mirrorProvider: suspend () -> String? = { null },
-    private val client: OkHttpClient = DEFAULT_CLIENT
+    private val client: OkHttpClient = DEFAULT_CLIENT,
+    /** 全部候选节点的总时限：逐个节点各自超时叠加曾可拖数分钟。 */
+    private val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
+    /**
+     * 双节点互证：首个成功节点的内容不再直接采信落盘（镜像投毒时首成功
+     * 即毒化缓存 12h）。须两个不同主机返回一致内容、或 GitHub 源站本身
+     * 成功，才写磁盘缓存；只有一个镜像成功时只用不落盘。
+     */
+    private val requireCorroboration: Boolean = false
 ) {
 
     /**
@@ -76,9 +84,18 @@ class RepoDataFetcher(
         val candidateUrls = buildCandidateUrls(cleanPath, mirrorProvider().orEmpty())
 
         var lastError: Throwable? = null
+        val deadlineMs = System.currentTimeMillis() + totalTimeoutMs
+        // 互证模式下收集各节点成功结果（host, body, etag, 是否 304）
+        val successes = mutableListOf<CorroborationCandidate>()
 
-        // 2. 依次遍历候选节点
+        // 2. 依次遍历候选节点（受总时限约束，剩余预算传给单次 callTimeout）
         for (url in candidateUrls) {
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0) {
+                lastError = IOException("Repo data fetch exceeded total timeout ${totalTimeoutMs}ms")
+                FileLogger.d(TAG, "拉取超过总时限 ${totalTimeoutMs}ms，停止尝试剩余节点: $cleanPath")
+                break
+            }
             try {
                 val reqBuilder = Request.Builder()
                     .url(url)
@@ -89,7 +106,10 @@ class RepoDataFetcher(
                     reqBuilder.header("If-None-Match", cachedEtag)
                 }
 
-                client.newCall(reqBuilder.build()).execute().use { response ->
+                client.newBuilder()
+                    .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
+                    .build()
+                    .newCall(reqBuilder.build()).execute().use { response ->
                     // 主机钉扎：重定向后的最终主机必须仍是候选节点本身的主机
                     // （jsDelivr/raw/用户显式配置的镜像），被劫持跳去陌生主机一律按节点失败降级。
                     val expectedHost = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
@@ -104,8 +124,14 @@ class RepoDataFetcher(
                     when {
                         // 304 未修改：原缓存依旧有效，更新文件修改时间后直接返回
                         response.code == 304 && cachedContent != null -> {
-                            cacheFile.setLastModified(now)
-                            return@withContext FetchResult.Success(cachedContent, fromCache = true)
+                            if (requireCorroboration) {
+                                successes += CorroborationCandidate(
+                                    finalHost, cachedContent, cachedEtag, notModified = true
+                                )
+                            } else {
+                                cacheFile.setLastModified(now)
+                                return@withContext FetchResult.Success(cachedContent, fromCache = true)
+                            }
                         }
 
                         response.isSuccessful -> {
@@ -117,18 +143,23 @@ class RepoDataFetcher(
                                 lastError = IOException("HTML response from $url")
                                 FileLogger.d(TAG, "节点返回 HTML 页面而非数据 url=$url")
                             } else if (body.isNotBlank()) {
-                                // 写入磁盘缓存
-                                runCatching {
-                                    cacheFile.parentFile?.mkdirs()
-                                    cacheFile.writeText(body, Charsets.UTF_8)
-                                    val newEtag = response.header("ETag")
-                                    if (!newEtag.isNullOrBlank()) {
-                                        etagFile.writeText(newEtag.trim(), Charsets.UTF_8)
-                                    } else {
-                                        etagFile.delete()
+                                if (requireCorroboration) {
+                                    successes += CorroborationCandidate(
+                                        finalHost, body, response.header("ETag")?.trim(),
+                                        notModified = false
+                                    )
+                                    // 已有两节点一致即可提前结束，不必等全部节点。
+                                    if (successes.groupBy { it.body }.values.any { group ->
+                                            group.map { it.host }.distinct().size >= 2
+                                        }) {
+                                        return@withContext finishCorroborated(
+                                            successes, cacheFile, etagFile, now, cachedContent
+                                        )
                                     }
+                                } else {
+                                    persistCache(cacheFile, etagFile, body, response.header("ETag"))
+                                    return@withContext FetchResult.Success(body, fromCache = false)
                                 }
-                                return@withContext FetchResult.Success(body, fromCache = false)
                             }
                         }
 
@@ -146,6 +177,11 @@ class RepoDataFetcher(
             }
         }
 
+        // 2b. 互证模式：按互证规则选定结果（可能只用不落盘）。
+        if (requireCorroboration && successes.isNotEmpty()) {
+            return@withContext finishCorroborated(successes, cacheFile, etagFile, now, cachedContent)
+        }
+
         // 3. 所有节点均不可用时：如果磁盘上有旧缓存，降级使用旧缓存
         if (cachedContent != null) {
             FileLogger.w(TAG, "所有网络节点拉取失败，降级使用磁盘旧缓存: $cleanPath", lastError)
@@ -157,6 +193,40 @@ class RepoDataFetcher(
 
         // 4. 彻底失败
         FetchResult.Failure(lastError ?: IllegalStateException("Failed to fetch $cleanPath from all sources"))
+    }
+
+    private fun persistCache(cacheFile: File, etagFile: File, body: String, etag: String?) {
+        runCatching {
+            cacheFile.parentFile?.mkdirs()
+            cacheFile.writeText(body, Charsets.UTF_8)
+            if (!etag.isNullOrBlank()) {
+                etagFile.writeText(etag.trim(), Charsets.UTF_8)
+            } else {
+                etagFile.delete()
+            }
+        }
+    }
+
+    private fun finishCorroborated(
+        successes: List<CorroborationCandidate>,
+        cacheFile: File,
+        etagFile: File,
+        now: Long,
+        cachedContent: String?
+    ): FetchResult {
+        val (index, persist) = corroborationChoice(successes.map { it.host to it.body })
+            ?: return FetchResult.Failure(IllegalStateException("No corroboration candidate"))
+        val chosen = successes[index]
+        if (persist) {
+            if (chosen.notModified && chosen.body == cachedContent) {
+                cacheFile.setLastModified(now)
+            } else {
+                persistCache(cacheFile, etagFile, chosen.body, chosen.etag)
+            }
+        } else {
+            FileLogger.w(TAG, "仅单个镜像节点成功且未经互证，本次使用但不落盘缓存: host=${chosen.host}")
+        }
+        return FetchResult.Success(chosen.body, fromCache = chosen.notModified)
     }
 
     /**
@@ -186,10 +256,12 @@ class RepoDataFetcher(
      * 同步读取磁盘缓存（不发网络）：存在则返回文本，否则 null。
      * 供「纯只读链路」复用统一缓存目录，避免调用方硬编码缓存路径。
      */
-    fun readLocalCache(pathInRepo: String): String? {
+    fun readLocalCache(pathInRepo: String, maxAgeMs: Long = Long.MAX_VALUE): String? {
         val cleanPath = pathInRepo.trim().removePrefix("/")
         if (!isSafeRepoPath(cleanPath)) return null
         val file = getCacheFile(cleanPath)
+        // 过期磁盘缓存不再采信（调用方回退内置 assets）：毒化缓存不能无限期生效。
+        if (file.isFile && System.currentTimeMillis() - file.lastModified() > maxAgeMs) return null
         return readCacheBounded(file)
     }
 
@@ -237,6 +309,40 @@ class RepoDataFetcher(
 
         /** 默认缓存 12 小时 */
         const val DEFAULT_CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000L
+
+        /** 全部候选节点总时限（默认 45 秒）。 */
+        const val DEFAULT_TOTAL_TIMEOUT_MS = 45_000L
+
+        internal data class CorroborationCandidate(
+            val host: String,
+            val body: String,
+            val etag: String?,
+            val notModified: Boolean
+        )
+
+        /**
+         * 互证选定：返回 (选中下标, 是否可落盘缓存)。
+         * 两节点内容一致 → 选该组（并列时优先含 GitHub 源站的组）可落盘；
+         * 无一致组但源站成功 → 选源站可落盘；仅单个镜像成功 → 可用但不落盘。
+         */
+        internal fun corroborationChoice(hostsBodies: List<Pair<String, String>>): Pair<Int, Boolean>? {
+            if (hostsBodies.isEmpty()) return null
+            val groups = hostsBodies.indices.groupBy { hostsBodies[it].second }
+            val corroborated = groups.values.filter { group ->
+                group.map { hostsBodies[it].first }.distinct().size >= 2
+            }
+            if (corroborated.isNotEmpty()) {
+                val best = corroborated.maxWithOrNull(
+                    compareBy<List<Int>> { it.size }
+                        .thenBy { group -> group.any { hostsBodies[it].first == "raw.githubusercontent.com" } }
+                        .thenBy { -it.first() }
+                )!!
+                return best.first() to true
+            }
+            val rawIndex = hostsBodies.indexOfFirst { it.first == "raw.githubusercontent.com" }
+            if (rawIndex >= 0) return rawIndex to true
+            return 0 to false
+        }
 
         /** 仓库相对路径校验：段非空、非 . / ..、无反斜杠与控制字符。 */
         internal fun isSafeRepoPath(path: String): Boolean {

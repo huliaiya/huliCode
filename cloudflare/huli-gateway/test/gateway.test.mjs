@@ -134,7 +134,7 @@ function makeHarness(t, envOverrides = {}) {
     MAIL_API_URL: "https://mail.test/send",
     MAIL_API_KEY: "mail-key",
     MAIL_FROM: "huli <noreply@example.com>",
-    EMAIL_CODE_PEPPER: "test-pepper",
+    EMAIL_CODE_PEPPER: "test-pepper-0123456789abcdefXYZ-456",
     ALLOWED_MODELS: "test-model",
     // audience 默认强制：测试默认配齐 client id + secret（mock
     // check-a-token 返回 app.client_id=test-client-id）。
@@ -1654,7 +1654,8 @@ test("admin: model auto-sync keeps approved intersection, new models pending", a
   );
 
   // 管理员勾选保存 = 批准待审模型，之后同步保留。
-  await put({ allowed_models: ["test-model", "new-model"] });
+  const approve = await put({ allowed_models: ["test-model", "new-model"] });
+  assert.equal(approve.status, 200, JSON.stringify(approve.json));
   h.state.upstreamModels = ["new-model", "third-model"];
   const pending = [];
   await worker.scheduled({}, h.env, {
@@ -1829,20 +1830,18 @@ test("switches: invalid boolean env and settings values fail-closed", async (t) 
 
 test("settings read failure without last-known: switches fail-closed", async (t) => {
   const h = makeHarness(t);
-  const realDb = h.env.DB;
-  h.env.DB = {
-    prepare(sql) {
-      if (sql.includes("FROM admin_settings")) {
-        return {
-          bind() { return this; },
-          async all() { throw new Error("d1 unavailable"); },
-          async first() { throw new Error("d1 unavailable"); },
-          async run() { throw new Error("d1 unavailable"); },
-        };
-      }
-      return realDb.prepare(sql);
-    },
-    batch: (statements) => realDb.batch(statements),
+  // 保持 DB 对象身份（最后已知按绑定对象隔离），只让设置读失败。
+  const realPrepare = h.env.DB.prepare;
+  h.env.DB.prepare = (sql) => {
+    if (sql.includes("FROM admin_settings")) {
+      return {
+        bind() { return this; },
+        async all() { throw new Error("d1 unavailable"); },
+        async first() { throw new Error("d1 unavailable"); },
+        async run() { throw new Error("d1 unavailable"); },
+      };
+    }
+    return realPrepare(sql);
   };
   const cfg = await h.call("GET", "/auth/config", { ip: "7.7.9.1" });
   assert.equal(cfg.json.registration_enabled, false);
@@ -1939,4 +1938,341 @@ test("email verify: same request_id replay reissues token, code alone cannot rep
     ip: "7.7.7.1",
   });
   assert.equal(wrongId.status, 400);
+});
+
+// ================= 05d76f38 网关/Gitee 报告回归 =================
+
+const ADMIN_HASH_A =
+  "pbkdf2-sha256$1000$MDEyMzQ1Njc4OWFiY2RlZg==$inGITOex53dGs1OkaBKy6WWfcnM1kFrU924QG8EEp6A=";
+const ADMIN_HASH_B =
+  "pbkdf2-sha256$1000$ZmVkY2JhOTg3NjU0MzIxMA==$Q08Bq6KfGjF2PyqSZ+BHpRMhB7Y4UGvv3glxE7h0kdI=";
+const ADMIN_SESSION = "test-session-secret-0123456789abcdef";
+
+test("P1-1/P2: legacy hash override residue fail-closed; hash rotation revokes sessions", async (t) => {
+  // 旧名残留（哪怕新名已配新哈希）：密码登录拒绝、health 不放量。
+  const legacy = makeHarness(t, {
+    ADMIN_USERNAME: "huli",
+    ADMIN_PASSWORD_HASH: ADMIN_HASH_A,
+    ADMIN_PASSWORD_HASH_OVERRIDE: ADMIN_HASH_B,
+    ADMIN_SESSION_SECRET: ADMIN_SESSION,
+  });
+  const blocked = await legacy.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "test-admin-password" },
+    ip: "8.8.1.1",
+  });
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.json.error.code, "admin_legacy_hash_present");
+  const health = await legacy.call("GET", "/health");
+  assert.equal(health.status, 503);
+  assert.equal(
+    health.json.configured.admin_password_hash_legacy_override, true,
+  );
+
+  // 只轮换哈希（会话 secret 不变）：旧会话立即作废。
+  const h = makeHarness(t, {
+    ADMIN_USERNAME: "huli",
+    ADMIN_PASSWORD_HASH: ADMIN_HASH_A,
+    ADMIN_SESSION_SECRET: ADMIN_SESSION,
+  });
+  const login = await h.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "test-admin-password" },
+    ip: "8.8.1.2",
+  });
+  assert.equal(login.status, 200);
+  const before = await h.call("GET", "/admin/api/overview", {
+    token: login.json.session_token,
+  });
+  assert.equal(before.status, 200);
+  h.env.ADMIN_PASSWORD_HASH = ADMIN_HASH_B;
+  const after = await h.call("GET", "/admin/api/overview", {
+    token: login.json.session_token,
+  });
+  assert.equal(after.status, 401);
+});
+
+test("P3: weak session secret / malformed hash / weak pepper fail-closed, no 500", async (t) => {
+  const weakSession = makeHarness(t, {
+    ADMIN_USERNAME: "huli",
+    ADMIN_PASSWORD_HASH: ADMIN_HASH_A,
+    ADMIN_SESSION_SECRET: "a".repeat(40),
+  });
+  const res1 = await weakSession.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "test-admin-password" },
+    ip: "8.8.2.1",
+  });
+  assert.equal(res1.status, 503);
+  assert.equal(res1.json.error.code, "admin_session_not_configured");
+
+  for (const badHash of [
+    "pbkdf2-sha256$999999$MDEyMzQ1Njc4OWFiY2RlZg==$inGITOex53dGs1OkaBKy6WWfcnM1kFrU924QG8EEp6A=",
+    "pbkdf2-sha256$1000$AAAA$inGITOex53dGs1OkaBKy6WWfcnM1kFrU924QG8EEp6A=",
+    "not-a-hash",
+  ]) {
+    const h = makeHarness(t, {
+      ADMIN_USERNAME: "huli",
+      ADMIN_PASSWORD_HASH: badHash,
+      ADMIN_SESSION_SECRET: ADMIN_SESSION,
+    });
+    const res = await h.call("POST", "/admin/api/login", {
+      body: { username: "huli", password: "test-admin-password" },
+      ip: "8.8.2.2",
+    });
+    assert.equal(res.status, 503, badHash);
+  }
+
+  const weakPepper = makeHarness(t, { EMAIL_CODE_PEPPER: "short" });
+  const health = await weakPepper.call("GET", "/health");
+  assert.equal(health.status, 503);
+  assert.equal(health.json.configured.email_code_pepper, false);
+  const biz = await weakPepper.call("POST", "/auth/email/request", {
+    body: { email: "weak@example.com" }, ip: "8.8.2.3",
+  });
+  assert.equal(biz.status, 503);
+});
+
+test("P1-2: stock DB without consumed_request_hash, auto-migration off stays 503 until manual ALTER", async (t) => {
+  const h = makeHarness(t, { ALLOW_AUTO_MIGRATION: "false" });
+  h.exec("ALTER TABLE email_codes DROP COLUMN consumed_request_hash");
+  const health = await h.call("GET", "/health");
+  assert.equal(health.status, 503);
+  assert.equal(health.json.migrations.ok, false);
+  const biz = await h.call("POST", "/auth/email/request", {
+    body: { email: "stock@example.com" }, ip: "8.8.3.1",
+  });
+  assert.equal(biz.status, 503);
+  assert.equal(biz.json.error.code, "migration_required");
+  // 未鉴权请求没有触发 DDL 自愈补列。
+  const cols = h.rows("PRAGMA table_info(email_codes)").map((r) => r.name);
+  assert.ok(!cols.includes("consumed_request_hash"));
+  // 手动 ALTER 后恢复（换 DB 包装对象绕过 1 秒未就绪缓存）。
+  h.exec("ALTER TABLE email_codes ADD COLUMN consumed_request_hash TEXT");
+  h.env.DB = { ...h.db };
+  const recovered = await h.call("GET", "/health");
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.json.ok, true);
+});
+
+test("P2 switches: corrupt stored values and missing table fail-closed; last-known TTL", async (t) => {
+  const corrupt = makeHarness(t, { ADMIN_TOKEN });
+  corrupt.exec(
+    `INSERT INTO admin_settings (key, value, updated_at) VALUES
+       ('registration_enabled', 'yes', 1), ('allowed_models', '*', 1)`,
+  );
+  const cfg = await corrupt.call("GET", "/auth/config", { ip: "8.8.4.1" });
+  assert.equal(cfg.json.registration_enabled, false);
+  assert.equal(cfg.json.models_enabled, false);
+  assert.equal(cfg.json.allowed_model_count, 0);
+  const health = await corrupt.call("GET", "/health");
+  assert.equal(health.status, 503);
+  assert.equal(health.json.configured.admin_settings_degraded, true);
+  assert.ok(
+    health.json.configured.admin_settings_invalid_keys
+      .includes("registration_enabled"),
+  );
+
+  const missing = makeHarness(t, { ALLOW_AUTO_MIGRATION: "false" });
+  missing.exec("DROP TABLE admin_settings");
+  const cfg2 = await missing.call("GET", "/auth/config", { ip: "8.8.4.2" });
+  assert.equal(cfg2.json.registration_enabled, false);
+  assert.equal(cfg2.json.models_enabled, false);
+  assert.equal(cfg2.json.chat_enabled, false);
+  const health2 = await missing.call("GET", "/health");
+  assert.equal(health2.status, 503);
+  assert.equal(health2.json.configured.admin_settings_ready, false);
+
+  // 最后已知 TTL：读失败 5 分钟内沿用，过期后开关关闭。
+  const h = makeHarness(t);
+  const open = await h.call("GET", "/auth/config", { ip: "8.8.4.3" });
+  assert.equal(open.json.registration_enabled, true);
+  const realPrepare = h.env.DB.prepare;
+  h.env.DB.prepare = (sql) => {
+    if (sql.includes("FROM admin_settings")) {
+      return {
+        bind() { return this; },
+        async all() { throw new Error("d1 unavailable"); },
+        async first() { throw new Error("d1 unavailable"); },
+        async run() { throw new Error("d1 unavailable"); },
+      };
+    }
+    return realPrepare(sql);
+  };
+  const realNow = Date.now;
+  try {
+    const base = realNow();
+    // 越过 2 秒设置缓存、仍在 5 分钟最后已知 TTL 内：沿用最后已知。
+    Date.now = () => base + 3_000;
+    const soft = await h.call("GET", "/auth/config", { ip: "8.8.4.3" });
+    assert.equal(soft.json.registration_enabled, true);
+    Date.now = () => base + 6 * 60 * 1000;
+    const expired = await h.call("GET", "/auth/config", { ip: "8.8.4.3" });
+    assert.equal(expired.json.registration_enabled, false);
+    assert.equal(expired.json.models_enabled, false);
+  } finally {
+    Date.now = realNow;
+    h.env.DB.prepare = realPrepare;
+  }
+});
+
+test("P2 audit: PII reads and probes audited; audit failure rolls back settings", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  await h.seedAccount({ id: "pii", email: "pii@example.com", token: "huli_pii" });
+  assert.equal((await h.call("GET", "/admin/api/overview", {
+    token: ADMIN_TOKEN,
+  })).status, 200);
+  assert.equal((await h.call("GET", "/admin/api/users", {
+    token: ADMIN_TOKEN,
+  })).status, 200);
+  assert.equal((await h.call("GET", "/admin/api/users/pii", {
+    token: ADMIN_TOKEN,
+  })).status, 200);
+  const piiRows = h.rows(
+    "SELECT actor, target FROM admin_audit WHERE action = 'admin.pii_read'",
+  );
+  assert.equal(piiRows.length, 3);
+  assert.ok(piiRows.some((r) => r.target === "pii"));
+
+  const probe = await h.call("GET", "/admin/api/overview", {
+    token: "forged-token", ip: "8.8.5.9",
+  });
+  assert.equal(probe.status, 401);
+  assert.ok(h.row(
+    "SELECT id FROM admin_audit WHERE action = 'admin.auth_failed'",
+  ));
+
+  // 审计写入失败：设置变更整批回滚，不静默无审计生效。
+  h.exec(
+    `CREATE TRIGGER fail_audit BEFORE INSERT ON admin_audit
+     BEGIN SELECT RAISE(ABORT, 'audit down'); END`,
+  );
+  const put = await h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values: { daily_request_limit: 7 } },
+  });
+  assert.equal(put.status, 503);
+  assert.equal(put.json.error.code, "audit_unavailable");
+  assert.equal(
+    h.row("SELECT value FROM admin_settings WHERE key = 'daily_request_limit'"),
+    null,
+  );
+  h.exec("DROP TRIGGER fail_audit");
+});
+
+test("P2 audit: admin login rate limit (429) audited", async (t) => {
+  const h = makeHarness(t, {
+    ADMIN_USERNAME: "huli",
+    ADMIN_PASSWORD_HASH: ADMIN_HASH_A,
+    ADMIN_SESSION_SECRET: ADMIN_SESSION,
+  });
+  let last;
+  for (let i = 0; i < 11; i += 1) {
+    last = await h.call("POST", "/admin/api/login", {
+      body: { username: "huli", password: "wrong" }, ip: "8.8.6.1",
+    });
+  }
+  assert.equal(last.status, 429);
+  assert.ok(h.row(
+    "SELECT id FROM admin_audit WHERE action = 'admin.login_rate_limited'",
+  ));
+});
+
+test("P2/P3 sync: degraded blocks sync, CAS protects admin save, GET sync attribution", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  const put = (values) => h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values },
+  });
+  assert.equal((await put({ model_auto_sync_enabled: true })).status, 200);
+
+  // GET 模型页触发同步：审计归因管理员 + trigger 标明页面。
+  h.state.upstreamModels = ["test-model", "new-model"];
+  const models = await h.call("GET", "/admin/api/models", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(models.status, 200);
+  const syncAudit = h.row(
+    `SELECT actor, detail FROM admin_audit
+      WHERE action = 'models.auto_sync' ORDER BY created_at DESC LIMIT 1`,
+  );
+  assert.equal(syncAudit.actor, "admin_token");
+  assert.match(syncAudit.detail, /admin_models_page/);
+
+  // 设置 degraded（存量值损坏）：同步拒绝，白名单不变。
+  h.exec(
+    `INSERT INTO admin_settings (key, value, updated_at)
+     VALUES ('daily_request_limit', 'x', 1)
+     ON CONFLICT(key) DO UPDATE SET value = 'x'`,
+  );
+  const degradedSync = await h.call("POST", "/admin/api/models/sync", {
+    token: ADMIN_TOKEN, body: {},
+  });
+  assert.equal(degradedSync.status, 503);
+  assert.equal(degradedSync.json.error.code, "admin_settings_unavailable");
+  h.exec("DELETE FROM admin_settings WHERE key = 'daily_request_limit'");
+
+  // CAS：同步写入瞬间管理员已改白名单，同步冲突放弃不覆盖。
+  const realDb = h.env.DB;
+  h.env.DB = {
+    prepare(sql) {
+      const stmt = realDb.prepare(sql);
+      if (sql.includes("UPDATE admin_settings SET value")) {
+        return {
+          bind: (...args) => ({
+            async run() {
+              h.exec(
+                `UPDATE admin_settings SET value = 'admin-choice',
+                        updated_at = updated_at + 1
+                  WHERE key = 'allowed_models'`,
+              );
+              return stmt.bind(...args).run();
+            },
+          }),
+        };
+      }
+      return stmt;
+    },
+    batch: (statements) => realDb.batch(statements),
+  };
+  const conflict = await h.call("POST", "/admin/api/models/sync", {
+    token: ADMIN_TOKEN, body: {},
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.json.error.code, "model_sync_conflict");
+  assert.equal(
+    h.row("SELECT value FROM admin_settings WHERE key = 'allowed_models'")
+      .value,
+    "admin-choice",
+  );
+});
+
+test("P3: http entry rejected; quota 429 carries reset header", async (t) => {
+  const h = makeHarness(t);
+  const httpRes = await worker.fetch(
+    new Request("http://gateway.test/health"), h.env, { waitUntil() {} },
+  );
+  assert.equal(httpRes.status, 400);
+  assert.equal((await httpRes.json()).error.code, "https_required");
+
+  await h.seedAccount({ id: "quota", email: "q@example.com", token: "huli_q" });
+  h.exec(
+    `INSERT INTO usage_daily (account_id, day, count, tokens, updated_at)
+     VALUES ('quota', ?, 500, 0, ?)`,
+    beijingDay(), Date.now(),
+  );
+  const chat = await worker.fetch(
+    new Request("https://gateway.test/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer huli_q",
+      },
+      body: JSON.stringify({
+        model: "test-model",
+        messages: [{ role: "user", content: "hi" }],
+      }),
+    }),
+    h.env,
+    { waitUntil() {} },
+  );
+  assert.equal(chat.status, 429);
+  assert.ok(chat.headers.get("Retry-After"));
+  assert.ok(chat.headers.get("X-Quota-Reset-At"));
+  assert.equal((await chat.json()).error.code, "daily_quota_exceeded");
 });

@@ -60,12 +60,24 @@ class AgentApprovalActionReceiver : BroadcastReceiver() {
             ApprovalKind.QUESTION -> true
         }
         if (deviceLocked && isAllowChoice) return
+        // 接收端复查（不单靠渲染时不挂按钮）：放行类选择按当前待审批项
+        // 重算折叠预算/强确认，过期通知、内容已变长、强确认一律不放行。
+        // 被拦时不 removePending（审批还在等），只重渲染确保通知仍在
+        // （无放行按钮版），用户点通知进 App 处理。拒绝不受限。
+        if (isAllowChoice) {
+            val item = approvalNotificationManager.currentPending()
+                .firstOrNull { it.kind == kind && it.requestId == requestId }
+            if (!approvalAllowRecheck(item)) {
+                approvalNotificationManager.refresh()
+                return
+            }
+        }
         // 先校验选择合法，再撤通知，避免无效广播把待审批通知误撤。
         val resolve: () -> Unit = when (kind) {
             ApprovalKind.PERMISSION -> {
                 val permissionChoice = PermissionChoice.entries.find { it.name == choice } ?: return
                 if (permissionChoice != PermissionChoice.ONCE && permissionChoice != PermissionChoice.REJECT) return
-                // 本地通知带详情且锁屏已在上方拦截：强确认也可直接允许/拒绝。
+                // 强确认/超折叠预算已在上方复查拦截，此处只剩可放行的短审批。
                 ({ toolPermissionManager.resolveFromNotification(requestId, permissionChoice) })
             }
             ApprovalKind.PLAN -> {

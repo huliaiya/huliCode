@@ -5,7 +5,9 @@ import com.hulicode.feature.execution.domain.SshPrivateKeyStore
 import com.hulicode.feature.execution.domain.RemoteAuth
 import com.hulicode.feature.workspace.domain.remote.RemoteFileInfo
 import com.hulicode.feature.workspace.domain.remote.RemoteSyncClient
+import com.hulicode.feature.workspace.domain.remote.SyncBudget
 import com.hulicode.feature.workspace.domain.remote.isSafeRemoteChildName
+import com.hulicode.feature.workspace.domain.remote.openLocalUpload
 import com.hulicode.feature.workspace.domain.remote.replaceDownloadedFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -15,9 +17,11 @@ import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.sftp.FileMode
 import net.schmizz.sshj.sftp.SFTPClient
+import net.schmizz.sshj.sftp.OpenMode
 import net.schmizz.sshj.sftp.SFTPException
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.File
+import java.util.EnumSet
 
 class SftpSyncClient(
     private val hostKeyVerifier: SshHostKeyVerifier,
@@ -117,9 +121,28 @@ class SftpSyncClient(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val sftp = sftpClient ?: throw IllegalStateException("SFTP Client is not connected")
-                val local = File(localPath)
-                if (!local.isFile || java.nio.file.Files.isSymbolicLink(local.toPath())) throw java.io.FileNotFoundException("Local file missing or symlink: $localPath")
-                sftp.put(localPath, remotePath)
+                // NOFOLLOW 快照流式上传（不再 sftp.put 按路径重开）：检查后被
+                // 换成 symlink/途中被追加都传不走链接目标与新增内容（TOCTOU）。
+                val remoteDir = remotePath.substringBeforeLast("/", "")
+                if (remoteDir.isNotEmpty() && remoteDir != remotePath) {
+                    runCatching { sftp.mkdirs(remoteDir) }
+                }
+                openLocalUpload(File(localPath)).use { snapshot ->
+                    sftp.open(
+                        remotePath,
+                        EnumSet.of(OpenMode.WRITE, OpenMode.CREAT, OpenMode.TRUNC)
+                    ).use { rf ->
+                        val buf = ByteArray(32 * 1024)
+                        var offset = 0L
+                        while (true) {
+                            val n = snapshot.stream.read(buf)
+                            if (n < 0) break
+                            if (n == 0) continue
+                            rf.write(offset, buf, 0, n)
+                            offset += n
+                        }
+                    }
+                }
             }
         }
 
@@ -138,7 +161,8 @@ class SftpSyncClient(
                 val attrs = sftp.statExistence(remotePath)
                 if (attrs != null) {
                     if (attrs.type == FileMode.Type.DIRECTORY) {
-                        fun rmTree(path: String) {
+                        val budget = SyncBudget()
+                        fun rmTree(path: String, depth: Int) {
                             for (child in sftp.ls(path)) {
                                 if (child.name == "." || child.name == "..") continue
                                 // 服务端返回的名称必须单段校验：含 ../ 或绝对
@@ -148,12 +172,13 @@ class SftpSyncClient(
                                         "Refusing to delete unsafe remote entry name: ${child.name}"
                                     )
                                 }
+                                budget.chargeEntry(depth, child.name)
                                 val cp = "$path/${child.name}"
-                                if (child.attributes.type == FileMode.Type.DIRECTORY) rmTree(cp) else sftp.rm(cp)
+                                if (child.attributes.type == FileMode.Type.DIRECTORY) rmTree(cp, depth + 1) else sftp.rm(cp)
                             }
                             sftp.rmdir(path)
                         }
-                        rmTree(remotePath)
+                        rmTree(remotePath, 1)
                     } else {
                         sftp.rm(remotePath)
                     }

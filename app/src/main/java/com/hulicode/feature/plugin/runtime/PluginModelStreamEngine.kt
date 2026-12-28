@@ -287,11 +287,27 @@ internal class PluginModelStreamEngine(
                                     })
                                 }
                                 is AIStreamChunk.Retrying -> {
-                                    flushDelta()
+                                    // 断流重发：旧尝试的半截正文作废。accumulated
+                                    // 必须随重试重置，否则 final/partial 会把旧半截
+                                    // 与新回复拼在一起；待发增量同样丢弃，插件靠
+                                    // retry 事件知道此前 text 已作废、从头接收。
+                                    synchronized(deltaLock) {
+                                        pending.setLength(0)
+                                        pendingType = null
+                                    }
+                                    accumulated.setLength(0)
+                                    finalResponse = null
                                     emit(stream, retryEvent(chunk))
                                 }
                                 is AIStreamChunk.KeySwitched -> {
-                                    flushDelta()
+                                    // 切 Key 重发同理重置（切 Key 只在未吐字时重发，
+                                    // 这里兜底防半截拼接）。
+                                    synchronized(deltaLock) {
+                                        pending.setLength(0)
+                                        pendingType = null
+                                    }
+                                    accumulated.setLength(0)
+                                    finalResponse = null
                                     emit(stream, buildJsonObject {
                                         put("type", "keySwitch")
                                         put("index", chunk.newIndex)

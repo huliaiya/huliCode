@@ -22,6 +22,7 @@ import net.schmizz.sshj.sftp.Response.StatusCode
 import net.schmizz.sshj.sftp.SFTPClient
 import net.schmizz.sshj.sftp.SFTPException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Before
@@ -217,5 +218,17 @@ class RemoteSftpFileAccessSafetyTest {
         }
         assertEquals(listOf<Byte>(1, 2, 3), access.readBytes("small", 3).toList())
         verify(exactly = 1) { remote.close() }
+    }
+
+    @Test
+    fun safeSftpChildName_rejectsEmptyAndTraversalNames() {
+        // 空名拼回父目录自身曾致无限递归；分隔符名可越出目标目录。
+        assertFalse(isSafeSftpChildName(""))
+        assertFalse(isSafeSftpChildName("   "))
+        assertFalse(isSafeSftpChildName("."))
+        assertFalse(isSafeSftpChildName(".."))
+        assertFalse(isSafeSftpChildName("../evil"))
+        assertFalse(isSafeSftpChildName("a/b"))
+        assertTrue(isSafeSftpChildName("file.txt"))
     }
 }

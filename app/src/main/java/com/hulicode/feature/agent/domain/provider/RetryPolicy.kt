@@ -52,6 +52,14 @@ const val MAX_NETWORK_RETRIES = 6
 const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 2
 
 /**
+ * 已吐字后断流整请求重发的单独上限：已生成的部分大概率已被服务端计费，
+ * 整请求重发等于再生成一遍。未吐字的重试次数完全尊重用户设置（填 1000
+ * 就是 1000，不封顶）；但已吐字重发与用户次数取小、最多这么多次，
+ * 避免默认 6 次时极端情况下 7 次生成费用。用户填 0/1 时分别不重发/只重发 1 次。
+ */
+const val POST_CONTENT_RESEND_LIMIT = 2
+
+/**
  * 本次调用实际允许的重试次数：用户配置的总次数减去本轮已用次数（[alreadyUsedRetries]，
  * 含此前阶段的原样重试与瘦身重发），不设任何额外封顶。仅当上层传入
  * [gatewayStageRetries] 且本次是网关类错误时，再按阶段预算收紧，以便及时触发
@@ -361,12 +369,23 @@ fun exponentialDelayMillis(
  */
 private suspend fun awaitNetworkIfOffline() {
     if (NetworkStatus.isOnline) return
+    // 退后台时系统收回网络/Doze 的恢复常以分钟计：等待窗口放宽，
+    // 否则有限的重试次数会在断网窗口里被逐个烧掉、回前台时轮次已中断。
+    // 等待期间不消耗重试次数（attempt 在等待之后才递增）。
+    val timeoutMs = if (NetworkStatus.wasRecentlyBackgrounded()) {
+        BACKGROUND_NETWORK_WAIT_TIMEOUT_MS
+    } else {
+        NETWORK_WAIT_TIMEOUT_MS
+    }
     withPermitReleased {
-        withTimeoutOrNull(NETWORK_WAIT_TIMEOUT_MS) {
+        withTimeoutOrNull(timeoutMs) {
             while (!NetworkStatus.isOnline) delay(500)
         }
     }
 }
+
+/** 退后台断网时单次等待网络恢复的上限（前台为 [NETWORK_WAIT_TIMEOUT_MS]）。 */
+private const val BACKGROUND_NETWORK_WAIT_TIMEOUT_MS = 600_000L
 
 /** 退避/等网络期间临时释放并发许可：等待不占名额，排队请求可先行；
  * 等待结束重新排队获取。取消时不重新获取（许可已释放，收尾统一清理）。 */
@@ -554,43 +573,67 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
 }
 
 /**
- * 已吐字后是否仍可整请求重发：仅限传输层断流（连接重置/EOF/流空闲看门狗掐断
- * 等 IOException 类，或被包装后的断流文案）。
+ * 已吐字后是否仍可整请求重发：仅限真传输层断流，且单独限次
+ * （见 [POST_CONTENT_RESEND_LIMIT]，与用户次数取小）。
  *
- * 退后台时链路最容易被系统收回或切换（NAT 失效、Wi-Fi ⇄ 移动网络），
- * 流往往已吐了一半才断；此前一律不重发，整轮直接报错中断——用户回到
- * 前台只看到「莫名中断」。重发前上层收到 Retrying 事件会清空已展示的
- * 正文/思考与累积器（StreamAccumulator.reset / RunStreamState.onRetrying），
- * 工具调用在本轮流结束前不会执行，故重发不会重复正文或重复执行工具；
- * 次数仍受用户配置的重试上限约束（填 0 即不重发）。
+ * 前台收紧识别：只认连接重置/EOF/流重置/看门狗掐断等明确的传输层形态
+ * （SocketException、EOFException、重置文案），泛化 IOException（如解析
+ * 失败被包成 IOException、SocketTimeout 停滞）不再放行——那类故障整请求
+ * 重发多半同样失败且重复计费。连接建立类失败（Connect/UnknownHost/
+ * TLS 握手）发生在吐字之前，吐字后出现说明是包装错位，同样不放行。
  *
- * 结构化服务端错误（HTTP 状态码 / 流内 error 事件）已吐字后不重发：
- * 服务端明确报错时原样重发多半同样失败，且可能重复计费，交用户决定。
- * 非流式本地超时（结果不确定、可能已计费）与证书/本地策略拒绝同理。
+ * 退后台放宽：系统收回链路/切换网络时断流形态更杂，泛化 IOException
+ * 也可能是真断流；[recentlyBackgrounded]（当前在后台或刚回前台）时
+ * 泛化 IOException 放行，保证退后台仍能恢复。结构化服务端错误
+ * （HTTP 状态码 / 流内 error 事件）、非流式本地超时（可能已计费）、
+ * 证书/本地策略拒绝在任何情况下都不重发。
+ *
+ * 重发前上层收到 Retrying 事件会清空已展示的正文/思考与累积器
+ * （StreamAccumulator.reset / RunStreamState.onRetrying），工具调用在
+ * 本轮流结束前不会执行，故重发不会重复正文或重复执行工具。
  */
-internal fun isPostContentResendable(t: Throwable): Boolean {
+internal fun isPostContentResendable(
+    t: Throwable,
+    recentlyBackgrounded: Boolean = NetworkStatus.wasRecentlyBackgrounded()
+): Boolean {
     var cause: Throwable? = t
     var depth = 0
     var transportDisconnect = false
+    var genericIoDisconnect = false
     while (cause != null && depth < MAX_CAUSE_DEPTH) {
         when (cause) {
+            is CancellationException -> return false
             is AmbiguousRequestTimeoutException -> return false
             is LocalPolicyException -> return false
             is java.security.cert.CertificateException -> return false
             is StreamApiException -> return false
             is HttpException -> return false
             is EnrichedHttpException -> return false
-            is IOException -> transportDisconnect = true
+            // 连接建立/TLS 握手失败不可能发生在吐字之后：不算传输层断流。
+            is ConnectException -> return false
+            is UnknownHostException -> return false
+            is javax.net.ssl.SSLHandshakeException -> return false
+            is java.net.SocketException -> transportDisconnect = true
+            is java.io.EOFException -> transportDisconnect = true
+            is IOException -> genericIoDisconnect = true
         }
         val message = cause.message?.lowercase()
-        if (message != null && TRANSIENT_MESSAGES.any { message.contains(it) }) {
+        if (message != null && RESET_MESSAGES.any { message.contains(it) }) {
+            transportDisconnect = true
+        }
+        // 流空闲看门狗/首内容守卫掐断响应体时，阻塞读取常只抛 IOException("closed")。
+        if (message != null && message.trim() in CLOSED_STREAM_MESSAGES) {
             transportDisconnect = true
         }
         cause = cause.cause
         depth++
     }
-    return transportDisconnect
+    if (transportDisconnect) return true
+    return genericIoDisconnect && recentlyBackgrounded
 }
+
+/** 响应体被本地关闭时阻塞读取的裸文案（看门狗掐断的典型形态）。 */
+private val CLOSED_STREAM_MESSAGES = setOf("closed", "socket closed", "stream closed")
 
 /**
  * 结构化确定性客户端错误：本地策略拒绝、证书校验失败、HTTP/流内 4xx
@@ -608,6 +651,16 @@ fun isDeterministicClientError(t: Throwable): Boolean {
     if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null ||
         t.isUnsupportedPenaltyError()
     ) return true
+    // 403 响应体明确鉴权/参数错：切完 Key 快速失败，不按普通 403 退避重试。
+    if (t.isExplicitNonRetryable403Error()) return true
+    // bad_response_status_code 透传的上游 4xx（401/402/404/422 等）与真实
+    // 状态码同口径：403/408/429 例外（退避/切 Key），其余确定性快速失败；
+    // 上游 400/408/5xx 或未知是网关瞬时错误，不在此列。
+    t.badResponseUpstreamStatusCode()?.let { upstream ->
+        if (upstream in 400..499 && upstream != 400 && upstream != 403 &&
+            upstream != 408 && upstream != 429
+        ) return true
+    }
     // 网关 opaque 包装 400 不是确定性参数错，按网关类瞬时错误退避重试。
     if (t.isBadResponseStatusCodeError()) return false
     // 先扫硬否决：本地策略/证书、鉴权与参数类流内码、402/403/400 之外的 4xx。
@@ -709,6 +762,9 @@ private const val MAX_CAUSE_DEPTH = 5
  * Key（单 Key）且尚未吐字时，退避重试才是正确处理——429 是瞬时限流，常带 Retry-After。
  */
 fun isRateLimitError(t: Throwable): Boolean {
+    // bad_response_status_code 透传的上游 429 就是限流：切 Key / 限流退避，
+    // 不能当网关瞬时错误同 Key 原样重发。外层包装 400 不否决它。
+    if (t.badResponseUpstreamStatusCode() == 429) return true
     // cause 链里有确定性错误（鉴权/参数/不存在等）时优先否决限流软分类：
     // 外层 rate limit 文案不能把 401/400 带成退避重试。
     var current: Throwable? = t
@@ -791,8 +847,22 @@ data class RetryErrorInfo(
 
 /** 把触发重试的异常归类为 UI 可展示的错误摘要。 */
 fun Throwable.toRetryErrorInfo(): RetryErrorInfo = when {
-    // 网关 opaque 包装 400 按服务端错误展示，不显示成未知/参数错。
-    isBadResponseStatusCodeError() -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+    // bad_response_status_code 按透传的上游码展示（429 限流/403 拒绝/5xx 服务端），
+    // 上游码未知时按网关服务端错误展示，不显示成未知/参数错。
+    badResponseUpstreamStatusCode() != null || isBadResponseStatusCodeError() -> {
+        when (val upstream = badResponseUpstreamStatusCode()) {
+            429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, upstream)
+            403 -> RetryErrorInfo(RetryErrorKind.FORBIDDEN, upstream)
+            503, 529 -> RetryErrorInfo(RetryErrorKind.SERVER_OVERLOADED, upstream)
+            504, 502, 408 -> RetryErrorInfo(RetryErrorKind.GATEWAY_TIMEOUT, upstream)
+            null -> RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+            else -> if (upstream >= 500) {
+                RetryErrorInfo(RetryErrorKind.SERVER_ERROR, upstream)
+            } else {
+                RetryErrorInfo(RetryErrorKind.UNKNOWN, upstream)
+            }
+        }
+    }
     this is EnrichedHttpException -> when {
         statusCode == 429 -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT, statusCode)
         statusCode == 403 -> RetryErrorInfo(RetryErrorKind.FORBIDDEN, statusCode)
@@ -1160,6 +1230,9 @@ suspend fun streamWithStaircaseRetry(
     jitterRandom: () -> Double = { Random.nextDouble() }
 ) {
     var attempt = 0
+    // 已吐字断流重发单独计数：与用户总次数取小（见 POST_CONTENT_RESEND_LIMIT），
+    // 未吐字重试不占这个名额、仍完全按用户次数。
+    var postContentResends = 0
     while (true) {
         var receivedContent = false
         try {
@@ -1190,13 +1263,18 @@ suspend fun streamWithStaircaseRetry(
                 }
                 if (!receivedContent && isDeterministicClientError(e)) throw e
             }
-            // 已吐字后仅传输层断流可重发（见 isPostContentResendable）：退后台
-            // 链路被收回/切换时流常吐到一半才断，不重发整轮就直接中断；
-            // 重发前 Retrying 事件会清空已展示正文/思考，不会重复展示，
-            // 工具在本轮流结束前未执行。结构化服务端错误已吐字仍不重发。
+            // 已吐字后仅真传输层断流可重发（见 isPostContentResendable，前台
+            // 收紧、退后台放宽）：链路被收回/切换时流常吐到一半才断，
+            // 不重发整轮就直接中断；重发前 Retrying 事件会清空已展示
+            // 正文/思考，不会重复展示，工具在本轮流结束前未执行。
+            // 结构化服务端错误已吐字仍不重发。已吐字重发单独限次并与
+            // 用户次数取小（已生成部分可能已计费，防多次整请求重发重复计费）；
+            // 用户填 0 即不重发、填 1000 已吐字也最多重发 POST_CONTENT_RESEND_LIMIT 次。
             if (receivedContent && !isPostContentResendable(e)) throw e
+            if (receivedContent && postContentResends >= POST_CONTENT_RESEND_LIMIT) throw e
             val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
+            if (receivedContent) postContentResends++
             // 退避序号跨阶段续数：瘦身后不从头等，单次等待仍按退避上限封顶。
             val wait = retryDelayMillis(alreadyUsedRetries.coerceAtLeast(0) + attempt, e, backoff, jitterRandom)
             val totalMax = maxRetries.coerceAtLeast(0)

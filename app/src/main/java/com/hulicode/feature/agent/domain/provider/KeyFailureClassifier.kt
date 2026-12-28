@@ -19,6 +19,12 @@ import retrofit2.HttpException
  */
 fun Throwable.isKeySwitchFailure(statusCodes: Set<Int> = DEFAULT_KEY_SWITCH_STATUS_CODES): Boolean {
     if (isConversationBlocked(this)) return false
+    // bad_response_status_code 包装透传的上游码与真实状态码同等对待：
+    // param=401/403/402/429 是坏 Key/限流，必须切 Key，不能当网关瞬时
+    // 错误同 Key 反复重发。同样受自定义码表约束。
+    badResponseUpstreamStatusCode()?.let { upstream ->
+        if (upstream in statusCodes) return true
+    }
     // cause 链里有确定性非 Key 错误（参数错、模型不存在等）时优先否决：
     // 换 Key 也修不好，不能被外层余额/鉴权文案带偏去轮换。
     if (hasNonKeyDeterministicVeto(statusCodes)) return false
@@ -174,7 +180,12 @@ fun Throwable.isBalanceOrQuotaError(): Boolean {
 fun Throwable.isForbidden403Error(): Boolean {
     if (isConversationBlocked(this)) return false
     if (isBalanceOrQuotaError()) return false
-    var candidate = false
+    // 响应体明确鉴权/参数错的 403 不是普通 403：切完 Key 快速失败，不退避重试。
+    if (isExplicitNonRetryable403Error()) return false
+    // bad_response_status_code 透传的上游 403 错误体不可读，按普通 403 处理；
+    // 外层包装 400 不能否决它。
+    val badResponseUpstream = badResponseUpstreamStatusCode()
+    var candidate = badResponseUpstream == 403
     var current: Throwable? = this
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
@@ -194,13 +205,15 @@ fun Throwable.isForbidden403Error(): Boolean {
                 if (current.statusCode == 403) candidate = true
                 current.statusCode in 400..499 &&
                     current.statusCode != 403 && current.statusCode != 408 &&
-                    current.statusCode != 429
+                    current.statusCode != 429 &&
+                    !(badResponseUpstream != null && current.statusCode == 400)
             }
             is HttpException -> {
                 if (current.code() == 403) candidate = true
                 current.code() in 400..499 &&
                     current.code() != 403 && current.code() != 408 &&
-                    current.code() != 429
+                    current.code() != 429 &&
+                    !(badResponseUpstream != null && current.code() == 400)
             }
             else -> false
         }
@@ -264,6 +277,10 @@ internal val NON_KEY_DETERMINISTIC_STREAM_CODES = setOf(
 internal fun Throwable.hasNonKeyDeterministicVeto(
     statusCodes: Set<Int> = DEFAULT_KEY_SWITCH_STATUS_CODES
 ): Boolean {
+    // bad_response_status_code 的外层 400 只是包装码、不是参数错：
+    // 上游码已单独分流（见 isKeySwitchFailure），不能让外层 400 把
+    // param=401/403/429 的切 Key 判定否决掉。
+    val badResponseWrapper = badResponseUpstreamStatusCode() != null
     var current: Throwable? = this
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
@@ -277,10 +294,12 @@ internal fun Throwable.hasNonKeyDeterministicVeto(
             }
             is EnrichedHttpException -> current.statusCode in 400..499 &&
                 current.statusCode != 408 && current.statusCode != 429 &&
-                current.statusCode !in statusCodes
+                current.statusCode !in statusCodes &&
+                !(badResponseWrapper && current.statusCode == 400)
             is HttpException -> current.code() in 400..499 &&
                 current.code() != 408 && current.code() != 429 &&
-                current.code() !in statusCodes
+                current.code() !in statusCodes &&
+                !(badResponseWrapper && current.code() == 400)
             else -> false
         }
         if (veto) return true

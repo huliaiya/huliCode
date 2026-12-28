@@ -234,21 +234,24 @@ class SyncEngine(
         }
         
         val failures = mutableListOf<String>()
-        // 简单递归下载实现
-        suspend fun pull(remoteDir: String, localDir: File) {
+        val budget = SyncBudget()
+        // 简单递归下载实现（深度/条数/字节上限见 SyncLimits，超限抛错中止）
+        suspend fun pull(remoteDir: String, localDir: File, depth: Int) {
             val files = syncClient.listFiles(remoteDir)
             for (file in files) {
                 currentCoroutineContext().ensureActive()
                 if (!validName(file.name) || file.isSymlink) { FileLogger.w(TAG, "Sync: skip unsafe remote entry ${file.name}"); continue }
                 if (isIgnored("$remoteDir/${file.name}")) continue
+                budget.chargeEntry(depth, file.name)
                 val rPath = "$remoteDir/${file.name}"
                 val lFile = File(localDir, file.name)
                 if (!lFile.canonicalPath.startsWith(File(mount.localMountPath).canonicalPath + File.separator)) continue
                 if (Files.isSymbolicLink(lFile.toPath())) { FileLogger.w(TAG, "Sync: skip local symlink $lFile"); continue }
                 if (file.isDirectory) {
                     if (!lFile.exists() && !lFile.mkdirs()) throw java.io.IOException("mkdir failed: $lFile")
-                    pull(rPath, lFile)
+                    pull(rPath, lFile, depth + 1)
                 } else {
+                    budget.chargeFile(file.size, rPath)
                     try {
                         // 冲突副本：本地文件与上次同步指纹不一致（同尺寸改写
                         // 也算，此前只比 size，同尺寸修改被远程直接覆盖丢失）
@@ -280,7 +283,7 @@ class SyncEngine(
                 }
             }
         }
-        pull(mount.remotePath, localRoot)
+        pull(mount.remotePath, localRoot, 1)
         saveIndex()
         throwIfSyncFailures("全量下载", failures)
     }
@@ -296,13 +299,15 @@ class SyncEngine(
         if (!localRoot.exists()) return@runFullSync
 
         val failures = mutableListOf<String>()
-        suspend fun push(localDir: File, remoteDir: String) {
+        val budget = SyncBudget()
+        suspend fun push(localDir: File, remoteDir: String, depth: Int) {
             val files = localDir.listFiles() ?: return
             for (file in files) {
                 currentCoroutineContext().ensureActive()
                 if (Files.isSymbolicLink(file.toPath())) continue
                 if (!isCanonicallyInsideMount(file)) continue
                 if (isIgnored(file.absolutePath)) continue
+                budget.chargeEntry(depth, file.name)
                 val rPath = "$remoteDir/${file.name}"
                 if (file.isDirectory) {
                     // 远程目录可能已由先前同步创建，已存在时报错可忽略。
@@ -310,13 +315,14 @@ class SyncEngine(
                         if (e is CancellationException) throw e
                         FileLogger.w(TAG, "Sync: 远程目录创建失败 $rPath: ${e.message}")
                     }
-                    push(file, rPath)
+                    push(file, rPath, depth + 1)
                 } else {
                     val rel = relativeKey(file.absolutePath)
                     if (!force && !shouldUpload(rel, file)) {
                         FileLogger.d(TAG, "Sync: 未变化，跳过上传 $rPath")
                         continue
                     }
+                    budget.chargeFile(file.length(), rPath)
                     try {
                         val snapshot = snapshotFingerprint(rel, file)
                         syncClient.uploadFile(file.absolutePath, rPath)
@@ -337,7 +343,7 @@ class SyncEngine(
                 }
             }
         }
-        push(localRoot, mount.remotePath)
+        push(localRoot, mount.remotePath, 1)
         saveIndex()
         throwIfSyncFailures("全量上传", failures)
     }
@@ -360,6 +366,9 @@ class SyncEngine(
         // 计算对应的远程路径
         val relativePath = relUnder(localPath, mount.localMountPath) ?: return
         if (relativePath.split('/').any { it == ".." }) return
+        if (relativePath.split('/').size > SyncLimits.MAX_DEPTH) {
+            FileLogger.w(TAG, "Sync: 路径深度超过 ${SyncLimits.MAX_DEPTH} 层上限，跳过 $localPath"); return
+        }
         val remotePath = "${mount.remotePath}/$relativePath"
 
         try {
@@ -371,6 +380,8 @@ class SyncEngine(
                 if (file.isDirectory) {
                     syncClient.createDirectory(remotePath)
                     FileLogger.i(TAG, "Sync: Created remote directory $remotePath")
+                } else if (file.length() > SyncLimits.MAX_FILE_BYTES) {
+                    FileLogger.w(TAG, "Sync: 文件超过单文件上限 ${SyncLimits.MAX_FILE_BYTES} 字节，跳过上传 $remotePath")
                 } else if (!shouldUpload(relativePath, file)) {
                     FileLogger.d(TAG, "Sync: 未变化，跳过上传 $remotePath")
                 } else {

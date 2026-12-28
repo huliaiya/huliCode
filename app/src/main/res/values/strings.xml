@@ -642,6 +642,7 @@
     <string name="huli_gateway_code_hint">输入邮箱收到的验证码</string>
     <string name="huli_gateway_verify_login">验证并登录</string>
     <string name="huli_gateway_code_sent">验证码已发送到 %1$s，请查收邮箱</string>
+    <string name="huli_gateway_code_cooldown_unconfirmed">该邮箱刚请求过验证码，如未收到请在 %1$d 秒后重试</string>
     <string name="huli_gateway_github_code_hint">在浏览器打开 GitHub 授权页，输入下面的验证码完成授权：</string>
     <string name="huli_gateway_open_browser">打开浏览器授权</string>
     <string name="huli_gateway_code_copied">验证码已复制</string>
@@ -817,6 +818,7 @@
     <string name="notification_approval_action_approve_plan">批准</string>
     <string name="notification_approval_in_app_only">敏感变更，请打开 App 查看详情后确认</string>
     <string name="notification_approval_truncated_in_app_only">…（内容过长已截断，请打开 App 查看详情后确认）</string>
+    <string name="notification_approval_long_in_app_only">内容较长，请打开 App 查看详情后确认</string>
     <string name="notification_credential_git_approve_body">%1$s（账号 %2$s）：容器请求已保存凭证，批准或拒绝</string>
     <string name="notification_credential_session_line">会话：%1$s</string>
     <string name="notification_credential_git_fill_title">Git 需要填写凭证</string>
@@ -981,6 +983,8 @@
     <string name="chat_read_file_failed">无法读取所选文件</string>
     <string name="chat_camera_file_failed">无法创建拍照临时文件</string>
     <string name="chat_workspace_unavailable">工作区不可用</string>
+    <string name="chat_interjection_queue_full">插话队列已满，本条未能插入当前轮（已保存到对话，下一轮可见）</string>
+    <string name="chat_interjection_too_large">本条插话内容过大，未能插入当前轮（已保存到对话，下一轮可见）</string>
     <string name="chat_upload_failed">上传失败</string>
     <string name="chat_attachment_too_large">附件超过 %1$s，请重新选择</string>
     <string name="chat_attachment_workflow_unsupported">当前工作流不支持附件，未发送；请切换支持附件的工作流或移除附件</string>
@@ -2464,6 +2468,10 @@
     <string name="remote_key_import_failed">私钥导入失败，请检查私钥内容</string>
     <string name="remote_connection_saved_sync_failed">连接已保存，但同步主机指纹失败：%1$s</string>
     <string name="remote_host_key_rejected">已拒绝主机指纹，连接已保存但未同步指纹</string>
+    <string name="remote_ftp_plaintext_title">确认明文 FTP 连接？</string>
+    <string name="remote_ftp_plaintext_message">服务器 %1$s:%2$d 不支持 FTPS 加密。继续将以明文发送 FTP 口令与文件内容，局域网内其他设备可能窃听。确认后将记住该主机与端口。建议改用 SFTP 或为服务器启用 FTPS。</string>
+    <string name="remote_ftp_plaintext_confirm">确认明文连接</string>
+    <string name="remote_ftp_plaintext_rejected">已拒绝明文 FTP 连接，未发送口令</string>
     <string name="remote_key_passphrase">口令（可选）</string>
     <string name="remote_toggle_password">切换密码可见性</string>
     <string name="remote_test_connection">测试连通性</string>

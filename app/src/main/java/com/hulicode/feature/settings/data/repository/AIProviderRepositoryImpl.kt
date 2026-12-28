@@ -152,6 +152,8 @@ class AIProviderRepositoryImpl @Inject constructor(
         FileLogger.i(TAG, "删除提供商 id=$id")
         val existing = aiProviderDao.getProviderById(id)
         aiProviderDao.deleteProvider(id)
+        // 清权威并发上限：同 id 重建不继承已删供应商的旧上限。
+        requestConcurrencyLimiter.removeLimit(id)
         if (existing != null &&
             isHuliGatewayProviderIdentity(existing.id, existing.baseUrl)
         ) {
@@ -169,6 +171,7 @@ class AIProviderRepositoryImpl @Inject constructor(
                     it.id in ids && isHuliGatewayProviderIdentity(it.id, it.baseUrl)
                 }
                 agentDatabase.withTransaction { aiProviderDao.deleteProviders(ids) }
+                requestConcurrencyLimiter.removeLimits(ids)
                 if (touchesHuliAccount) cancelQuotaResetIfNoAccountToken()
             }
         }

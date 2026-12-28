@@ -195,4 +195,117 @@ class InvalidParamsErrorTest {
                 .isBadResponseStatusCodeError()
         )
     }
+
+    @Test
+    fun bad_response_upstream_status_code_drives_key_and_rate_limit_paths() {
+        fun wrapped(param: String) = httpErrorWithBody(
+            400,
+            """{"error":{"message":"openai_error","type":"upstream_error",""" +
+                """"code":"bad_response_status_code","param":"$param"}}"""
+        )
+        // param=401/403：坏 Key 切 Key，不当网关瞬时错误同 Key 重发。
+        val unauthorized = wrapped("401")
+        assertEquals(401, unauthorized.badResponseUpstreamStatusCode())
+        assertFalse(unauthorized.isBadResponseStatusCodeError())
+        assertTrue(unauthorized.isKeySwitchFailure())
+        assertFalse(isRetriableNetworkError(unauthorized))
+        assertTrue(isDeterministicClientError(unauthorized))
+        assertEquals(401, unauthorized.toRetryErrorInfo().statusCode)
+
+        val forbidden = wrapped("403")
+        assertEquals(403, forbidden.badResponseUpstreamStatusCode())
+        assertFalse(forbidden.isBadResponseStatusCodeError())
+        assertTrue(forbidden.isKeySwitchFailure())
+        // 上游 403 错误体不可读、无明确证据：按普通 403 退避，不快速失败。
+        assertTrue(forbidden.isForbidden403Error())
+        assertFalse(isDeterministicClientError(forbidden))
+        assertEquals(RetryErrorKind.FORBIDDEN, forbidden.toRetryErrorInfo().kind)
+
+        // param=429：限流分流，切 Key / 限流退避，不走网关退避。
+        val limited = wrapped("429")
+        assertEquals(429, limited.badResponseUpstreamStatusCode())
+        assertFalse(limited.isBadResponseStatusCodeError())
+        assertTrue(limited.isKeySwitchFailure())
+        assertTrue(isRateLimitError(limited))
+        assertFalse(isGatewayTimeoutError(limited))
+        assertEquals(RetryErrorKind.RATE_LIMIT, limited.toRetryErrorInfo().kind)
+        assertEquals(1_000L, retryDelayMillis(0, limited) { 0.0 })
+
+        // param=404/422：确定性客户端错误，快速失败不切 Key 不重试。
+        val notFound = wrapped("404")
+        assertFalse(notFound.isBadResponseStatusCodeError())
+        assertFalse(notFound.isKeySwitchFailure())
+        assertTrue(isDeterministicClientError(notFound))
+
+        // param=502/400/缺失：网关瞬时错误，退避重发。
+        assertTrue(wrapped("502").isBadResponseStatusCodeError())
+        assertTrue(wrapped("400").isBadResponseStatusCodeError())
+        assertEquals(502, wrapped("502").badResponseUpstreamStatusCode())
+        // 文案形态 bad response status code 401 同样解析。
+        val textual = IllegalStateException(
+            "HTTP 400: bad response status code 401 (code=bad_response_status_code)"
+        )
+        assertEquals(401, textual.badResponseUpstreamStatusCode())
+        assertTrue(textual.isKeySwitchFailure())
+    }
+
+    @Test
+    fun explicit_403_auth_or_param_error_is_not_retried_but_plain_403_is() {
+        // 响应体明确鉴权错：切完 Key 快速失败，不按普通 403 退避重试。
+        val invalidKey = httpErrorWithBody(
+            403,
+            """{"error":{"message":"Invalid API key","code":"invalid_api_key"}}"""
+        )
+        assertTrue(invalidKey.isExplicitNonRetryable403Error())
+        assertTrue(invalidKey.isKeySwitchFailure())
+        assertFalse(invalidKey.isForbidden403Error())
+        assertTrue(isDeterministicClientError(invalidKey))
+
+        val paramError = httpErrorWithBody(
+            403,
+            """{"error":{"message":"bad param","type":"invalid_request_error","param":"temperature"}}"""
+        )
+        assertTrue(paramError.isExplicitNonRetryable403Error())
+        assertTrue(isDeterministicClientError(paramError))
+
+        // 普通 403（WAF/风控、无明确证据）保留退避重试。
+        val plain = httpErrorWithBody(403, """{"error":{"message":"Forbidden"}}""")
+        assertFalse(plain.isExplicitNonRetryable403Error())
+        assertTrue(plain.isForbidden403Error())
+        assertFalse(isDeterministicClientError(plain))
+
+        // 余额类 403 可能恢复，仍退避重试。
+        val balance = httpErrorWithBody(
+            403,
+            """{"error":{"message":"Insufficient account balance","code":"insufficient_balance"}}"""
+        )
+        assertFalse(balance.isExplicitNonRetryable403Error())
+        assertFalse(isDeterministicClientError(balance))
+    }
+
+    @Test
+    fun penalty_learning_is_scoped_by_provider_and_model() {
+        PenaltyLearning.clear()
+        try {
+            val error = IllegalStateException(
+                "HTTP 400: invalid presence_penalty: only 0 is allowed for this model"
+            )
+            assertFalse(PenaltyLearning.shouldDisable("p1", "https://a.example", "m1"))
+            assertTrue(PenaltyLearning.observe("p1", "https://a.example", "m1", error))
+            // 跨轮/跨会话同渠道同模型直接关；换模型或换渠道不误关。
+            assertTrue(PenaltyLearning.shouldDisable("p1", "https://a.example", "m1"))
+            assertFalse(PenaltyLearning.shouldDisable("p1", "https://a.example", "m2"))
+            assertFalse(PenaltyLearning.shouldDisable("p2", "https://b.example", "m1"))
+            // 无关错误不学习。
+            assertFalse(
+                PenaltyLearning.observe(
+                    "p1", "https://a.example", "m3",
+                    IllegalStateException("HTTP 500: boom")
+                )
+            )
+            assertFalse(PenaltyLearning.shouldDisable("p1", "https://a.example", "m3"))
+        } finally {
+            PenaltyLearning.clear()
+        }
+    }
 }

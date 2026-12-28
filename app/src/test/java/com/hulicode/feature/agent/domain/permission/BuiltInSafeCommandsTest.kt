@@ -30,16 +30,31 @@ class BuiltInSafeCommandsTest {
 
     @Test
     fun gitReadOnlySubcommands_areSafe() {
-        assertTrue(safe("git status"))
-        assertTrue(safe("git status -s"))
+        // 纯元数据 log 与不触发 config 命令键的子命令仍自动放行。
         assertTrue(safe("git log --oneline -5"))
-        assertTrue(safe("git diff --stat"))
-        assertTrue(safe("git diff --name-only HEAD~1"))
-        assertTrue(safe("git show --stat abc1234"))
-        assertTrue(safe("git log --stat -3"))
+        assertTrue(safe("git log --graph --decorate -10"))
+        assertTrue(safe("git log --name-only -3"))
         assertTrue(safe("git rev-parse HEAD"))
         assertTrue(safe("git ls-files"))
         assertTrue(safe("git config --get user.name"))
+        assertTrue(safe("git stash list"))
+    }
+
+    @Test
+    fun gitConfigExecutableForms_areNotSafe() {
+        // status/diff/show 与 log diff 形态可被仓库 config 通配族命令键
+        // （filter clean / textconv / diff driver）触发无审批执行，
+        // 不再自动放行；--show-signature 触发 gpg 程序同样弹窗。
+        assertFalse(safe("git status"))
+        assertFalse(safe("git status -s"))
+        assertFalse(safe("git diff --stat"))
+        assertFalse(safe("git diff --name-only HEAD~1"))
+        assertFalse(safe("git show --stat abc1234"))
+        assertFalse(safe("git show --name-only abc1234"))
+        assertFalse(safe("git log --stat -3"))
+        assertFalse(safe("git log --numstat -3"))
+        assertFalse(safe("git log --show-signature -1"))
+        assertFalse(safe("git stash list --stat"))
     }
 
     @Test
@@ -152,9 +167,9 @@ class BuiltInSafeCommandsTest {
         assertFalse(safe("git log --grep=password"))
         assertFalse(safe("git diff --stat -p"))
         assertFalse(safe("git config --get http.https://example.com.extraheader"))
-        // 元数据形态仍自动放行。
+        // 元数据 log 仍自动放行；diff/show 元数据形态也弹窗（config 执行面）。
         assertTrue(safe("git log --oneline -5"))
-        assertTrue(safe("git diff --name-status"))
-        assertTrue(safe("git show --name-only abc1234"))
+        assertFalse(safe("git diff --name-status"))
+        assertFalse(safe("git show --name-only abc1234"))
     }
 }

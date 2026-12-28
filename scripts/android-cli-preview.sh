@@ -64,11 +64,18 @@ GRADLE_ARGS=(
   "--no-daemon"
 )
 RELAY_PID=""
-cleanup_relay() { [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null || true; }
+RELAY_LOG=""
+cleanup_relay() {
+  [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null || true
+  [ -n "$RELAY_LOG" ] && rm -f "$RELAY_LOG" || true
+}
 trap cleanup_relay EXIT
 if [ -n "${https_proxy:-}${HTTPS_PROXY:-}" ] && command -v python3 >/dev/null 2>&1; then
   RELAY_PORT="${ANDROID_CLI_PROXY_PORT:-18080}"
-  python3 "$ROOT/scripts/android-cli-proxy-relay.py" "$RELAY_PORT" >/tmp/android-cli-proxy-relay.log 2>&1 &
+  # 安全临时文件：mktemp 以 O_EXCL+0600 创建随机名日志，防可预测
+  # /tmp 路径被预置符号链接重定向写入（旧版固定 /tmp/...log）。
+  RELAY_LOG="$(mktemp "${TMPDIR:-/tmp}/android-cli-proxy-relay.XXXXXX.log")"
+  python3 "$ROOT/scripts/android-cli-proxy-relay.py" "$RELAY_PORT" >"$RELAY_LOG" 2>&1 &
   RELAY_PID=$!
   sleep 1
   if kill -0 "$RELAY_PID" 2>/dev/null; then

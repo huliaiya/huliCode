@@ -330,7 +330,7 @@ class TerminalSessionTool @Inject constructor(
         }
 
     /** git 类命令执行前快照已有仓库；非 git 命令返回 null 表示无需检测。 */
-    private suspend fun snapshotBefore(command: String?, projectRoot: String): Pair<String, Set<String>>? {
+    private suspend fun snapshotBefore(command: String?, projectRoot: String): Pair<String, Set<String>?>? {
         if (command.isNullOrBlank() || !repoAutoBinder.mightChangeRepo(command)) return null
         val root = scanRoot(projectRoot)
         return root to repoAutoBinder.snapshotRepos(root)
@@ -339,7 +339,7 @@ class TerminalSessionTool @Inject constructor(
     /** 登记并立即检测一次 terminal 克隆；未完成时 pending 留待后续 read/close 再检测。 */
     private suspend fun checkCloneBinding(
         sessionId: String?,
-        snapshot: Pair<String, Set<String>>?,
+        snapshot: Pair<String, Set<String>?>?,
         tabId: String,
         finished: Boolean
     ) {

@@ -18,11 +18,21 @@ import urllib.parse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# 已知预设 id -> 允许的 baseUrl 主机（钉扎，换主机必须改这里并说明）
-PINNED_PROVIDER_HOSTS = {"hulicode": {"aiapi.huliaiya.icu"}}
+# 已知预设 id -> 钉扎表（与 App 侧 ProviderPresetLibrary.PINNED_PROVIDERS
+# 同口径：主机/端口/路径/type/models 全钉，改任一项须两边同步并说明）
+PINNED_PROVIDERS = {
+    "hulicode": {
+        "hosts": {"aiapi.huliaiya.icu"},
+        "ports": {None, 443},
+        "paths": {"", "/"},
+        "types": {"OPENAI"},
+        "models": set(),
+    }
+}
 ALLOWED_WEBSITE_HOSTS = {"qun.qq.com"}
 ALLOWED_SPONSOR_HOSTS = {"afdian.com"}
-PROVIDER_TYPES = {"OPENAI", "ANTHROPIC", "GEMINI"}
+SPONSOR_LINK_PATH_RE = re.compile(r"^/(a|u)/[A-Za-z0-9_-]{1,64}$")
+IMAGE_PATH_RE = re.compile(r"^/[A-Za-z0-9_\-./]+\.(png|jpg|jpeg|webp|gif)$", re.I)
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 errors = []
@@ -31,12 +41,47 @@ errors = []
 def https_host(url, allowed, what):
     if not isinstance(url, str) or len(url) > 2048:
         errors.append(f"{what}: URL 缺失或过长")
-        return
+        return None
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or parsed.hostname not in allowed:
         errors.append(f"{what}: 须为 https 且主机在白名单 {sorted(allowed)}，实际 {url!r}")
     if parsed.username or parsed.password:
         errors.append(f"{what}: URL 不得带凭据")
+    if parsed.port not in (None, 443):
+        errors.append(f"{what}: 端口须为默认 443，实际 {parsed.port}")
+    if parsed.fragment:
+        errors.append(f"{what}: URL 不得带 fragment")
+    return parsed
+
+
+def check_sponsor_url(url, what, image=False):
+    """与 App 侧 SponsorCatalog.sanitizeSponsorUrl 同口径。"""
+    if not isinstance(url, str) or len(url) > 2048:
+        errors.append(f"{what}: URL 缺失或过长")
+        return
+    parsed = urllib.parse.urlparse(url)
+    host = parsed.hostname or ""
+    if image:
+        host_ok = host == "afdiancdn.com" or (
+            host.endswith(".afdiancdn.com")
+            and host[: -len(".afdiancdn.com")]
+            and "." not in host[: -len(".afdiancdn.com")]
+        )
+        path_ok = bool(IMAGE_PATH_RE.match(parsed.path or ""))
+    else:
+        host_ok = host == "afdian.com"
+        path_ok = bool(SPONSOR_LINK_PATH_RE.match(parsed.path or ""))
+    if (
+        parsed.scheme != "https"
+        or not host_ok
+        or not path_ok
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.port not in (None, 443)
+    ):
+        errors.append(f"{what}: 不符合赞助链接白名单（主机/路径/端口），实际 {url!r}")
 
 
 def check_providers(path):
@@ -58,14 +103,25 @@ def check_providers(path):
         if pid in seen:
             errors.append(f"{rel}: id 重复: {pid}")
         seen.add(pid)
-        if pid not in PINNED_PROVIDER_HOSTS:
-            errors.append(f"{rel}: 未知预设 id {pid}（新增预设须先在 PINNED_PROVIDER_HOSTS 钉扎主机）")
+        pinned = PINNED_PROVIDERS.get(pid)
+        if pinned is None:
+            errors.append(f"{rel}: 未知预设 id {pid}（新增预设须先在 PINNED_PROVIDERS 钉扎）")
             continue
-        if item.get("type") not in PROVIDER_TYPES:
-            errors.append(f"{rel}: {pid} type 不合法: {item.get('type')!r}")
+        if item.get("type") not in pinned["types"]:
+            errors.append(f"{rel}: {pid} type 未钉扎: {item.get('type')!r}")
         if not isinstance(item.get("name"), str) or not (1 <= len(item["name"]) <= 64):
             errors.append(f"{rel}: {pid} name 缺失或过长")
-        https_host(item.get("baseUrl"), PINNED_PROVIDER_HOSTS[pid], f"{rel}: {pid} baseUrl")
+        parsed = https_host(item.get("baseUrl"), pinned["hosts"], f"{rel}: {pid} baseUrl")
+        if parsed is not None:
+            if parsed.port not in pinned["ports"]:
+                errors.append(f"{rel}: {pid} baseUrl 端口未钉扎: {parsed.port}")
+            if (parsed.path or "") not in pinned["paths"]:
+                errors.append(f"{rel}: {pid} baseUrl 路径未钉扎: {parsed.path!r}")
+            if parsed.query:
+                errors.append(f"{rel}: {pid} baseUrl 不得带 query")
+        models = item.get("models") or []
+        if not isinstance(models, list) or any(m not in pinned["models"] for m in models):
+            errors.append(f"{rel}: {pid} models 含未钉扎模型: {models!r}")
         if item.get("websiteUrl"):
             https_host(item["websiteUrl"], ALLOWED_WEBSITE_HOSTS, f"{rel}: {pid} websiteUrl")
         tags = item.get("tags") or []
@@ -93,9 +149,9 @@ def check_sponsors(path):
             errors.append(f"{rel}: id 不合法或重复: {sid!r}")
             continue
         seen.add(sid)
-        https_host(item.get("url"), ALLOWED_SPONSOR_HOSTS, f"{rel}: {sid} url")
+        check_sponsor_url(item.get("url"), f"{rel}: {sid} url")
         if item.get("qrImageUrl"):
-            https_host(item["qrImageUrl"], ALLOWED_SPONSOR_HOSTS, f"{rel}: {sid} qrImageUrl")
+            check_sponsor_url(item["qrImageUrl"], f"{rel}: {sid} qrImageUrl", image=True)
 
 
 def main():

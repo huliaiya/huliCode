@@ -113,4 +113,53 @@ class BridgeStreamTrackerTest {
         assertTrue(out.contains("结论"))
         assertTrue(out.contains("Bash（执行中）"))
     }
+
+    @Test
+    fun resendAfterDisconnect_resetsSentCharsAndEmitsNewReplyFromStart() {
+        val tracker = BridgeStreamTracker()
+        val first = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "旧回复写到一半就断了")
+        )
+        assertTrue(first!!.contains("旧回复写到一半就断了"))
+
+        // 断流重发：正文先被清空，再生成完全不同的新回复。旧逻辑按字符数
+        // 增量会把新回复开头截掉；现在应重置并全文发出带标注的新回复。
+        assertNull(
+            tracker.collect(
+                emptyList(),
+                AgentRunLiveSnapshot(messageId = "assistant-1", content = "")
+            )
+        )
+        val resent = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "新回复")
+        )
+        assertTrue(resent!!.contains("新回复"))
+        // 清空已重置：新回复从头发送，不带旧半截拼接。
+        assertFalse(resent.contains("旧回复"))
+    }
+
+    @Test
+    fun rewrittenContentWithoutClear_emitsFullNewTextWithNotice() {
+        val tracker = BridgeStreamTracker()
+        tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "旧的半截内容比较长")
+        )
+        // 没观察到清空瞬间、新回复直接分叉：标注后全文发出，不截开头。
+        val resent = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "全新答复")
+        )
+        assertTrue(resent!!.contains("断流重发"))
+        assertTrue(resent.contains("全新答复"))
+        // 后续增量照常只发新增部分。
+        val delta = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "全新答复续")
+        )
+        assertTrue(delta!!.contains("续"))
+        assertFalse(delta.contains("全新答复"))
+    }
 }

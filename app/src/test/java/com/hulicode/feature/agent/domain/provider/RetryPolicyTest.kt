@@ -253,6 +253,74 @@ class RetryPolicyTest {
     }
 
     @Test
+    fun partialContentDisconnect_separateLimitCapsResendsBelowUserRetries() = runTest {
+        // 用户次数填 6（甚至 1000）也不封顶未吐字重试；但已吐字整请求重发
+        // 单独限 POST_CONTENT_RESEND_LIMIT 次，与用户次数取小，防重复计费。
+        var requests = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 6,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+                attemptOnce = { onContent ->
+                    requests++
+                    onContent()
+                    throw IOException("Connection reset")
+                },
+                jitterRandom = { 0.0 }
+            )
+            org.junit.Assert.fail("Expected IOException")
+        } catch (_: IOException) {
+            assertEquals(1 + POST_CONTENT_RESEND_LIMIT, requests)
+        }
+    }
+
+    @Test
+    fun partialContentGenericIo_foregroundDoesNotResend_backgroundRecovers() = runTest {
+        // 前台收紧：泛化 IOException（无重置文案）不算真传输层断流，不重发。
+        NetworkStatus.clearBackgroundHistory()
+        var foregroundRequests = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 6,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+                attemptOnce = { onContent ->
+                    foregroundRequests++
+                    onContent()
+                    throw IOException("unexpected parse failure")
+                },
+                jitterRandom = { 0.0 }
+            )
+            org.junit.Assert.fail("Expected IOException")
+        } catch (_: IOException) {
+            assertEquals(1, foregroundRequests)
+        }
+        assertFalse(isPostContentResendable(IOException("boom"), recentlyBackgrounded = false))
+        assertTrue(isPostContentResendable(IOException("boom"), recentlyBackgrounded = true))
+        // 连接建立类失败吐字后出现不算断流，后台也不放行。
+        assertFalse(isPostContentResendable(ConnectException("refused"), recentlyBackgrounded = true))
+        assertFalse(isPostContentResendable(UnknownHostException("dns"), recentlyBackgrounded = true))
+
+        // 退后台放宽：系统收回链路的泛化 IOException 仍能重发恢复。
+        NetworkStatus.updateBackground(true)
+        try {
+            var backgroundRequests = 0
+            streamWithStaircaseRetry(
+                maxRetries = 6,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+                attemptOnce = { onContent ->
+                    backgroundRequests++
+                    onContent()
+                    if (backgroundRequests == 1) throw IOException("socket operation failed")
+                },
+                jitterRandom = { 0.0 }
+            )
+            assertEquals(2, backgroundRequests)
+        } finally {
+            NetworkStatus.clearBackgroundHistory()
+        }
+    }
+
+    @Test
     fun partialContentStreamApiError_doesNotResend() = runTest {
         var requests = 0
         try {

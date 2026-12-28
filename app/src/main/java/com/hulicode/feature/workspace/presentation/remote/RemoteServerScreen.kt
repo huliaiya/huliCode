@@ -375,6 +375,9 @@ fun RemoteServerScreen(
             pendingHostKey = uiState.pendingHostKey,
             onConfirmHostKey = { viewModel.confirmHostKey() },
             onRejectHostKey = { viewModel.rejectHostKey() },
+            pendingFtpPlaintext = uiState.pendingFtpPlaintext,
+            onConfirmFtpPlaintext = { viewModel.confirmFtpPlaintext() },
+            onRejectFtpPlaintext = { viewModel.rejectFtpPlaintext() },
             onDismiss = {
                 viewModel.cancelPendingConnectionTest()
                 showAddConnectionDialog = false

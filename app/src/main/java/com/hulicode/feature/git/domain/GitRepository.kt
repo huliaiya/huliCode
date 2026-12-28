@@ -56,6 +56,16 @@ class GitRepository @Inject constructor(
 
         /** diff 允许读取的单侧文件字节上限：超过则不拉内容，直接降级为「文件过大」。 */
         const val MAX_DIFF_FILE_BYTES = 2L * 1024 * 1024
+
+        /** config 预检缓存有效期：只覆盖一次刷新内 status/log 连发。 */
+        const val CONFIG_SCAN_CACHE_TTL_MS = 2_000L
+
+        /** 执行后须清预检缓存的子命令（可能改动 .git/config）。 */
+        val CONFIG_MUTATING_SUBCOMMANDS = setOf(
+            "config", "clone", "init", "checkout", "switch", "pull", "fetch",
+            "merge", "rebase", "reset", "remote", "branch", "tag", "stash",
+            "submodule", "worktree", "cherry-pick", "revert", "am", "apply"
+        )
     }
     /**
      * 执行一条 `git` 子命令，返回合并后的 stdout+stderr 文本。仅用于只读命令（status/branches/log/remote 等）：
@@ -207,6 +217,9 @@ class GitRepository @Inject constructor(
         }
         if (dashCRepoPath == repo) return if (dashCMode) workspace to repo else repo to null
         val probe = runCatching {
+            // 探测本身也先预检：危险 config 仓库探测失败回退绑定方式，
+            // 随后 gitRaw 的预检会正式拒绝并说明原因。
+            ensureSafeRepoConfig(workspace, repo, arrayOf("rev-parse"))
             engine.runCommandSyncUnbounded(
                 GitCommandGuard.command(listOf("rev-parse", "--is-inside-work-tree"), dashC = repo),
                 workspace, 10_000
@@ -227,6 +240,7 @@ class GitRepository @Inject constructor(
         val (cwd, dashC) = if (cwdOverride != null) cwdOverride to null else resolveGitInvocation()
         ensureSafeRepoConfig(cwd, dashC, args)
         val result = engine.runCommandSyncUnbounded(buildGitCommand(args, dashC), cwd, timeoutMs)
+        invalidateConfigScanCacheIfMutating(args)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         if (result.exitCode == 0) return result.output
         throw GitCommandFailureException(result.output.ifBlank { "git 退出码 ${result.exitCode}" })
@@ -237,6 +251,7 @@ class GitRepository @Inject constructor(
         val (cwd, dashC) = resolveGitInvocation()
         ensureSafeRepoConfig(cwd, dashC, args)
         val result = engine.runCommandSyncUnbounded(buildGitCommand(args, dashC), cwd)
+        invalidateConfigScanCacheIfMutating(args)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         return result.output
     }
@@ -264,12 +279,19 @@ class GitRepository @Inject constructor(
 
     /**
      * 通配族命令键预检（filter/merge/diff driver、credential.<url>.helper、
-     * url.insteadOf 等无法用单个 `-c` 覆盖的键，见 [GitCommandGuard]）：
+     * url.insteadOf、remote.<name>.vcs、branch.<name>.mergeoptions、
+     * plain http.* 等无法用单个 `-c` 覆盖的键，见 [GitCommandGuard]）：
      * 执行前扫一遍 local/worktree config，命中即拒绝。clone/init/config/
      * symbolic-ref 本身不触发 driver/helper，跳过（clone 的目标仓库尚未
-     * 落地，init 是新建）。结果缓存 30 秒，避免 status/log 连发时每条命令
-     * 都多跑一次 config 扫描；仓库 config 是静态文件，缓存窗口内被并发
-     * 改写的 TOCTOU 不在防护边界内（见 GitCommandGuard 残留说明）。
+     * 落地，init 是新建）。
+     *
+     * **fail-closed**：扫描异常/超时/非零退出/输出截断一律拒绝执行，
+     * 不再把空输出当「无危险键」放行——扫描失败时 git 命令本身多半
+     * 也会失败，拒绝并说明原因比盲执行安全。失败结果不进缓存。
+     *
+     * 缓存窗口收紧到 2 秒（只覆盖 status/log 一次刷新连发），且任何
+     * 可能改 config 的子命令执行后立即失效（见
+     * [invalidateConfigScanCacheIfMutating]），config 变更不靠等过期。
      */
     private suspend fun ensureSafeRepoConfig(cwd: String, dashC: String?, args: Array<out String>) {
         val sub = args.firstOrNull() ?: return
@@ -280,13 +302,24 @@ class GitRepository @Inject constructor(
         val dangerous = if (cached != null && cached.first > now) {
             cached.second
         } else {
-            val scan = runCatching {
+            val result = runCatching {
                 engine.runCommandSyncUnbounded(
                     GitCommandGuard.configScanCommand(dashC), cwd, 10_000
-                ).output
-            }.getOrDefault("")
-            GitCommandGuard.dangerousConfigKeys(scan).also {
-                configScanCache[cacheKey] = (now + 30_000L) to it
+                )
+            }.getOrElse {
+                throw GitCommandFailureException(
+                    "无法扫描仓库 .git/config（${it.message ?: "扫描失败"}），" +
+                        "为防不可信仓库预置命令，已拒绝执行。请确认仓库可访问后重试。"
+                )
+            }
+            if (result.exitCode != 0 || result.outputTruncated) {
+                throw GitCommandFailureException(
+                    "无法扫描仓库 .git/config（git config 退出码 ${result.exitCode}），" +
+                        "为防不可信仓库预置命令，已拒绝执行。请检查仓库配置后重试。"
+                )
+            }
+            GitCommandGuard.dangerousConfigKeys(result.output).also {
+                configScanCache[cacheKey] = (now + CONFIG_SCAN_CACHE_TTL_MS) to it
             }
         }
         if (dangerous.isNotEmpty()) {
@@ -295,6 +328,16 @@ class GitRepository @Inject constructor(
                     "为防打开不可信仓库时执行预置命令，已拒绝执行。请检查并移除这些配置后重试。"
             )
         }
+    }
+
+    /**
+     * 可能改动仓库 config 的子命令执行后清预检缓存：config 写入、
+     * clone/init 新建、checkout/pull/fetch/merge 等可能更新 remote/
+     * branch/submodule 配置，下一次命令必须重新扫描，不能吃旧缓存。
+     */
+    private fun invalidateConfigScanCacheIfMutating(args: Array<out String>) {
+        val sub = args.firstOrNull() ?: return
+        if (sub in CONFIG_MUTATING_SUBCOMMANDS) configScanCache.clear()
     }
 
     /** 当前工作区是否处于一个 git 工作树内。SSH 未连接等异常时返回 false 而非抛出，避免 UI 崩溃。 */
@@ -314,12 +357,22 @@ class GitRepository @Inject constructor(
      * 无输出时再用 `git -C <目录>` 在当前工作区下重试（`/tmp` 等容器路径只能走后者）。
      */
     suspend fun runGitRead(cwd: String, vararg args: String): String {
+        // 只读探测同样先预检（此前 runGitRead 无预检，危险 config 仓库
+        // 的 rev-parse/config 探测绕过通配族扫描）。第一种执行方式
+        // （绑定目录）失败可能是路径口径问题，留待 -C 方式再判；
+        // -C 方式的预检失败/命中危险键直接抛，不盲执行。
         val out = runCatching {
+            ensureSafeRepoConfig(cwd, null, args)
             engine.runCommandSyncUnbounded(buildGitCommand(args), cwd).output
         }.getOrDefault("")
         if (out.isNotBlank()) return out
         val workspace = workspaceRepository.currentPath().trimEnd('/')
-        if (workspace.isBlank() || cwd.trimEnd('/') == workspace) return out
+        if (workspace.isBlank() || cwd.trimEnd('/') == workspace) {
+            // 无第二种执行方式时把预检结论抛出来，不把危险仓库误报为空。
+            ensureSafeRepoConfig(cwd, null, args)
+            return out
+        }
+        ensureSafeRepoConfig(workspace, cwd.trimEnd('/'), args)
         return runCatching {
             engine.runCommandSyncUnbounded(buildGitCommand(args, cwd.trimEnd('/')), workspace).output
         }.getOrDefault(out)

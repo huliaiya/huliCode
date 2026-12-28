@@ -94,4 +94,32 @@ class SponsorCatalogTest {
         // 发电月榜改为运行时从爱发电接口拉取，仓库配置只保留赞助方式，不再维护静态用户名单。
         assertTrue(parsed.users.isEmpty())
     }
+
+    @Test
+    fun sanitizeSponsorUrl_pinsPathSubdomainPortAndImageExtension() {
+        // 合法形态放行。
+        assertEquals(
+            "https://afdian.com/a/hulihulihuli",
+            SponsorCatalog.sanitizeSponsorUrl("https://afdian.com/a/hulihulihuli")
+        )
+        assertEquals(
+            "https://pic1.afdiancdn.com/avatar/a.png",
+            SponsorCatalog.sanitizeSponsorUrl("https://pic1.afdiancdn.com/avatar/a.png", image = true)
+        )
+        // 任意路径/子域/query/非默认端口/非图片扩展名一律剥掉。
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://afdian.com/login"))
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://afdian.com/a/x?next=https://evil.example"))
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://afdian.com:8443/a/x"))
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://sub.afdian.com/a/x"))
+        assertNull(
+            SponsorCatalog.sanitizeSponsorUrl("https://a.b.afdiancdn.com/a.png", image = true)
+        )
+        assertNull(
+            SponsorCatalog.sanitizeSponsorUrl("https://pic1.afdiancdn.com/track", image = true)
+        )
+        assertNull(
+            SponsorCatalog.sanitizeSponsorUrl("https://pic1.afdiancdn.com/a.png?u=1", image = true)
+        )
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://afdian.com/a/x", image = true))
+    }
 }

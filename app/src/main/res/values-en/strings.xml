@@ -643,6 +643,7 @@
     <string name="huli_gateway_code_hint">Enter the code sent to your email</string>
     <string name="huli_gateway_verify_login">Verify and sign in</string>
     <string name="huli_gateway_code_sent">Code sent to %1$s, please check your inbox</string>
+    <string name="huli_gateway_code_cooldown_unconfirmed">A code was just requested for this email; if it does not arrive, retry in %1$ds</string>
     <string name="huli_gateway_github_code_hint">Open the GitHub authorization page in your browser and enter this code:</string>
     <string name="huli_gateway_open_browser">Open browser to authorize</string>
     <string name="huli_gateway_code_copied">Code copied</string>
@@ -818,6 +819,7 @@
     <string name="notification_approval_action_approve_plan">Approve</string>
     <string name="notification_approval_in_app_only">Sensitive change — open the app to review details before approving</string>
     <string name="notification_approval_truncated_in_app_only">… (truncated — open the app to review the full details before approving)</string>
+    <string name="notification_approval_long_in_app_only">Long content — open the app to review the full details before approving</string>
     <string name="notification_credential_git_approve_body">%1$s (account %2$s): a container requested the saved credential — approve or reject</string>
     <string name="notification_credential_session_line">Session: %1$s</string>
     <string name="notification_credential_git_fill_title">Git credential needed</string>
@@ -982,6 +984,8 @@
     <string name="chat_read_file_failed">Cannot read the selected file</string>
     <string name="chat_camera_file_failed">Cannot create camera file</string>
     <string name="chat_workspace_unavailable">Workspace unavailable</string>
+    <string name="chat_interjection_queue_full">Interjection queue is full; this message could not be inserted into the current turn (saved to the conversation for the next turn)</string>
+    <string name="chat_interjection_too_large">This interjection is too large to insert into the current turn (saved to the conversation for the next turn)</string>
     <string name="chat_upload_failed">Upload failed</string>
     <string name="chat_attachment_too_large">Attachment exceeds %1$s, please choose again</string>
     <string name="chat_attachment_workflow_unsupported">This workflow does not accept attachments; switch workflow or remove attachments</string>
@@ -2465,6 +2469,10 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="remote_key_import_failed">Failed to import private key. Check the key content and try again.</string>
     <string name="remote_connection_saved_sync_failed">Connection saved, but host fingerprint sync failed: %1$s</string>
     <string name="remote_host_key_rejected">Host key rejected. Connection saved without syncing its fingerprint.</string>
+    <string name="remote_ftp_plaintext_title">Allow plaintext FTP connection?</string>
+    <string name="remote_ftp_plaintext_message">Server %1$s:%2$d does not support FTPS encryption. Continuing sends your FTP password and file contents in plaintext, which other devices on the local network could intercept. This host and port will be remembered after confirmation. Consider SFTP or enabling FTPS on the server instead.</string>
+    <string name="remote_ftp_plaintext_confirm">Allow plaintext</string>
+    <string name="remote_ftp_plaintext_rejected">Plaintext FTP connection rejected; password was not sent</string>
     <string name="remote_key_passphrase">Passphrase (optional)</string>
     <string name="remote_toggle_password">Toggle password visibility</string>
     <string name="remote_test_connection">Test Connection</string>

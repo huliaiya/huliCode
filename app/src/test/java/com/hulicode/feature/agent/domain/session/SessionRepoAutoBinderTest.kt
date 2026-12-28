@@ -10,6 +10,8 @@ import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -123,6 +125,35 @@ class SessionRepoAutoBinderTest {
         val (binder, useCase) = binder(engine, mapOf("s1" to session("s1")))
         assertEquals("$hostRoot/only", binder.bindExistingIfUnique("s1", hostRoot))
         coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "$hostRoot/only", false) }
+    }
+
+    @Test
+    fun `快照扫描失败返回未知且不误绑原有仓库`() = runTest {
+        val engine = mockk<CommandEngine>()
+        coEvery { engine.runCommandSyncUnbounded(any(), any(), any()) } throws
+            RuntimeException("engine down")
+        coEvery { engine.runCommandSync(any(), any(), any()) } returns "true\n.git"
+        val (binder, useCase) = binder(engine, mapOf("s1" to session("s1")))
+        // 失败快照为 null（未知），不是空集；不进缓存毒化后续扫描。
+        assertNull(binder.snapshotRepos(hostRoot))
+        assertNull(binder.snapshotRepos(hostRoot))
+        // before 未知时 afterCommand 放弃绑定，不把原有仓库误判新增。
+        assertEquals(
+            SessionRepoAutoBinder.Outcome.NO_CHANGE,
+            binder.afterCommand("s1", hostRoot, null)
+        )
+        coVerify(exactly = 0) { useCase.updateRepoBinding(any(), any(), any()) }
+    }
+
+    @Test
+    fun `并行快照脚本每路输出独立临时文件不交错`() {
+        val script = RepoAutoBindScan.snapshotScript(
+            listOf("find . -name .git", "find /tmp -name .git", "find ~ -name .git")
+        )
+        assertTrue(script.contains("mktemp -d"))
+        assertTrue(script.contains(">/tmp") || script.contains(">$d/0"))
+        assertTrue(script.contains("$d/0") && script.contains("$d/1") && script.contains("$d/2"))
+        assertTrue(script.contains("wait; cat"))
     }
 
     @Test

@@ -94,6 +94,10 @@ class MainTabsTest {
         assertEquals(280.8f, floatingNavBarWidth(360.dp).value, 0.01f)
         assertEquals(288.dp, floatingNavBarWidth(800.dp))
         assertEquals(232.dp, floatingNavBarWidth(280.dp))
+        // 极窄容器宽度钳到 0，绝不为负。
+        assertEquals(0.dp, floatingNavBarWidth(32.dp))
+        assertEquals(0.dp, floatingNavBarWidth(20.dp))
+        assertEquals(0.dp, floatingNavBarWidth(0.dp))
     }
 
     @Test

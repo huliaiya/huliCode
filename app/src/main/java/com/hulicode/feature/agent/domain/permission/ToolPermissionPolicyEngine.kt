@@ -1516,6 +1516,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 // 或 --output 写文件。参数指向工作区外/敏感路径、或带可执行/写盘选项时，
                 // 记忆规则不自动放行，改走弹窗（与内置白名单同一判定）。
                 if (BuiltInSafeCommands.hasOutsideOrSensitiveArg(seg)) return@all false
+                // 存量 git status/diff/show（及 log diff 形态）记忆规则不再
+                // 放行：仓库 config 通配族命令键（filter/textconv 等）可借
+                // 自动放行无审批执行，改走弹窗（AUTO 口径不变）。
+                if (BuiltInSafeCommands.isGitConfigExecutableForm(seg)) return@all false
                 if (seg.drop(1).any { token ->
                         !token.startsWith("-") && rulesRepo.canonicalOutsideOrSensitive(token)
                     }

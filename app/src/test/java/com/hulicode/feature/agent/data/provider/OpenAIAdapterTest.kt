@@ -17,6 +17,7 @@ import com.hulicode.feature.agent.domain.tool.ToolCall
 import com.hulicode.feature.agent.domain.provider.AIStreamChunk
 import com.hulicode.feature.agent.domain.provider.AgentHttpRequestContext
 import com.hulicode.feature.agent.domain.provider.MAX_STREAM_CHARS
+import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.StreamApiException
 import io.mockk.coEvery
 import io.mockk.every
@@ -35,6 +36,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Call
+import retrofit2.HttpException
 import retrofit2.Callback
 import retrofit2.Response
 
@@ -784,6 +786,82 @@ class OpenAIAdapterTest {
 
         val text = chunks.filterIsInstance<AIStreamChunk.TextDelta>().joinToString("") { it.text }
         assertEquals("前后", text)
+    }
+
+    @Test
+    fun complete_penaltyUnsupported_correctsOnceAndLearnsAcrossCalls() = runTest {
+        PenaltyLearning.clear()
+        try {
+            val api = api()
+            val requests = mutableListOf<ChatCompletionRequest>()
+            coEvery { api.createChatCompletion(any(), any(), any(), capture(requests)) } answers {
+                if (requests.size == 1) {
+                    throw HttpException(
+                        Response.error<Any>(
+                            400,
+                            """{"error":{"message":"invalid presence_penalty: only 0 is allowed","type":"invalid_request_error","param":"presence_penalty"}}"""
+                                .toResponseBody(null)
+                        )
+                    )
+                }
+                response()
+            }
+            val adapter = adapter(api).apply {
+                providerId = "penalty-provider"
+                model = "reasoning-model-x"
+            }
+            // 非流式纠正：首发带惩罚参数撞 400，整组不下发重发一次成功。
+            val result = adapter.complete("", emptyList())
+            assertEquals("ok", result.content)
+            assertEquals(2, requests.size)
+            assertTrue(requests[0].presence_penalty != null)
+            assertNull(requests[1].presence_penalty)
+            assertNull(requests[1].frequency_penalty)
+            // 跨轮学习：下一次调用首发就不再带惩罚参数，不再撞 400。
+            adapter.complete("", emptyList())
+            assertEquals(3, requests.size)
+            assertNull(requests[2].presence_penalty)
+        } finally {
+            PenaltyLearning.clear()
+        }
+    }
+
+    @Test
+    fun complete_penaltyUnsupported_retriesZeroDoesNotResendButLearns() = runTest {
+        PenaltyLearning.clear()
+        try {
+            val api = api()
+            var calls = 0
+            coEvery { api.createChatCompletion(any(), any(), any(), any()) } answers {
+                calls++
+                throw HttpException(
+                    Response.error<Any>(
+                        400,
+                        """{"error":{"message":"invalid presence_penalty: only 0 is allowed","type":"invalid_request_error","param":"presence_penalty"}}"""
+                            .toResponseBody(null)
+                    )
+                )
+            }
+            val adapter = adapter(api).apply {
+                providerId = "penalty-provider-zero"
+                model = "reasoning-model-y"
+                maxNetworkRetries = 0
+            }
+            try {
+                adapter.complete("", emptyList())
+                org.junit.Assert.fail("Expected penalty error")
+            } catch (_: Exception) {
+                // 重试 0 语义统一：纠正也不自动重发，但已学习供下次首发。
+                assertEquals(1, calls)
+                assertTrue(
+                    PenaltyLearning.shouldDisable(
+                        "penalty-provider-zero", adapter.baseUrl, "reasoning-model-y"
+                    )
+                )
+            }
+        } finally {
+            PenaltyLearning.clear()
+        }
     }
 
     @Test

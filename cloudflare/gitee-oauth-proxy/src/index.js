@@ -8,10 +8,14 @@
 // SHA-256 摘要（POST /gitee/intent，10 分钟过期），代换请求必须带
 // intent_id + 秘密原文（+ state），校验摘要一致并原子消费意图后才代换。
 // 本机恶意应用抢占回环端口窃取 code 时没有秘密，无法直接经代换口换 token。
-// 残留（明示）：意图登记本身无鉴权，攻击者若在窃取 code 后自行登记新意图
-// 仍可代换——Gitee 无 PKCE 时服务端无法把 code 与原授权请求密码学绑定；
-// 本机制消除的是「拿到 code 即可无条件代换」，并配合 code 一次性+短时效、
-// refresh token 保密、下方多维限流与面板 WAF。限流防刷 Gitee 配额：
+// 残留（明示，架构级）：意图登记本身无鉴权，攻击者若在窃取 code 后
+// 自行登记新意图（自选秘密）仍可代换——Gitee 无 PKCE 时服务端无法
+// 把 code 与原授权请求密码学绑定，也无法区分「App 登记」与「攻击者
+// 登记」。本机制消除的是「拿到 code 即可无条件代换」，并配合 code
+// 一次性+短时效、refresh token 保密、下方多维限流与面板 WAF。
+// 已收紧：local_secret 至少 32 位高熵、授权码代换的意图必须绑定
+// state_hash（登记时没带 state_hash 的意图不能换 code，只能用于
+// refresh 的无 state 流程）、意图登记限流。限流防刷 Gitee 配额：
 // - 优先 D1 原子条件更新限流（绑定名 DB，见 README；表不存在会自动建）；
 // - 其次 KV（绑定名 RATE_LIMIT_KV，读-改-写非原子、最终一致，只作次选）；
 // - 都没绑定时退回单 isolate 内存计数（多 isolate 下实际限额会放大，
@@ -192,7 +196,11 @@ async function storeIntent(env, idHash, secretHash, stateHash, expiresAt) {
 }
 
 // 原子消费意图：摘要一致、未过期、未使用才放行，且只能用一次。
-async function consumeIntent(env, intentId, secretHash, stateHash) {
+// requireState=true（授权码代换）：意图登记时必须已绑定 state_hash
+// 且与本次 state 一致，state_hash 为空的意图直接拒绝，堵住
+// 「登记时不带 state、代换时跳过绑定」。refresh 无 state：
+// 只接受登记时同样无 state_hash 的意图，防 token 意图串用。
+async function consumeIntent(env, intentId, secretHash, stateHash, requireState) {
   const idHash = await sha256Hex(intentId);
   const now = Date.now();
   if (env.DB && typeof env.DB.prepare === "function") {
@@ -201,8 +209,8 @@ async function consumeIntent(env, intentId, secretHash, stateHash) {
       env.DB.prepare(
         `DELETE FROM oauth_intents
           WHERE id_hash = ? AND secret_hash = ? AND used = 0 AND expires_at > ?
-            AND (state_hash = '' OR state_hash = ?)`,
-      ).bind(idHash, secretHash, now, stateHash).run();
+            AND state_hash = ?`,
+      ).bind(idHash, secretHash, now, requireState ? stateHash : "").run();
     try {
       return changesOf(await update()) === 1;
     } catch (error) {
@@ -227,13 +235,13 @@ async function consumeIntent(env, intentId, secretHash, stateHash) {
       return false;
     }
     return record.secretHash === secretHash && record.expiresAt > now &&
-      (!record.stateHash || record.stateHash === stateHash);
+      record.stateHash === (requireState ? stateHash : "");
   }
   const record = memoryIntents.get(idHash);
   if (!record) return false;
   memoryIntents.delete(idHash);
   return record.secretHash === secretHash && record.expiresAt > now &&
-    (!record.stateHash || record.stateHash === stateHash);
+    record.stateHash === (requireState ? stateHash : "");
 }
 
 function changesOf(result) {
@@ -668,16 +676,40 @@ export default {
     if (request.method === "GET" && url.pathname === "/health") {
       const backend = rateBackend(env);
       const d1Required = requireD1RateLimit(env);
+      const turnstile = Boolean(env.TURNSTILE_SECRET_KEY);
+      const turnstileLists = Boolean(
+        String(env.TURNSTILE_EXPECTED_HOSTNAMES || "").trim() &&
+        String(env.TURNSTILE_EXPECTED_ACTIONS || "").trim(),
+      );
+      const legacy = allowLegacyExchange(env);
+      const configValid = invalidNumericEnvVars(env).length === 0;
       const ok =
         Boolean(env.GITEE_CLIENT_ID && env.GITEE_CLIENT_SECRET) &&
-        invalidNumericEnvVars(env).length === 0 &&
-        (!d1Required || backend === "d1");
+        configValid &&
+        (!d1Required || backend === "d1") &&
+        // 配了 Turnstile secret 却没配清单：代换全 503，不算就绪。
+        (!turnstile || turnstileLists);
+      // warnings 不改变 ok（legacy 过渡期可能是有意开启），但
+      // 部署验收必须逐项清零：legacy 应为 false、rate_backend
+      // 应为 d1。App 未支持传 Turnstile token 前勿配 secret。
+      const warnings = [
+        ...(legacy ? ["legacy_exchange_allowed"] : []),
+        ...(backend !== "d1" ? ["d1_not_bound"] : []),
+        ...(turnstile && !turnstileLists
+          ? ["turnstile_secret_without_lists"] : []),
+        ...(turnstile ? ["turnstile_enabled_app_must_send_token"] : []),
+        ...(!configValid ? ["invalid_numeric_env"] : []),
+      ];
       return json(ok ? 200 : 503, {
         ok,
         rate_backend: backend,
+        d1_bound: backend === "d1",
         d1_required: d1Required,
-        legacy_exchange_allowed: allowLegacyExchange(env),
-        turnstile: Boolean(env.TURNSTILE_SECRET_KEY),
+        legacy_exchange_allowed: legacy,
+        turnstile,
+        turnstile_lists_configured: turnstileLists,
+        config_valid: configValid,
+        warnings,
       });
     }
     if (
@@ -685,6 +717,12 @@ export default {
       !["/gitee/token", "/gitee/refresh", "/gitee/intent"].includes(url.pathname)
     ) {
       return json(404, { error: "not_found" });
+    }
+    // http 入口收紧：除本地调试外只接受 https（code/refresh
+    // token 不走明文）；Cloudflare 侧同时开 Always Use HTTPS。
+    if (url.protocol !== "https:" &&
+        url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
+      return json(400, { error: "https_required" });
     }
     // 只允许无 Origin 的原生 App 请求；浏览器跨站请求一律拒绝（无 CORS 头）。
     if (request.headers.get("Origin")) {
@@ -724,6 +762,12 @@ export default {
       if (!isHexHash(secretHash) || (stateHash && !isHexHash(stateHash))) {
         return json(400, { error: "invalid_intent" });
       }
+      // secret_hash 必须是高熵秘密的哈希：全零/重复字节等弱哈希
+      // 对应的秘密可猜，拒绝登记（App 用 32 字节随机秘密）。
+      if (/^(..)\1{31}$/.test(secretHash) ||
+          new Set(secretHash).size < 8) {
+        return json(400, { error: "invalid_intent" });
+      }
       const turnstileError = await verifyTurnstileIfConfigured(env, body, request);
       if (turnstileError) return turnstileError;
       try {
@@ -731,7 +775,9 @@ export default {
           env,
           "gitee_intent_ip_minute",
           normalizeIp(request.headers.get("CF-Connecting-IP")),
-          ipLimitPerMinute(env) * 3,
+          // 意图登记无鉴权：同 IP 每分钟上限为代换口 2 倍（默认
+          // 20，给失败重试留量），不再放宽 3 倍。
+          ipLimitPerMinute(env) * 2,
         );
         if (!ipClaim.ok) return rateLimitedResponse(ipClaim);
         const globalIntentClaim = await claimRateLimit(
@@ -793,7 +839,10 @@ export default {
       const state = typeof body.state === "string" ? body.state : "";
       if (
         !/^[0-9a-f]{64}$/.test(intentId) ||
-        !localSecret || localSecret.length > 256 ||
+        // 本机秘密至少 32 位且字符多样（App 为 32 字节随机
+        // base64url，43 位）：短秘密可猜，登记了也不放行。
+        localSecret.length < 32 || localSecret.length > 256 ||
+        new Set(localSecret).size < 12 ||
         /[\s\u0000-\u001f\u007f]/.test(localSecret) ||
         (isTokenExchange && !state)
       ) {
@@ -878,6 +927,7 @@ export default {
         consumed = await consumeIntent(
           env, pendingIntent.intentId,
           pendingIntent.secretHash, pendingIntent.stateHash,
+          isTokenExchange,
         );
       } catch {
         for (const claim of perClaims) await releaseRateLimit(env, claim);

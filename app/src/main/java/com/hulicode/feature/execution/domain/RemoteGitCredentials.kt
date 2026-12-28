@@ -1,4 +1,5 @@
 package com.hulicode.feature.execution.domain
+import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.shellQuote
 import kotlinx.coroutines.Dispatchers
@@ -105,42 +106,46 @@ internal class RemoteGitCredentials(
         }
     }
 
-    /** 生成命令环境前缀；语义见 [RemoteSshConnection.gitCredentialEnvironmentPrefix]。 */
+    /**
+     * 生成命令环境前缀；语义见 [RemoteSshConnection.gitCredentialEnvironmentPrefix]。
+     *
+     * 安全钉死（[GitCommandGuard.agentEnvConfigOverrides]，与容器共用
+     * 同一份清单）无条件注入：即使未注入凭据，agent 自动放行的
+     * git log 也不能被远程仓库 config 的 log.showSignature/
+     * gpg.*.program 等单值执行键触发无审批执行，GIT_PAGER=cat 覆盖
+     * pager.<cmd> 通配族。credential.helper 重置 + includeIf 只在
+     * 已注入凭据的工作区内追加，不清掉服务器用户自己的 helper。
+     */
     fun environmentPrefix(workspacePath: String? = null): String {
         val roots = connection.gitCredentialWorkspaceRoots
-        if (roots.isEmpty()) return ""
         val selected = if (workspacePath == null) {
             roots.sorted()
         } else {
             val target = workspacePath.trimEnd('/')
             roots.filter { target == it || target.startsWith("$it/") }.sorted()
         }
-        if (selected.isEmpty()) return ""
-        val home = connection.remoteHome?.trimEnd('/') ?: return ""
-        val credentialFile = shellQuote("$home/.hulicode/gitconfig.credential")
-        // 环境层钉死不可信仓库命令键：credential.helper 先重置（清仓库预置
-        // helper）再经 includeIf 挂自己的；fsmonitor 关、ext/fd 永不放行。
-        val fixed = listOf(
-            "credential.helper" to "",
-            "core.fsmonitor" to "false",
-            "protocol.ext.allow" to "never",
-            "protocol.fd.allow" to "never"
-        )
+        val home = connection.remoteHome?.trimEnd('/')
+        val withCredential = selected.isNotEmpty() && home != null
+        // 凭据链保持原机制：先空值重置，再经 includeIf 文件挂自己的
+        // helper（不在 env 里重复挂，避免 helper 被调用两次）。
+        val fixed = (if (withCredential) listOf("credential.helper" to "") else emptyList()) +
+            GitCommandGuard.agentEnvConfigOverrides(null)
+        val includeIf = if (withCredential) {
+            selected.map { wsRoot ->
+                "includeIf.gitdir:$wsRoot/.path" to "$home/.hulicode/gitconfig.credential"
+            }
+        } else {
+            emptyList()
+        }
+        val pairs = fixed + includeIf
         return buildString {
-            append("export GIT_CONFIG_COUNT=${fixed.size + selected.size}; ")
-            fixed.forEachIndexed { index, (key, value) ->
+            append("export GIT_PAGER=cat; ")
+            append("export GIT_CONFIG_COUNT=${pairs.size}; ")
+            pairs.forEachIndexed { index, (key, value) ->
                 append("export GIT_CONFIG_KEY_$index=")
                 append(shellQuote(key))
                 append("; export GIT_CONFIG_VALUE_$index=")
                 append(shellQuote(value))
-                append("; ")
-            }
-            selected.forEachIndexed { i, wsRoot ->
-                val index = fixed.size + i
-                append("export GIT_CONFIG_KEY_$index=")
-                append(shellQuote("includeIf.gitdir:$wsRoot/.path"))
-                append("; export GIT_CONFIG_VALUE_$index=")
-                append(credentialFile)
                 append("; ")
             }
         }

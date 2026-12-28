@@ -33,16 +33,23 @@ class RemoteSshConnectionCredentialScopeTest {
         val connection = connection(setOf("/srv/a", "/srv/b"), "/home/user")
 
         val scoped = connection.gitCredentialEnvironmentPrefix("/srv/a/src")
-        assertTrue(scoped.contains("GIT_CONFIG_COUNT=1"))
+        assertTrue(scoped.contains("GIT_CONFIG_COUNT=18"))
         assertTrue(scoped.contains("gitdir:/srv/a/.path"))
         assertTrue(scoped.contains("/home/user/.hulicode/gitconfig.credential"))
         assertFalse(scoped.contains("/srv/b"))
 
         val root = connection.gitCredentialEnvironmentPrefix("/srv/b")
         assertTrue(root.contains("gitdir:/srv/b/.path"))
-        assertTrue(root.contains("GIT_CONFIG_COUNT=1"))
+        assertTrue(root.contains("GIT_CONFIG_COUNT=18"))
 
-        assertTrue(connection.gitCredentialEnvironmentPrefix("/srv/other").isEmpty())
+        // 范围外不带凭据，但安全钉死（log.showSignature/gpg 程序/
+        // GIT_PAGER）无条件注入，防自动放行 git 被仓库 config 执行。
+        val other = connection.gitCredentialEnvironmentPrefix("/srv/other")
+        assertFalse(other.contains("gitconfig.credential"))
+        assertFalse(other.contains("credential.helper"))
+        assertTrue(other.contains("log.showSignature"))
+        assertTrue(other.contains("gpg.program"))
+        assertTrue(other.contains("GIT_PAGER=cat"))
     }
 
     @Test
@@ -51,7 +58,7 @@ class RemoteSshConnectionCredentialScopeTest {
 
         val prefix = connection.gitCredentialEnvironmentPrefix()
 
-        assertTrue(prefix.contains("GIT_CONFIG_COUNT=2"))
+        assertTrue(prefix.contains("GIT_CONFIG_COUNT=19"))
         assertTrue(prefix.contains("gitdir:/srv/a/.path"))
         assertTrue(prefix.contains("gitdir:/srv/b/.path"))
     }
@@ -60,7 +67,15 @@ class RemoteSshConnectionCredentialScopeTest {
     fun noInjectedRootsProducesNoCredentialEnvironment() {
         val connection = connection(emptySet(), "/home/user")
 
-        assertTrue(connection.gitCredentialEnvironmentPrefix().isEmpty())
-        assertTrue(connection.gitCredentialEnvironmentPrefix("/srv/a").isEmpty())
+        // 无凭据注入时不带 credential 键，但安全钉死仍在。
+        val prefix = connection.gitCredentialEnvironmentPrefix()
+        assertFalse(prefix.contains("credential.helper"))
+        assertFalse(prefix.contains("gitconfig.credential"))
+        assertTrue(prefix.contains("GIT_CONFIG_COUNT=16"))
+        assertTrue(prefix.contains("log.showSignature"))
+        assertFalse(
+            connection.gitCredentialEnvironmentPrefix("/srv/a")
+                .contains("credential.helper")
+        )
     }
 }

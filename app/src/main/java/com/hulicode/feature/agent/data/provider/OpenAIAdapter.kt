@@ -14,7 +14,10 @@ import com.hulicode.feature.agent.domain.provider.MAX_NETWORK_RETRIES
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
 import com.hulicode.feature.agent.domain.provider.PluginProviderIds
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
+import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
+import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
+import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
 import com.hulicode.feature.agent.domain.provider.ReasoningProtocol
 import com.hulicode.feature.agent.domain.provider.ReasoningResolver
 import com.hulicode.feature.agent.domain.provider.StreamApiException
@@ -194,7 +197,8 @@ class OpenAIAdapter @Inject constructor(
         messages: List<AgentMessage>,
         tools: List<AgentTool>,
         reasoningEffort: String?,
-        fastMode: Boolean
+        fastMode: Boolean,
+        penaltyCorrectionTried: Boolean = false
     ): AIResponse {
         if (useResponseApi) return completeViaResponses(systemPrompt, messages, tools, reasoningEffort, fastMode)
 
@@ -245,6 +249,24 @@ class OpenAIAdapter @Inject constructor(
             AILogger.logError(logSessionId, "OpenAI", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            PenaltyLearning.observe(providerId, baseUrl, model, enriched)
+            // 非流式惩罚参数纠正（压缩/判定等旁路不经工作流管线）：学到后
+            // 整组不下发重建请求再发一次。纠正计入用户重试次数，填 0 不重发
+            // （已学习，下次首发即纠正），与流式管线同口径。
+            if (!penaltyCorrectionTried && enriched.isUnsupportedPenaltyError() &&
+                alreadyUsedRetries < maxNetworkRetries.coerceAtLeast(0)
+            ) {
+                val previousUsed = alreadyUsedRetries
+                alreadyUsedRetries = previousUsed + 1
+                try {
+                    return completeRequest(
+                        systemPrompt, messages, tools, reasoningEffort, fastMode,
+                        penaltyCorrectionTried = true
+                    )
+                } finally {
+                    alreadyUsedRetries = previousUsed
+                }
+            }
             throw enriched
         }
         AILogger.logResponse(logSessionId, "OpenAI", response, seq)
@@ -296,6 +318,14 @@ class OpenAIAdapter @Inject constructor(
         val enableThinking: Boolean? = null
     )
 
+    /** 跨轮学到惩罚参数只许 0 时整组不下发（见 PenaltyLearning），否则用配置值。 */
+    private fun effectiveRepetitionPenalty(): RepetitionPenalty? =
+        if (PenaltyLearning.shouldDisable(providerId, baseUrl, model)) {
+            RepetitionPenalty.DISABLED
+        } else {
+            repetitionPenalty
+        }
+
     /** Chat Completions 请求体构造的单一入口（非流式与流式共用）。 */
     private fun buildChatCompletionRequest(
         openAIMessages: List<OpenAIChatMessage>,
@@ -311,8 +341,8 @@ class OpenAIAdapter @Inject constructor(
             messages = openAIMessages,
             temperature = temperature,
             reasoning_effort = (reasoningPlan.wire as? ReasoningWire.Effort)?.value,
-            frequency_penalty = repetitionPenalty?.frequencyPenalty,
-            presence_penalty = repetitionPenalty?.presencePenalty,
+            frequency_penalty = effectiveRepetitionPenalty()?.frequencyPenalty,
+            presence_penalty = effectiveRepetitionPenalty()?.presencePenalty,
             thinking = thinkingFields.thinking,
             enable_thinking = thinkingFields.enableThinking,
             tools = toolDefs,
@@ -639,6 +669,7 @@ class OpenAIAdapter @Inject constructor(
             AILogger.logError(logSessionId, "OpenAI", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            PenaltyLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             // 无论成功/失败/取消，把已收到的原始 SSE 落盘（重试时会从上次中断处续写）。

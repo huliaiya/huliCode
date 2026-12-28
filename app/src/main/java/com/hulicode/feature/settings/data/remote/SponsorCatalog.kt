@@ -75,8 +75,14 @@ class SponsorCatalog @Inject constructor(
         val mirror = runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
         val urls = RepoDataFetcher(context).buildCandidateUrls(REMOTE_PATH, mirror)
         var lastError: Throwable? = null
+        val deadlineMs = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
 
         for (url in urls) {
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0) {
+                lastError = IOException("Sponsor fetch exceeded total timeout ${TOTAL_TIMEOUT_MS}ms")
+                break
+            }
             try {
                 val request = Request.Builder()
                     .url(url)
@@ -85,7 +91,9 @@ class SponsorCatalog @Inject constructor(
                     .get()
                     .build()
 
-                RepoDataFetcher.DEFAULT_CLIENT.newCall(request).execute().use { response ->
+                RepoDataFetcher.DEFAULT_CLIENT.newBuilder()
+                    .callTimeout(remainingMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build().newCall(request).execute().use { response ->
                     // 主机钉扎：重定向后仍须是候选节点主机，陌生主机内容不采信。
                     val expectedHost = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
                     if (expectedHost == null || response.request.url.host.lowercase() != expectedHost) {
@@ -172,20 +180,40 @@ class SponsorCatalog @Inject constructor(
         private const val MAX_SPONSOR_METHODS = 20
         private const val MAX_SPONSOR_USERS = 100
         private val AFDIAN_USER_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private val SPONSOR_LINK_PATH_PATTERN = Regex("^/(a|u)/[A-Za-z0-9_-]{1,64}$")
+        private val IMAGE_PATH_PATTERN =
+            Regex("^/[A-Za-z0-9_\-./]+\.(png|jpg|jpeg|webp|gif)$", RegexOption.IGNORE_CASE)
+        /** 赞助数据全部候选节点总时限。 */
+        private const val TOTAL_TIMEOUT_MS = 30_000L
         private val SPONSOR_ID_PATTERN = Regex("^[a-z0-9][a-z0-9_-]*$")
 
         /**
-         * 赞助链接/图片白名单（与 scripts/check-data-files.py 同口径）：只放行
-         * https + afdian.com（图片另放行 afdiancdn.com 子域），无 userinfo。
+         * 赞助链接/图片白名单（与 scripts/check-data-files.py 同口径）：
+         * - 链接：https + afdian.com 本域（无子域），路径只放行 /a/<slug>
+         *   与 /u/<id>，无 query/fragment/userinfo/非默认端口——任意路径
+         *   （如 /login、/oauth 跳转）是钓鱼面，一律剥掉；
+         * - 图片：https + afdiancdn.com 或其单层子域，路径须以图片扩展名
+         *   结尾，无 query/fragment/userinfo/非默认端口。
          * 镜像投毒塞的钓鱼链接/追踪图片在这里被剥掉，不进 UI 点击与图片加载。
          */
         internal fun sanitizeSponsorUrl(raw: String?, image: Boolean = false): String? {
             val value = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2048 } ?: return null
             val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+            if (uri.scheme != "https" || uri.userInfo != null ||
+                uri.rawQuery != null || uri.rawFragment != null ||
+                (uri.port != -1 && uri.port != 443)
+            ) return null
             val host = uri.host?.lowercase() ?: return null
-            val allowed = host == "afdian.com" ||
-                (image && (host == "afdiancdn.com" || host.endsWith(".afdiancdn.com")))
-            return value.takeIf { uri.scheme == "https" && allowed && uri.userInfo == null }
+            val path = uri.path ?: return null
+            val allowed = if (image) {
+                val hostOk = host == "afdiancdn.com" ||
+                    (host.endsWith(".afdiancdn.com") &&
+                        host.removeSuffix(".afdiancdn.com").let { it.isNotEmpty() && !it.contains('.') })
+                hostOk && IMAGE_PATH_PATTERN.matches(path)
+            } else {
+                host == "afdian.com" && SPONSOR_LINK_PATH_PATTERN.matches(path)
+            }
+            return value.takeIf { allowed }
         }
 
         private fun sanitizeTextMap(map: Map<String, String>): Map<String, String> =

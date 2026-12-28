@@ -879,6 +879,20 @@ class HuliGatewayClientTest {
         )
     }
 
+    @Test
+    fun stableRequestIdsReuseSameIdWithinTtl() {
+        val ids = StableRequestIds(ttlMs = 600_000)
+        val first = ids.idFor("verify-email|a@example.com|123456", nowMs = 1_000)
+        // 同邮箱+验证码重试/连点复用同一 request_id，网关认同一请求。
+        assertEquals(first, ids.idFor("verify-email|a@example.com|123456", nowMs = 2_000))
+        // 不同验证码是不同逻辑请求。
+        assertTrue(first != ids.idFor("verify-email|a@example.com|654321", nowMs = 2_000))
+        // 绑邮箱与验码不共用。
+        assertTrue(first != ids.idFor("bind-email|token|a@example.com|123456", nowMs = 2_000))
+        // TTL 过后换新 id（旧码已过期，新请求不冒充旧请求）。
+        assertTrue(first != ids.idFor("verify-email|a@example.com|123456", nowMs = 700_000))
+    }
+
     private fun provider(id: String, baseUrl: String): AIProviderConfig = AIProviderConfig(
         id = id,
         name = "provider-$id",

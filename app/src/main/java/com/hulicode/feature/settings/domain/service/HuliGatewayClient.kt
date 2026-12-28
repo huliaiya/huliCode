@@ -239,8 +239,46 @@ class HuliGatewayException(
 data class HuliEmailCodeRequestResult(
     val cooldownSeconds: Int,
     /** 绑邮箱时目标已是当前账号邮箱的已完成结果；登录发码恒 null。 */
-    val alreadyBoundResult: HuliGatewayBindResult? = null
+    val alreadyBoundResult: HuliGatewayBindResult? = null,
+    /**
+     * 本次请求是否确认已发码。撞冷却（email_code_cooldown）时为 false：
+     * 冷却只说明该邮箱刚请求过，邮件可能随后发送失败，用户被锁 60 秒
+     * 却没收到码——此时绝不能报「已发送」，只能提示如未收到等冷却后重试。
+     */
+    val sentConfirmed: Boolean = true
 )
+
+/**
+ * 幂等 request_id 的稳定缓存：同一逻辑请求（同邮箱+验证码的验码/绑邮箱）
+ * 在 TTL 内复用同一 request_id，外层整轮重试、用户连点、弹层重开都认
+ * 同一请求，网关重放返回同一结果，不再重复建绑邮箱待确认单、也不再
+ * 因每次新 request_id 多签令牌（TOKEN_MAX_ACTIVE 调高时旧令牌不被撤销，
+ * 多签会留下多张有效令牌）。键只存哈希，不落明文邮箱/验证码/令牌。
+ */
+internal class StableRequestIds(
+    private val ttlMs: Long = 10 * 60 * 1000L,
+    private val maxEntries: Int = 16
+) {
+    private val entries = LinkedHashMap<String, Pair<String, Long>>()
+
+    @Synchronized
+    fun idFor(key: String, nowMs: Long = System.currentTimeMillis()): String {
+        val hashed = sha256Hex(key)
+        entries.entries.removeAll { nowMs - it.value.second >= ttlMs }
+        entries[hashed]?.let { return it.first }
+        val id = java.util.UUID.randomUUID().toString()
+        entries[hashed] = id to nowMs
+        while (entries.size > maxEntries) {
+            entries.remove(entries.keys.first())
+        }
+        return id
+    }
+
+    private fun sha256Hex(value: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+}
 
 /**
  * Huli 公益站网关客户端：GitHub 设备码 / 邮箱验证码登录换账号令牌，再拉模型组装供应商。
@@ -349,18 +387,19 @@ class HuliGatewayClient(
         val body = JsonObject().apply { addProperty("email", email.trim()) }
         val text = try {
             // 发码按幂等重试全入口/线路：响应丢失后重试撞 60 秒冷却
-            // 即说明码已发出，按已发送处理（见下方 catch），不再因
+            // 说明刚请求过（见下方 catch 的未确认口径），不再因
             // 一次连接重置就报网络不稳定逼用户反复点。
             postJson(
                 "auth/bind/email/request", body, currentToken,
                 idempotent = true
             )
         } catch (e: HuliGatewayException) {
-            // 同登录发码：重试撞冷却说明码已发出，按已发送处理，
-            // 倒计时取服务端 Retry-After。
+            // 同登录发码：撞冷却只说明刚请求过，邮件可能随后失败，
+            // 按未确认处理（不报已发送），倒计时取服务端 Retry-After。
             if (isEmailCodeCooldown(e)) {
                 return HuliEmailCodeRequestResult(
-                    cooldownSeconds = e.retryAfterSeconds.takeIf { it > 0 } ?: 60
+                    cooldownSeconds = e.retryAfterSeconds.takeIf { it > 0 } ?: 60,
+                    sentConfirmed = false
                 )
             }
             throw e
@@ -399,8 +438,15 @@ class HuliGatewayClient(
         val body = JsonObject().apply {
             addProperty("email", email.trim())
             addProperty("code", code.trim())
-            // 幂等重放凭据：同 request_id 重试网关认同一请求（见 verifyEmail）。
-            addProperty("request_id", java.util.UUID.randomUUID().toString())
+            // 幂等重放凭据：同账号+邮箱+验证码在 TTL 内复用同一
+            // request_id（外层重试/连点/弹层重开同口径），网关认同一
+            // 请求返回同一待确认单，不重复建单（见 StableRequestIds）。
+            addProperty(
+                "request_id",
+                stableRequestIds.idFor(
+                    "bind-email|${currentToken}|${email.trim().lowercase()}|${code.trim()}"
+                )
+            )
         }
         return parseBindPreview(
             HuliBindKind.EMAIL,
@@ -456,17 +502,22 @@ class HuliGatewayClient(
      * 发送邮箱验证码，返回按钮倒计时秒数（服务端冷却口径）；
      * 网关未配置邮件服务时抛带服务端 message 的 [HuliGatewayException]。
      */
-    suspend fun requestEmailCode(email: String): Int {
+    suspend fun requestEmailCode(email: String): HuliEmailCodeRequestResult {
         val body = JsonObject().apply { addProperty("email", email.trim()) }
         // 发码请求响应丢失后自动重试会撞上 60 秒冷却（email_code_cooldown）：
-        // 说明验证码其实已发出，按发送成功处理让用户直接填码。全局/IP/
-        // 小时限流是 email_rate_limited，本次并未发码，必须如实报错。
+        // 只说明该邮箱刚请求过，邮件可能随后发送失败（用户被锁 60 秒却
+        // 没收到码），故按未确认返回让 UI 如实提示，不报已发送；用户仍可
+        // 先填可能已收到的码。全局/IP/小时限流是 email_rate_limited，
+        // 本次并未发码，必须如实报错。
         val text = try {
             // 发码按幂等重试全入口/线路（见 requestBindEmailCode）。
             postJson("auth/email/request", body, idempotent = true)
         } catch (e: HuliGatewayException) {
             if (isEmailCodeCooldown(e)) {
-                return e.retryAfterSeconds.takeIf { it > 0 } ?: 60
+                return HuliEmailCodeRequestResult(
+                    cooldownSeconds = e.retryAfterSeconds.takeIf { it > 0 } ?: 60,
+                    sentConfirmed = false
+                )
             }
             throw e
         }
@@ -478,7 +529,7 @@ class HuliGatewayClient(
                 runCatching { obj.get("status")?.asString }.getOrNull() in setOf("sent", "code_sent", "ok")
             if (!ok && obj.size() > 0) throw HuliGatewayException("gateway_invalid_response")
         }
-        return parseCooldownSeconds(text)
+        return HuliEmailCodeRequestResult(cooldownSeconds = parseCooldownSeconds(text))
     }
 
     /** 用邮箱 + 验证码换公益站账号令牌。 */
@@ -486,10 +537,17 @@ class HuliGatewayClient(
         val body = JsonObject().apply {
             addProperty("email", email.trim())
             addProperty("code", code.trim())
-            // 幂等重放凭据：本次验码全入口/线路重试复用同一 request_id，
+            // 幂等重放凭据：同邮箱+验证码在 TTL 内复用同一 request_id
+            // （全入口/线路重试、外层整轮重试、连点、弹层重开同口径），
             // 网关消费时落其哈希；响应回程被重置时重试认同一请求重新
-            // 签发，不再一次重置就报网络不稳定、码还被烧掉。
-            addProperty("request_id", java.util.UUID.randomUUID().toString())
+            // 签发（新令牌撤销旧的），不再一次重置就报网络不稳定、码
+            // 还被烧掉，也不再因换 request_id 多签令牌。
+            addProperty(
+                "request_id",
+                stableRequestIds.idFor(
+                    "verify-email|${email.trim().lowercase()}|${code.trim()}"
+                )
+            )
         }
         return parseSession(
             postJson("auth/email/verify", body, idempotent = true)
@@ -798,6 +856,9 @@ class HuliGatewayClient(
         ).apply { initCause(cause) }
 
     companion object {
+        /** 验码/绑邮箱幂等 request_id 稳定缓存（进程级，跨客户端实例复用）。 */
+        internal val stableRequestIds = StableRequestIds()
+
         /**
          * GitHub App hulicode-app 的 client_id（与凭据快速登录同一 App，设备码流无需 secret）。
          * 该 App 必须在设置里启用 Device Flow。
@@ -841,9 +902,10 @@ class HuliGatewayClient(
         )
 
         /**
-         * 发码冷却：同邮箱 60 秒内刚发过码，按发送成功处理。
-         * 只认服务端专属 code email_code_cooldown；全局/IP/小时限流是
-         * email_rate_limited，本次并未发码，认它会误报已发送。
+         * 发码冷却：同邮箱 60 秒内刚请求过码。只认服务端专属 code
+         * email_code_cooldown，且只作未确认处理（邮件可能随后失败）；
+         * 全局/IP/小时限流是 email_rate_limited，本次并未发码，
+         * 认它会误报已发送。
          */
         internal fun isEmailCodeCooldown(e: HuliGatewayException): Boolean =
             e.code == "email_code_cooldown"

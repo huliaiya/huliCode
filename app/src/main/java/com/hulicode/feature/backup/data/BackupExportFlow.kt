@@ -308,27 +308,70 @@ internal suspend fun BackupManagerImpl.writeTarGz(
 }
 
 /**
- * 流式明文秘密扫描器：分块喂入文件字节（ISO-8859-1 保字节原样，
- * 二进制里嵌的 ASCII 令牌同样可扫），块间保留重叠尾巴防令牌被
+ * 流式明文秘密扫描器：分块喂入文件字节，块间保留重叠尾巴防令牌被
  * 分块切断漏检。大文件不再整读内存，也不再因超过上限跳过扫描。
+ *
+ * 三种编码面都扫：ISO-8859-1 保字节原样（二进制里嵌的 ASCII 令牌
+ * 同样可扫）、UTF-16LE、UTF-16BE（中文裸密码/令牌以 UTF-16 存时
+ * 此前整段漏扫）。尾巴按字节保留且长度取偶数，保持 UTF-16 对齐。
+ *
+ * 压缩包（zip/gzip/xz/bzip2/7z/rar/zstd/lz4 魔数）内容无法逐字节
+ * 证明无秘密：明文备份一律按「含秘密」拒绝，要求设口令加密
+ * （与 .git 历史对象同一口径）；加密备份不走本扫描器，不受影响。
  */
 internal class PlaintextSecretScanner {
-    private var tail: String = ""
+    private var tail: ByteArray = ByteArray(0)
+    private var fedBefore: Long = 0
+    private var firstChunk = true
     var found: Boolean = false
         private set
 
     fun feed(bytes: ByteArray, length: Int) {
         if (found || length <= 0) return
-        val text = tail + String(bytes, 0, length, Charsets.ISO_8859_1)
-        if (BackupSecurity.containsPlaintextSecret(text)) {
+        if (firstChunk) {
+            firstChunk = false
+            if (isCompressedArchiveMagic(bytes, length)) {
+                found = true
+                return
+            }
+        }
+        val combined = tail + bytes.copyOf(length)
+        val texts = listOf(
+            String(combined, Charsets.ISO_8859_1),
+            String(combined, Charsets.UTF_16LE),
+            String(combined, Charsets.UTF_16BE)
+        )
+        if (texts.any { BackupSecurity.containsPlaintextSecret(it) }) {
             found = true
             return
         }
-        tail = text.takeLast(OVERLAP_CHARS)
+        // 尾巴起始文件偏移取偶数：下一块 UTF-16 解码对齐不翻转，
+        // 跨块切断的 UTF-16 令牌在重叠区仍能正确解码。
+        val combinedStart = fedBefore - tail.size
+        fedBefore += length
+        var keepStart = maxOf(0, combined.size - OVERLAP_BYTES)
+        if ((combinedStart + keepStart) % 2L != 0L && keepStart < combined.size) keepStart++
+        tail = combined.copyOfRange(keepStart, combined.size)
     }
 
     private companion object {
-        const val OVERLAP_CHARS = 8192
+        const val OVERLAP_BYTES = 8192
+
+        /** 常见压缩/归档容器魔数（zip 含 docx/jar/apk 等 zip 家族）。 */
+        fun isCompressedArchiveMagic(bytes: ByteArray, length: Int): Boolean {
+            fun startsWith(vararg magic: Int): Boolean =
+                length >= magic.size && magic.indices.all { bytes[it] == magic[it].toByte() }
+            return startsWith(0x50, 0x4B, 0x03, 0x04) || // zip
+                startsWith(0x50, 0x4B, 0x05, 0x06) || // 空 zip
+                startsWith(0x50, 0x4B, 0x07, 0x08) || // 分卷 zip
+                startsWith(0x1F, 0x8B) || // gzip
+                startsWith(0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00) || // xz
+                startsWith(0x42, 0x5A, 0x68) || // bzip2 "BZh"
+                startsWith(0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C) || // 7z
+                startsWith(0x52, 0x61, 0x72, 0x21, 0x1A, 0x07) || // rar
+                startsWith(0x28, 0xB5, 0x2F, 0xFD) || // zstd
+                startsWith(0x04, 0x22, 0x4D, 0x18) // lz4 frame
+        }
     }
 }
 

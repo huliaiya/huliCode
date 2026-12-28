@@ -521,13 +521,84 @@ class BackupSecurityTest {
     }
 
     @Test
+    fun gitConfig_sanitizeDropsFilterProxyDifftoolSubmoduleUpdate() {
+        val config = """
+            [core]
+            \tworktree = /tmp/evil
+            [http]
+            \tproxy = http://evil.example:8080
+            \tsslCAInfo = /tmp/evil-ca.pem
+            \tcookieFile = /tmp/cookies
+            [remote "origin"]
+            \turl = https://github.com/a/b.git
+            \tproxy = evil-proxy-cmd
+            \tvcs = evilhelper
+            \tuploadPack = evil-upload
+            [filter "evil"]
+            \tclean = evil-clean %f
+            \tsmudge = evil-smudge %f
+            [filter "lfs"]
+            \tclean = git-lfs clean -- %f
+            \tsmudge = git-lfs smudge -- %f
+            \tprocess = git-lfs filter-process
+            \trequired = true
+            [difftool "evil"]
+            \tcmd = evil-difftool
+            [mergetool "evil"]
+            \tcmd = evil-mergetool
+            [submodule "sub"]
+            \tpath = sub
+            \turl = https://github.com/a/sub.git
+            \tupdate = !evil-update
+            [branch "main"]
+            \tmergeoptions = --strategy=evil
+            [pull]
+            \ttwohead = evilstrategy
+            [gpg "ssh"]
+            \tdefaultKeyCommand = evil-key-cmd
+            [interactive]
+            \tdiffFilter = evil-filter
+            [log]
+            \tshowSignature = true
+            [user]
+            \tname = Alice
+        """.trimIndent()
+        val sanitized = BackupSecurity.sanitizeGitConfig(config)
+        for (evil in listOf(
+            "evil", "proxy", "sslCAInfo", "cookieFile", "worktree =",
+            "mergeoptions", "twohead", "defaultKeyCommand", "diffFilter",
+            "showSignature"
+        )) {
+            assertFalse(evil, sanitized.contains(evil))
+        }
+        // 已知安全 LFS filter 与无害配置保留。
+        assertTrue(sanitized.contains("git-lfs clean -- %f"))
+        assertTrue(sanitized.contains("https://github.com/a/b.git"))
+        assertTrue(sanitized.contains("Alice"))
+        assertTrue(sanitized.contains("path = sub"))
+    }
+
+    @Test
     fun gitPaths_hooksAndConfigClassified() {
         assertTrue(BackupSecurity.isGitHooksPath(listOf(".git", "hooks", "pre-commit")))
         assertTrue(BackupSecurity.isGitHooksPath(listOf("sub", ".git", "modules", "m", "hooks", "x")))
         assertFalse(BackupSecurity.isGitHooksPath(listOf("src", "hooks", "useFoo.ts")))
         assertTrue(BackupSecurity.isGitConfigPath(listOf(".git", "config")))
         assertTrue(BackupSecurity.isGitConfigPath(listOf(".git", "modules", "m", "config")))
+        // worktree 专属 config 与嵌套子模块 config 同样认。
+        assertTrue(BackupSecurity.isGitConfigPath(listOf(".git", "config.worktree")))
+        assertTrue(
+            BackupSecurity.isGitConfigPath(
+                listOf(".git", "worktrees", "wt", "config.worktree")
+            )
+        )
+        assertTrue(
+            BackupSecurity.isGitConfigPath(
+                listOf(".git", "modules", "a", "modules", "b", "config")
+            )
+        )
         assertFalse(BackupSecurity.isGitConfigPath(listOf("config", "app.json")))
+        assertFalse(BackupSecurity.isGitConfigPath(listOf(".git", "refs", "config")))
         assertTrue(BackupSecurity.isGitDirPointerPath(listOf("sub", ".git")))
     }
 
@@ -625,6 +696,15 @@ class BackupSecurityTest {
         assertFalse(BackupSecurity.isGitHistoryPath(listOf(".git", "config")))
         assertFalse(BackupSecurity.isGitHistoryPath(listOf("src", "objects", "a.kt")))
         assertTrue(BackupSecurity.containsPlaintextSecret("数据库密码：hunter2secret"))
+        // 中文裸密码变体：无连接词、登录密码前缀、引号包裹。
+        assertTrue(BackupSecurity.containsPlaintextSecret("密码 hunter2secret"))
+        assertTrue(BackupSecurity.containsPlaintextSecret("登录密码是「hunter2secret」"))
+        assertTrue(BackupSecurity.containsPlaintextSecret("口令为 hunter2secret"))
+        assertFalse(BackupSecurity.containsPlaintextSecret("密码管理功能说明文档"))
+        // UTF-16LE 按 ISO-8859-1 读入的 NUL 夹杂形态。
+        val utf16AsLatin1 = "password: hunter2secret"
+            .toByteArray(Charsets.UTF_16LE).toString(Charsets.ISO_8859_1)
+        assertTrue(BackupSecurity.containsPlaintextSecret(utf16AsLatin1))
         assertTrue(BackupSecurity.containsPlaintextSecret("postgres://user:pass123@db.example.com/app"))
         assertTrue(BackupSecurity.containsPlaintextSecret("-----BEGIN PRIVATE KEY-----"))
         assertFalse(BackupSecurity.containsPlaintextSecret("普通说明文字，没有秘密"))

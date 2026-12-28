@@ -28,6 +28,7 @@ import com.hulicode.feature.agent.domain.provider.isGatewayTimeoutError
 import com.hulicode.feature.agent.domain.provider.isRecoverableInvalidParamsError
 import com.hulicode.feature.agent.domain.provider.isMultimodalNotEnabledError
 import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
+import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
 import com.hulicode.feature.agent.domain.provider.toRetryErrorInfo
 import com.hulicode.feature.agent.domain.provider.RetryErrorInfo
@@ -464,7 +465,11 @@ class LlmRequestPipeline @Inject constructor(
             var invalidParamsRecoveriesUsed = 0
             var multimodalStripped = false
             var maxTokensClamped = false
-            var disableRepetitionPenalty = false
+            // 跨轮学习：此前已确认该渠道该模型不接受惩罚参数时，首发就不下发，
+            // 工具循环每轮/新会话不再各撞一次 400（见 PenaltyLearning）。
+            var disableRepetitionPenalty = PenaltyLearning.shouldDisable(
+                provider.providerId, provider.baseUrl, provider.model
+            )
             // 用户设置的重试总次数（不含首次请求）：瘦身阶段只决定何时换更小的请求，
             // 不覆盖总次数——两级瘦身后继续用剩余次数重试，填 1000 就是 1000。
             val userMaxRetries = provider.maxNetworkRetries.coerceAtLeast(0)
@@ -698,10 +703,13 @@ class LlmRequestPipeline @Inject constructor(
                     snapshotRecoveryTried = snapshotRecoveryTriedState
                 )
             } catch (gatewayError: Exception) {
-                // 确定性参数错纠正重发（各一次，不受网络重试次数限制、已吐字不重发）：
-                // 多模态未启用 -> 剥本次发送的全部图片；max_tokens 超上游上限 ->
-                // 按报错明示上限压输出上限；惩罚参数只许 0（推理模型）-> 整组
-                // 不下发 frequency/presence penalty。原样自动/手动重试只会重复撞同一错误。
+                // 确定性参数错纠正重发（各一次、已吐字不重发）：多模态未启用 ->
+                // 剥本次发送的全部图片；max_tokens 超上游上限 -> 按报错明示上限
+                // 压输出上限；惩罚参数只许 0（推理模型）-> 整组不下发
+                // frequency/presence penalty 并跨轮学习。纠正重发与普通重试
+                // 同口径计入用户重试次数：用户填 0 表示不自动重发，纠正也不
+                // 例外（但惩罚参数仍先学习，用户手动重试整轮时首发即纠正）。
+                // 原样自动/手动重试只会重复撞同一错误。
                 if (gatewayError !is CancellationException &&
                     stream.text.isEmpty() && stream.reasoning.isEmpty()
                 ) {
@@ -710,8 +718,14 @@ class LlmRequestPipeline @Inject constructor(
                         else gatewayError.maxOutputTokensLimitFromError()
                     val unsupportedPenalty = !disableRepetitionPenalty &&
                         gatewayError.isUnsupportedPenaltyError()
-                    if (multimodal || unsupportedPenalty ||
-                        (tokenLimit != null && tokenLimit < outputLimit)
+                    if (unsupportedPenalty) {
+                        PenaltyLearning.observe(
+                            provider.providerId, provider.baseUrl, provider.model, gatewayError
+                        )
+                    }
+                    if ((multimodal || unsupportedPenalty ||
+                        (tokenLimit != null && tokenLimit < outputLimit)) &&
+                        retriesConsumed < userMaxRetries
                     ) {
                         if (multimodal) {
                             multimodalStripped = true
@@ -736,7 +750,7 @@ class LlmRequestPipeline @Inject constructor(
                         )
                         stream.onChunk(
                             AIStreamChunk.Retrying(
-                                retriesConsumed, maxOf(userMaxRetries, retriesConsumed),
+                                retriesConsumed, userMaxRetries,
                                 RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
                             )
                         )

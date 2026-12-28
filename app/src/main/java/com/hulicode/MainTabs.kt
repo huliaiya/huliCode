@@ -108,7 +108,11 @@ internal fun isChatRunning(states: Map<String, AgentUIState>): Boolean =
  * 大屏封顶避免拉成一条长栏，小屏至少留 16dp 两侧边距。
  */
 internal fun floatingNavBarWidth(screenWidth: Dp): Dp =
-    (screenWidth * 0.78f).coerceIn(232.dp, 288.dp).coerceAtMost(screenWidth - 32.dp)
+    // 极窄容器（分屏/小窗 <32dp）时可用宽钳到 0，宽度绝不为负。
+    minOf(
+        (screenWidth * 0.78f).coerceIn(232.dp, 288.dp),
+        (screenWidth - 32.dp).coerceAtLeast(0.dp)
+    )
 
 /** 底部导航栏：三种风格统一悬浮居中胶囊，材质/选中态按外观设置区分。 */
 @Composable

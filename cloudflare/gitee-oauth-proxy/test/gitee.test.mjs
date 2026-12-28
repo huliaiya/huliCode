@@ -43,10 +43,16 @@ function makeHarness(t, envOverrides = {}) {
       (pathname === "/gitee/token" || pathname === "/gitee/refresh") &&
       body && !body.intent_id
     ) {
-      const secret = `secret-${Math.random()}`;
-      const stateValue = body.state || "state-1";
+      const secret = `secret-${Math.random()}-${Math.random()}-0123456789abcdef`;
+      // 模拟 App：授权码代换带 state 并登记 state_hash；
+      // refresh 无 state、登记意图也不带 state_hash。
+      const stateValue = pathname === "/gitee/token"
+        ? body.state || "state-1" : "";
       const intent = await call("POST", "/gitee/intent", {
-        body: { secret_hash: sha256(secret), state_hash: sha256(stateValue) },
+        body: {
+          secret_hash: sha256(secret),
+          ...(stateValue ? { state_hash: sha256(stateValue) } : {}),
+        },
         ip,
         raw: true,
       });
@@ -82,7 +88,7 @@ function makeHarness(t, envOverrides = {}) {
   }
   // 走完整本机秘密流程：登记意图后带秘密代换。
   async function exchange(pathname, body, ip) {
-    const secret = `secret-${Math.random()}`;
+    const secret = `secret-${Math.random()}-${Math.random()}-0123456789abcdef`;
     const stateValue = body.state || "state-1";
     const intent = await call("POST", "/gitee/intent", {
       body: { secret_hash: sha256(secret), state_hash: sha256(stateValue) },
@@ -310,10 +316,10 @@ test("intent not burned when rate limited; refresh exchange does not retry", asy
     ip: "1.2.3.40",
   });
   assert.equal(first.status, 200);
-  const secret = "intent-secret-2";
+  const secret = "intent-secret-2-0123456789abcdefXYZ";
   const intent = await h.call("POST", "/gitee/intent", {
     body: { secret_hash: sha256(secret), state_hash: sha256("state-1") },
-    ip: "1.2.3.40",
+    ip: "1.2.3.41",
     raw: true,
   });
   assert.equal(intent.status, 200);
@@ -339,4 +345,89 @@ test("intent not burned when rate limited; refresh exchange does not retry", asy
   });
   assert.equal(refresh.status, 502);
   assert.equal(h2.state.calls.length, 1);
+});
+
+test("P2: short local_secret rejected; token intent must bind state_hash", async (t) => {
+  const h = makeHarness(t);
+  // 短秘密：登记了也不放行代换。
+  const shortSecret = "short-secret";
+  const intent1 = await h.call("POST", "/gitee/intent", {
+    body: {
+      secret_hash: sha256(shortSecret), state_hash: sha256("state-1"),
+    },
+    ip: "9.9.1.1", raw: true,
+  });
+  assert.equal(intent1.status, 200);
+  const short = await h.call("POST", "/gitee/token", {
+    body: {
+      code: "code-short", redirect_uri: REDIRECT, state: "state-1",
+      intent_id: intent1.json.intent_id, local_secret: shortSecret,
+    },
+    ip: "9.9.1.1", raw: true,
+  });
+  assert.equal(short.status, 403);
+  assert.equal(short.json.error, "local_secret_required");
+  assert.equal(h.state.calls.length, 0);
+
+  // 登记时没带 state_hash 的意图不能换 code（跳绑定堵死）。
+  const secret = "state-bind-secret-0123456789abcdefXYZ";
+  const intent2 = await h.call("POST", "/gitee/intent", {
+    body: { secret_hash: sha256(secret) },
+    ip: "9.9.1.2", raw: true,
+  });
+  assert.equal(intent2.status, 200);
+  const unbound = await h.call("POST", "/gitee/token", {
+    body: {
+      code: "code-unbound", redirect_uri: REDIRECT, state: "state-1",
+      intent_id: intent2.json.intent_id, local_secret: secret,
+    },
+    ip: "9.9.1.2", raw: true,
+  });
+  assert.equal(unbound.status, 403);
+  assert.equal(unbound.json.error, "local_secret_mismatch");
+  assert.equal(h.state.calls.length, 0);
+
+  // 弱 secret_hash（全零）拒绝登记。
+  const weak = await h.call("POST", "/gitee/intent", {
+    body: { secret_hash: "0".repeat(64), state_hash: sha256("state-1") },
+    ip: "9.9.1.3", raw: true,
+  });
+  assert.equal(weak.status, 400);
+});
+
+test("P1-3/P3: health warnings, legacy flag, https entry rejected", async (t) => {
+  const legacy = makeHarness(t, {
+    REQUIRE_D1_RATE_LIMIT: "false",
+    ALLOW_LEGACY_EXCHANGE: "true",
+  });
+  const health = await legacy.call("GET", "/health");
+  assert.equal(health.json.rate_backend, "memory");
+  assert.equal(health.json.d1_bound, false);
+  assert.equal(health.json.legacy_exchange_allowed, true);
+  assert.ok(health.json.warnings.includes("legacy_exchange_allowed"));
+  assert.ok(health.json.warnings.includes("d1_not_bound"));
+
+  const turnstile = makeHarness(t, {
+    REQUIRE_D1_RATE_LIMIT: "false",
+    TURNSTILE_SECRET_KEY: "secret",
+  });
+  const health2 = await turnstile.call("GET", "/health");
+  assert.equal(health2.status, 503);
+  assert.equal(health2.json.turnstile_lists_configured, false);
+  assert.ok(
+    health2.json.warnings.includes("turnstile_secret_without_lists"),
+  );
+
+  const h = makeHarness(t);
+  const httpRes = await worker.fetch(
+    new Request("http://proxy.test/gitee/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: "abc", redirect_uri: REDIRECT }),
+    }),
+    h.env,
+    { waitUntil() {} },
+  );
+  assert.equal(httpRes.status, 400);
+  assert.equal((await httpRes.json()).error, "https_required");
 });

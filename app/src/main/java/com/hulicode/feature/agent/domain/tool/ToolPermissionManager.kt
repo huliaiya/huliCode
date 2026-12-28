@@ -116,13 +116,18 @@ class ToolPermissionManager private constructor(
     }
 
     /**
-     * 本地审批通知按钮回传：通知正文带命令/摘要详情，用户在解锁状态下
-     * 点「允许/拒绝」直接处理（含强确认，如 AUTO 高危命令），不必再进 App。
-     * 锁屏拦截由接收器负责；只接受单次允许/拒绝，绝不落「始终允许」。
+     * 本地审批通知按钮回传：正文短到折叠态看得全的审批，用户在解锁状态下
+     * 点「允许/拒绝」直接处理，不必再进 App。强确认（requiresInAppConfirmation）
+     * 在此一律不得批准——通知按钮未展开就可点，强确认内容折叠态看不全，
+     * 挂允许即盲批，须回 App（与 PLAN 通知、外部通道同口径）；拒绝不受限。
+     * 锁屏与折叠预算拦截由接收器负责；只接受单次允许/拒绝，绝不落「始终允许」。
      */
     fun resolveFromNotification(id: String, choice: PermissionChoice): Boolean {
         if (choice != PermissionChoice.ONCE && choice != PermissionChoice.REJECT) return false
-        synchronized(lock) { pending[id] } ?: return false
+        val entry = synchronized(lock) { pending[id] } ?: return false
+        if (entry.request.requiresInAppConfirmation && choice != PermissionChoice.REJECT) {
+            return false
+        }
         resolve(id, choice)
         return true
     }

@@ -18,6 +18,7 @@ import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.RunningToolOutput
 import com.hulicode.feature.agent.presentation.component.superIslandText
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager
+import com.hulicode.feature.agent.presentation.notification.ApprovalQuestionOption
 import com.hulicode.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
 import com.hulicode.feature.agent.presentation.notification.AgentFloatingWindowManager
 import com.hulicode.feature.agent.presentation.notification.AgentLiveNotificationManager
@@ -72,7 +73,7 @@ class RunNotifier @Inject constructor(
         val summary: String = "",
         val details: String = "",
         val requiresInAppConfirmation: Boolean = false,
-        val questionOptions: List<String> = emptyList()
+        val questionOptions: List<ApprovalQuestionOption> = emptyList()
     )
 
     /** 审批文案进通知前脱敏：命令/参数里可能内嵌明文令牌。 */
@@ -157,7 +158,7 @@ class RunNotifier @Inject constructor(
                                     sid, ApprovalKind.PERMISSION, request.id,
                                     summary = redactApprovalText(request.summary),
                                     details = redactApprovalText(request.details),
-                                    // 强确认标记保留给桥接/插件代批拦截；本地通知带详情可直接允许/拒绝。
+                                    // 强确认标记：本地通知与桥接/插件同口径不挂允许，须回 App。
                                     requiresInAppConfirmation = request.requiresInAppConfirmation ||
                                         request.details.length > 1200 ||
                                         request.summary.length > 1200
@@ -173,9 +174,16 @@ class RunNotifier @Inject constructor(
                                     question.questions.joinToString("；") { it.question }
                                 ),
                                 // 单问题单选且选项 ≤3：通知按钮直接作答。
+                                // label+description 都带上进正文计预算并展示，
+                                // 只带 label 会让用户看不到选项含义就作答。
                                 questionOptions = question.questions.singleOrNull()
                                     ?.takeIf { !it.multiSelect && it.options.size in 1..3 }
-                                    ?.options?.map { it.label } ?: emptyList()
+                                    ?.options?.map { option ->
+                                        ApprovalQuestionOption(
+                                            label = redactApprovalText(option.label),
+                                            description = redactApprovalText(option.description)
+                                        )
+                                    } ?: emptyList()
                             )
                         )
                     }

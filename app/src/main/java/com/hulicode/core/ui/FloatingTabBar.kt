@@ -89,7 +89,11 @@ val LocalFloatingTabBarStyle = compositionLocalOf { FloatingTabBarStyle.LIQUID_G
  * 小屏至少留 16dp 两侧边距，不贴边拉满。
  */
 internal fun floatingSubTabBarWidth(screenWidth: Dp, itemCount: Int): Dp =
-    (itemCount.coerceAtLeast(1) * 96 + 8).dp.coerceAtMost(screenWidth - 32.dp)
+    // 极窄容器（分屏/小窗 <32dp）时可用宽钳到 0，宽度绝不为负。
+    minOf(
+        (itemCount.coerceAtLeast(1) * 96 + 8).dp,
+        (screenWidth - 32.dp).coerceAtLeast(0.dp)
+    )
 
 /**
  * 默认 / MIUI 风格子导航栏：与主导航栏同款悬浮居中胶囊

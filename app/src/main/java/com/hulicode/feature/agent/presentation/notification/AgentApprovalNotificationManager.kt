@@ -41,27 +41,40 @@ internal fun approvalShouldAlert(previousKeys: Set<String>, currentKeys: Set<Str
  */
 internal const val APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS = 1200
 
+/**
+ * 折叠态放行预算（字符）：通知按钮在未展开（折叠/横幅）时就可点，
+ * 而折叠态只露出头一两行。1200 字预算只保证展开后看得全，挡不住
+ * 未展开盲批；故放行按钮另按此小得多的预算判定，正文超过它一律
+ * 不挂允许/批准/选项按钮，用户点通知进 App 看全文后处理。
+ */
+internal const val APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_CHARS = 160
+
 /** 审批通知按钮决策（纯逻辑，供单测）。 */
 internal data class ApprovalNotificationDecision(
-    /** 正文是否超出可见预算被截断。 */
+    /** 正文是否超出展开可见预算被截断。 */
     val truncated: Boolean,
+    /** 正文是否超出折叠态放行预算（展开能看全也仍不挂放行按钮）。 */
+    val foldedTooLong: Boolean,
     /** 是否可挂「允许/批准」类放行按钮。 */
     val allowActionVisible: Boolean
 )
 
 /**
  * 决定审批通知能否挂放行按钮：强确认（requiresInAppConfirmation）一律不挂，
- * PERMISSION/PLAN/QUESTION 同口径；正文超可见预算被截断同样不挂，
- * 用户只能点通知进 App 看全文后处理（拒绝按钮保留，拒绝不是盲批）。
+ * PERMISSION/PLAN/QUESTION 同口径；正文超折叠态放行预算同样不挂
+ * （含超展开预算被截断的情况），用户只能点通知进 App 看全文后处理
+ * （拒绝按钮保留，拒绝不是盲批）。
  */
 internal fun approvalNotificationDecision(
     requiresInAppConfirmation: Boolean,
     bodyChars: Int
 ): ApprovalNotificationDecision {
     val truncated = bodyChars > APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS
+    val foldedTooLong = bodyChars > APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_CHARS
     return ApprovalNotificationDecision(
         truncated = truncated,
-        allowActionVisible = !requiresInAppConfirmation && !truncated
+        foldedTooLong = foldedTooLong,
+        allowActionVisible = !requiresInAppConfirmation && !foldedTooLong
     )
 }
 
@@ -80,6 +93,44 @@ internal fun sanitizeApprovalNotificationText(raw: String): String = buildString
         }
     }
 }
+
+/** 提问选项在审批通知里的展示形态：按钮只挂 [label]，正文同时展示 [description]。 */
+data class ApprovalQuestionOption(
+    val label: String,
+    val description: String = ""
+)
+
+/**
+ * 审批通知正文全文（已清洗）：标题行+摘要+详情+提问选项（label 与
+ * description 都在内）。渲染与接收端复查共用同一拼法，预算判定口径
+ * 不会两处漂移——此前 QUESTION 的 label 不计预算、description 不展示。
+ */
+internal fun approvalNotificationBodyText(
+    item: AgentApprovalNotificationManager.PendingApproval
+): String = sanitizeApprovalNotificationText(buildString {
+    append(item.sessionTitle).append(" · ").append(item.label)
+    if (item.summary.isNotBlank()) append("\n").append(item.summary)
+    if (item.details.isNotBlank()) append("\n").append(item.details)
+    item.questionOptions.take(3).forEach { option ->
+        append("\n• ").append(option.label)
+        if (option.description.isNotBlank()) {
+            append(" — ").append(option.description)
+        }
+    }
+})
+
+/**
+ * 接收端复查：放行类选择（允许/批准/提问作答）到达时，按当前待审批
+ * 项重算决策；通知发出后内容变长、强确认、或待审批项已不在列表
+ * （过期通知）时一律不放行。单靠渲染时不挂按钮是单点防线，旧通知/
+ * 重放广播仍可能带着放行选择到达。
+ */
+internal fun approvalAllowRecheck(
+    item: AgentApprovalNotificationManager.PendingApproval?
+): Boolean = item != null && approvalNotificationDecision(
+    requiresInAppConfirmation = item.requiresInAppConfirmation,
+    bodyChars = approvalNotificationBodyText(item).length
+).allowActionVisible
 
 /**
  * 授权审批通知：AI 在后台阻塞等待用户确认（工具授权 / askUserQuestion 提问 / 退出 PLAN 计划审批）时弹出。
@@ -113,8 +164,12 @@ class AgentApprovalNotificationManager @Inject constructor(
         val details: String = "",
         /** 强确认：不挂「允许/批准」按钮（PERMISSION/PLAN 同口径），须回 App 看全文确认；拒绝仍可挂。 */
         val requiresInAppConfirmation: Boolean = false,
-        /** 单选提问的选项标签（≤3 个时挂成通知按钮直接作答）；多选/多问题为空。 */
-        val questionOptions: List<String> = emptyList()
+        /**
+         * 单选提问的选项（≤3 个时挂成通知按钮直接作答）；多选/多问题为空。
+         * label 与 description 都进正文并计入可见/折叠预算：只挂 label
+         * 按钮不展示说明，用户看不到每个选项的含义就作答同样是盲批。
+         */
+        val questionOptions: List<ApprovalQuestionOption> = emptyList()
     ) {
         /** 提醒去重键：同一请求重复渲染只提醒一次，新请求必提醒。 */
         val alertKey: String get() = "$sessionId:$kind:${requestId.orEmpty()}"
@@ -168,6 +223,9 @@ class AgentApprovalNotificationManager @Inject constructor(
     fun update(pending: List<PendingApproval>) {
         approvals.value = pending
     }
+
+    /** 当前待审批快照：接收端放行前按它复查（见 [approvalAllowRecheck]）。 */
+    fun currentPending(): List<PendingApproval> = approvals.value
 
     /**
      * 开关变化后按当前待审批列表重渲染。关闭只隐藏、绝不清空列表：
@@ -260,14 +318,10 @@ class AgentApprovalNotificationManager @Inject constructor(
         var anySent = false
         pending.forEach { item ->
             val id = notificationIdFor(item)
-            // 全文先拼再判预算：摘要+详情+标题行合计超可见预算即截断并禁用
-            // 放行按钮（此前只截 details 到 1200 且不提示，PERMISSION 无条件
-            // 挂允许，长命令尾部不可见也能盲批）。
-            val fullBody = sanitizeApprovalNotificationText(buildString {
-                append(item.sessionTitle).append(" · ").append(item.label)
-                if (item.summary.isNotBlank()) append("\n").append(item.summary)
-                if (item.details.isNotBlank()) append("\n").append(item.details)
-            })
+            // 全文先拼再判预算：标题行+摘要+详情+提问选项合计超折叠预算
+            // 即禁用放行按钮（按钮未展开就可点，1200 字展开预算挡不住
+            // 折叠盲批），超展开预算再截断正文并明示。
+            val fullBody = approvalNotificationBodyText(item)
             val decision = approvalNotificationDecision(
                 requiresInAppConfirmation = item.requiresInAppConfirmation,
                 bodyChars = fullBody.length
@@ -283,6 +337,9 @@ class AgentApprovalNotificationManager @Inject constructor(
                 }
                 if (item.requiresInAppConfirmation && !decision.truncated) {
                     append("\n").append(context.getString(R.string.notification_approval_in_app_only))
+                } else if (decision.foldedTooLong && !decision.truncated) {
+                    // 未截断但超折叠预算：明示为何没有放行按钮，须进 App 确认。
+                    append("\n").append(context.getString(R.string.notification_approval_long_in_app_only))
                 }
             }
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -329,9 +386,9 @@ class AgentApprovalNotificationManager @Inject constructor(
                         // 单选提问选项直接挂按钮作答；问题正文被截断时不挂，
                         // 否则看不到完整问题就作答同样是盲批，点通知进 App。
                         if (decision.allowActionVisible) {
-                            item.questionOptions.take(3).forEachIndexed { index, label ->
+                            item.questionOptions.take(3).forEachIndexed { index, option ->
                                 builder.addAction(
-                                    0, sanitizeApprovalNotificationText(label),
+                                    0, sanitizeApprovalNotificationText(option.label),
                                     actionIntent(ApprovalKind.QUESTION, index.toString(), requestId, 20 + index)
                                 )
                             }

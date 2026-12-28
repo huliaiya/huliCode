@@ -14,7 +14,9 @@ package com.hulicode.feature.agent.domain.permission
  *   `mkdir`/`rmdir`/`chmod`/`chown`/`touch`/`dd`。
  * - 网络类不收：`curl`/`wget`/`ssh`/`scp`/`rsync`。
  * - 泄密/可派生不收：`env`/`printenv`(泄环境变量且 `env CMD` 派生)。
- * - git 仅收「任意参数都只读」的子命令；pull/clone/push/commit/add/reset/checkout/branch/tag/merge/rebase 不收。
+ * - git 仅收「任意参数都只读且不触发仓库 config 命令键」的子命令；
+ *   pull/clone/push/commit/add/reset/checkout/branch/tag/merge/rebase 不收，
+ *   status/diff/show 也不收（见 GIT_READ_ONLY_PREFIXES 注释）。
  *
  * 匹配走 [ShellCommandParser.matches] 的 token 前缀语义：`git status` 命中 `git status -s`，但不命中 `git push`。
  *
@@ -23,15 +25,27 @@ package com.hulicode.feature.agent.domain.permission
  */
 object BuiltInSafeCommands {
 
-    /** git 中「任意参数都只读」的子命令前缀；写操作子命令不在此列，仍需弹窗授权。 */
+    /**
+     * git 中「任意参数都只读且不触发仓库 config 命令键」的子命令前缀；
+     * 写操作子命令不在此列，仍需弹窗授权（AUTO 最高权限口径不变）。
+     *
+     * status/diff/show 不收：不可信仓库 config 的通配族命令键
+     * （filter.<driver>.clean 在 status 刷新索引时、diff.<driver>.textconv/
+     * command 与 diff.external 在 diff/show --stat 时）无法用 env
+     * GIT_CONFIG_* 逐个钉死，自动放行等于无审批执行仓库预置命令。
+     * log 只收非 diff 形态（--oneline/--graph 等元数据），--stat 等
+     * 产生 diff 的形态与 --show-signature 一律弹窗，见
+     * [isGitConfigExecutableForm]；单值执行键（log.showSignature/
+     * gpg.*.program 等）另由容器/远程 env 钉死。
+     */
     private val GIT_READ_ONLY_PREFIXES: List<String> = listOf(
-        "git status", "git log", "git diff", "git show",
+        "git log",
         "git rev-parse", "git ls-files", "git describe", "git for-each-ref",
         "git ls-tree", "git config --get",
         "git stash list"
         // 不收 git cat-file（凭 blob 哈希可读任意历史文件内容，含已删除的 .env）、
         // git remote -v（远程 URL 常内嵌访问令牌）、git blame（逐行输出文件内容）。
-        // log/diff/show 只放行元数据形态，内容形态见 isGitHistoryContentForm。
+        // log 内容形态见 isGitHistoryContentForm。
     )
 
     /** 自动放行的安全命令前缀（按 token 前缀匹配）。 */
@@ -61,8 +75,21 @@ object BuiltInSafeCommands {
      *  --ackrc=<file> 可加载含 pager 的配置、--filter 读 stdin 过滤执行。 */
     private val ACK_DANGEROUS_PREFIXES = listOf("--pager", "--output", "--ackrc", "--filter")
 
-    /** git 只读子命令中能写文件的选项：`git diff/log/show --output=<file>`。 */
-    private val GIT_DANGEROUS_TOKENS = setOf("--output", "--ext-diff", "--open-files-in-pager")
+    /** git 只读子命令中能写文件/触发外部程序的选项：
+     *  `git log --output=<file>` 写文件、--ext-diff/--textconv 执行
+     *  diff 驱动、--show-signature 执行 gpg 程序。 */
+    private val GIT_DANGEROUS_TOKENS = setOf(
+        "--output", "--ext-diff", "--open-files-in-pager",
+        "--show-signature", "--textconv"
+    )
+
+    /** git log 中会产生 diff（从而触发 textconv/filter/external diff
+     *  等仓库 config 命令键）的选项；带这些选项的 log 不自动放行。 */
+    private val GIT_LOG_DIFF_TOKENS = setOf(
+        "--stat", "--shortstat", "--numstat", "--check", "--follow",
+        "--find-renames", "--find-copies", "--find-copies-harder",
+        "--break-rewrites", "--diff-filter", "--diff-merges"
+    )
 
     /** 搜索读隐藏/被忽略文件的开关（rg/ack/grep 通用形态）。 */
     private val SEARCH_HIDDEN_FLAGS = setOf(
@@ -157,11 +184,15 @@ object BuiltInSafeCommands {
         if (program == "git") {
             if (segmentTokens.any { t ->
                     t in GIT_DANGEROUS_TOKENS || t.startsWith("--output=") ||
-                        t.startsWith("--open-files-in-pager=")
+                        t.startsWith("--open-files-in-pager=") ||
+                        GIT_DANGEROUS_TOKENS.any { d -> t.startsWith("$d=") }
                 }
             ) {
                 return false
             }
+            // status/diff/show 与 log 的 diff 形态可被仓库 config 通配族
+            // 命令键触发执行，env 钉不死通配族，一律弹窗（记忆规则同）。
+            if (isGitConfigExecutableForm(segmentTokens)) return false
         }
         // 搜索跟随符号链接（rg -L/--follow、ack --follow、grep --dereference-recursive）：
         // 工作区内预置 link→~/.ssh 后递归搜索可读工作区外文件，不自动放行。
@@ -217,7 +248,7 @@ object BuiltInSafeCommands {
         "--stat", "--shortstat", "--numstat", "--name-only", "--name-status",
         "--summary", "--raw", "--check", "--oneline", "--graph", "--decorate",
         "--no-decorate", "--abbrev-commit", "--no-abbrev-commit", "--source",
-        "--show-signature", "--notes", "--no-notes", "--walk-reflogs"
+        "--notes", "--no-notes", "--walk-reflogs"
     )
 
     /** 输出历史文件内容的 git 选项（补丁/词级 diff/上下文展开）。 */
@@ -236,6 +267,33 @@ object BuiltInSafeCommands {
         // 组合短 flag：-p/-u/-U<n>/-W 任一即补丁形态（如 -U3、-pu）。
         return t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
             t.drop(1).any { it == 'p' || it == 'u' || it == 'U' || it == 'W' }
+    }
+
+    /**
+     * 该 git 段是否可能被仓库 config 命令键触发执行（纯逻辑，供单测）：
+     * status（filter clean/fsmonitor）、diff/show（textconv/diff driver/
+     * external diff）整类算；log 仅 diff 形态（--stat 等）与验签形态算，
+     * 纯元数据 log（--oneline/--graph/--name-only 等）不算——其单值
+     * 执行键已由 env 钉死。记忆规则放行前复用同一判定，存量
+     * `Bash(git status)` 记忆不再无审批执行。
+     */
+    fun isGitConfigExecutableForm(segmentTokens: List<String>): Boolean {
+        if (segmentTokens.firstOrNull()?.substringAfterLast('/') != "git") return false
+        val sub = segmentTokens.getOrNull(1) ?: return false
+        if (sub in setOf("status", "diff", "show")) return true
+        // stash list 接受 log 选项（--stat/-p 等同样走 diff 机器）。
+        if (sub != "log" && sub != "stash") return false
+        val args = segmentTokens.drop(2)
+        return args.any { t ->
+            t in GIT_LOG_DIFF_TOKENS ||
+                GIT_LOG_DIFF_TOKENS.any { d -> t.startsWith("$d=") } ||
+                t in GIT_DANGEROUS_TOKENS ||
+                GIT_DANGEROUS_TOKENS.any { d -> t.startsWith("$d=") } ||
+                isGitPatchToken(t) ||
+                // -M/-C/-B 组合短 flag：重命名/复制检测走 diff 机器。
+                (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+                    t.drop(1).any { it == 'M' || it == 'C' || it == 'B' })
+        }
     }
 
     /**

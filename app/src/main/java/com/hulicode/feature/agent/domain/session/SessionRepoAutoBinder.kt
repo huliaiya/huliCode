@@ -67,7 +67,13 @@ class SessionRepoAutoBinder @Inject constructor(
     @Volatile
     private var snapshotCache: Triple<String, Long, Set<String>>? = null
 
-    suspend fun snapshotRepos(root: String, fresh: Boolean = false): Set<String> {
+    /**
+     * 扫描快照；扫描失败（引擎异常/超时/输出截断）返回 null 表示
+     * 「未知」，调用方必须放弃本次自动绑定——此前失败返回空集并缓存，
+     * before 为空时 after 会把原本就存在的仓库误判为新增而误绑，
+     * 失败空集进缓存还会毒化后续连续命令的 before 快照。
+     */
+    suspend fun snapshotRepos(root: String, fresh: Boolean = false): Set<String>? {
         val cleanRoot = root.trimEnd('/')
         if (!fresh) {
             snapshotCache?.let { (cachedRoot, atMs, repos) ->
@@ -84,28 +90,35 @@ class SessionRepoAutoBinder @Inject constructor(
             commands += RepoAutoBindScan.findCommand("/tmp", RepoAutoBindScan.TMP_MAX_DEPTH)
         }
         commands += RepoAutoBindScan.findCommand("~", RepoAutoBindScan.HOME_MAX_DEPTH)
-        // 三路 find 并行跑（此前串行，每 git 命令前后各等一轮最长 20 秒）。
-        val script = commands.joinToString(" & ") + "; wait"
-        val output = runCatching {
+        val result = runCatching {
             commandEngine.runCommandSyncUnbounded(
-                script,
+                RepoAutoBindScan.snapshotScript(commands),
                 cleanRoot.ifBlank { null },
                 10_000
-            ).output
-        }.getOrDefault("")
-        return RepoAutoBindScan.parseSnapshotOutput(output, cleanRoot).also {
+            )
+        }.getOrElse {
+            FileLogger.w(TAG, "仓库快照扫描失败，放弃本次自动绑定检测: ${it.message}")
+            return null
+        }
+        if (result.outputTruncated) {
+            FileLogger.w(TAG, "仓库快照扫描输出截断，放弃本次自动绑定检测")
+            return null
+        }
+        return RepoAutoBindScan.parseSnapshotOutput(result.output, cleanRoot).also {
             snapshotCache = Triple(cleanRoot, System.currentTimeMillis(), it)
         }
     }
 
     /** 命令执行后调用：发现新增的 `.git` 目录就绑定到当前会话，并在对话里写一条轻提示。 */
-    suspend fun afterCommand(sessionId: String?, root: String, before: Set<String>): Outcome {
+    suspend fun afterCommand(sessionId: String?, root: String, before: Set<String>?): Outcome {
         if (sessionId.isNullOrBlank()) return Outcome.NO_CHANGE
+        // before 快照未知（扫描失败）时无法区分新增与原有，放弃绑定防误绑。
+        if (before == null) return Outcome.NO_CHANGE
         // 子代理会话里克隆的仓库归到根会话，否则 Git 页（看根会话）仍显示未绑定。
         val session = resolveRootSession(sessionId) ?: return Outcome.NO_CHANGE
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cleanRoot = root.trimEnd('/')
-        val discovered = snapshotRepos(root, fresh = true)
+        val discovered = (snapshotRepos(root, fresh = true) ?: return Outcome.NO_CHANGE)
             .filter { it !in before && it != current }
         // 跨会话误绑收紧：工作区外（/tmp、家目录）是多会话共享扫描面，
         // 同期其它会话克隆的仓库也会出现在新增集里。工作区内有新增时
@@ -152,8 +165,9 @@ class SessionRepoAutoBinder @Inject constructor(
      * terminal 的 start/send 发出 git 命令后登记待检测项：克隆常超过工具的输出捕获窗口，
      * 当场检测不到新增仓库时，靠后续 read/close 触发 [checkPending] 再绑。
      */
-    fun registerPending(sessionId: String?, root: String, before: Set<String>, tabId: String) {
-        if (sessionId.isNullOrBlank() || tabId.isBlank()) return
+    fun registerPending(sessionId: String?, root: String, before: Set<String>?, tabId: String) {
+        // before 未知时不登记：日后检测会把原有仓库误判新增误绑。
+        if (sessionId.isNullOrBlank() || tabId.isBlank() || before == null) return
         synchronized(pendingLock) {
             pruneExpiredPendingLocked()
             pendingChecks.removeAll { it.sessionId == sessionId && it.tabId == tabId }
@@ -196,7 +210,8 @@ class SessionRepoAutoBinder @Inject constructor(
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cleanRoot = root.trimEnd('/')
         if (current != null && isGitWorkTree(current, cleanRoot)) return current
-        val inRoot = snapshotRepos(root, fresh = true).filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
+        val inRoot = (snapshotRepos(root, fresh = true) ?: return null)
+            .filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
         // 嵌套仓库（仓库内的子克隆）不单独计数，只看最外层。
         val candidates = inRoot.filter { c -> inRoot.none { other -> other != c && c.startsWith("$other/") } }
         val only = candidates.singleOrNull() ?: return null
@@ -263,9 +278,14 @@ class SessionRepoAutoBinder @Inject constructor(
         val name = path.substringAfterLast('/').ifBlank { "repo" }
         // 新克隆/新建仓库的 .git/config 可能预置 filter/hooks 命令键：
         // add/commit 前先预检通配族，命令本身经 guard 覆盖单值键。
+        // 预检 fail-closed：扫描失败不等于无危险键，跳过初始提交。
         val scan = runCatching {
             commandEngine.runCommandSync(GitCommandGuard.configScanCommand(dashC), cwd, 10_000)
-        }.getOrDefault("")
+        }.getOrNull()
+        if (scan == null) {
+            FileLogger.w(TAG, "仓库 config 预检扫描失败，跳过初始提交: $path")
+            return
+        }
         if (GitCommandGuard.dangerousConfigKeys(scan).isNotEmpty()) {
             FileLogger.w(TAG, "仓库 config 含危险命令键，跳过初始提交: $path")
             return
@@ -361,6 +381,23 @@ internal object RepoAutoBindScan {
             "\\( -name node_modules -o -name .gradle -o -name .next -o -name .cache " +
             "-o -name .npm -o -name .hulicode \\) -prune " +
             "-o -name .git -print -prune 2>/dev/null"
+
+    /**
+     * 三路 find 并行扫描脚本（纯逻辑，供单测）：每路输出重定向到独立
+     * 临时文件，wait 后顺序 cat——此前三路共用同一 stdout 并行写，
+     * 输出行可交错拼坏路径，解析丢弃后把原有仓库误判新增。
+     * mktemp 不可用时退化为串行执行（仍正确，只是慢）。
+     */
+    fun snapshotScript(commands: List<String>): String {
+        if (commands.size <= 1) return commands.firstOrNull().orEmpty()
+        val parallel = commands.mapIndexed { index, command ->
+            "( $command ) >\$d/$index 2>/dev/null &"
+        }.joinToString(" ")
+        val cat = commands.indices.joinToString(" ") { "\$d/$it" }
+        return "d=\$(mktemp -d 2>/dev/null); " +
+            "if [ -n \"\$d\" ]; then $parallel wait; cat $cat 2>/dev/null; rm -rf \"\$d\"; " +
+            "else ${commands.joinToString("; ")}; fi"
+    }
 
     /**
      * 解析 find 输出为仓库根路径集合：`./x/.git` 映射回 [root]/x（本地宿主路径口径），

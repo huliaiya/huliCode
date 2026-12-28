@@ -30,6 +30,18 @@ data class AgentInterjection(
 )
 
 /**
+ * 一次插话入队的结果。[accepted] 为 false 时插话没有进队列（队列已满/
+ * 体量超限），调用方必须明确告知用户，不能静默丢弃——此前超限丢最旧，
+ * 用户插的话无声消失、模型永远看不到。
+ */
+data class InterjectionEnqueueResult(
+    val seq: Long,
+    val accepted: Boolean,
+    /** 拒绝原因：queue_full / too_large；accepted 时为 null。 */
+    val rejectReason: String? = null
+)
+
+/**
  * 会话级插话队列：运行中插入的消息按到达顺序暂存，由 [StatefulAgentWorkflow][com.hulicode.feature.agent.domain.workflow.StatefulAgentWorkflow]
  * 在下一次请求模型前逐条注入上下文，注入后才 ack。
  *
@@ -54,24 +66,62 @@ class InterjectionQueue @Inject constructor() {
     /** clearAll 的全局丢弃水位，与会话水位取较大者。 */
     private var discardThroughSeqAll = 0L
 
-    /** 入队一条插话，返回其序号。序号在锁内生成：与停止丢弃水位同锁串行，
-     * 停止前开始入队但锁外生成序号的插话不会拿到水位之后的新序号复活已停运行。 */
-    fun enqueue(sessionId: String, item: AgentInterjection): Long = synchronized(lock) {
-        val seq = seqGenerator.incrementAndGet()
-        val list = queue.getOrPut(sessionId) { mutableListOf() }
-        list.add(item.copy(seq = seq))
-        // 上限防无界增长（桥接/插件可高频注入插话撑爆内存）：每会话
-        // 最多保留最近 MAX_PER_SESSION 条、总字符封顶，超限丢最旧。
-        while (list.size > MAX_PER_SESSION) list.removeAt(0)
-        while (list.size > 1 &&
-            list.sumOf { it.message.length + it.modelMessage.length } > MAX_TOTAL_CHARS
-        ) list.removeAt(0)
-        seq
+    /**
+     * 入队一条插话并回报是否接受。序号在锁内生成：与停止丢弃水位同锁串行，
+     * 停止前开始入队但锁外生成序号的插话不会拿到水位之后的新序号复活已停运行。
+     *
+     * 上限防无界增长（桥接/插件可高频注入插话撑爆内存）：每会话最多
+     * [MAX_PER_SESSION] 条、总字符（含图片 base64）[MAX_TOTAL_CHARS]、
+     * 待处理图片 [MAX_IMAGES_PER_SESSION] 张。超限时拒绝新入队并回报
+     * 原因（保留先到的插话），不再静默丢最旧；单条自身超限同样拒绝。
+     * 图片 base64 计入字符预算：此前只算文本，几十张大图可绕过上限撑爆内存。
+     */
+    fun enqueueWithResult(sessionId: String, item: AgentInterjection): InterjectionEnqueueResult =
+        synchronized(lock) {
+            val seq = seqGenerator.incrementAndGet()
+            val list = liveLocked(sessionId) ?: mutableListOf<AgentInterjection>().also {
+                queue[sessionId] = it
+            }
+            val itemChars = itemSizeChars(item)
+            if (itemChars > MAX_TOTAL_CHARS ||
+                item.inputImages.size > MAX_IMAGES_PER_SESSION
+            ) {
+                if (list.isEmpty()) queue.remove(sessionId)
+                return InterjectionEnqueueResult(seq, accepted = false, rejectReason = "too_large")
+            }
+            if (list.size >= MAX_PER_SESSION ||
+                list.sumOf { itemSizeChars(it) } + itemChars > MAX_TOTAL_CHARS ||
+                list.sumOf { it.inputImages.size } + item.inputImages.size >
+                MAX_IMAGES_PER_SESSION
+            ) {
+                return InterjectionEnqueueResult(seq, accepted = false, rejectReason = "queue_full")
+            }
+            list.add(item.copy(seq = seq))
+            InterjectionEnqueueResult(seq, accepted = true)
+        }
+
+    /** 入队一条插话，返回其序号（不关心是否被拒的调用方用；用户插话应走 [enqueueWithResult] 并告知拒绝）。 */
+    fun enqueue(sessionId: String, item: AgentInterjection): Long =
+        enqueueWithResult(sessionId, item).seq
+
+    /** 单条插话的内存体量（字符口径）：文本 + 图片 base64 + 附件元数据。 */
+    private fun itemSizeChars(item: AgentInterjection): Long {
+        var total = item.message.length.toLong() + item.modelMessage.length
+        item.inputImages.forEach { image ->
+            total += image.base64Data.length + image.mimeType.length + image.path.length
+        }
+        item.inputAttachments.forEach { attachment ->
+            // 附件本体在磁盘上，只算元数据；图片附件的 base64 已在 inputImages 计入。
+            total += attachment.fileName.length + attachment.containerPath.length +
+                attachment.localPath.length + attachment.mimeType.length
+        }
+        return total
     }
 
     private companion object {
         const val MAX_PER_SESSION = 64
-        const val MAX_TOTAL_CHARS = 2_000_000
+        const val MAX_TOTAL_CHARS = 2_000_000L
+        const val MAX_IMAGES_PER_SESSION = 32
     }
 
     private fun watermarkLocked(sessionId: String): Long =
@@ -123,16 +173,30 @@ class InterjectionQueue @Inject constructor() {
         claimed
     }
 
-    /** 补发启动失败时把认领的插话按原序放回队首；已越过丢弃水位的（停止/回滚后）不放回。 */
-    fun restore(sessionId: String, items: List<AgentInterjection>) {
-        if (items.isEmpty()) return
+    /**
+     * 补发启动失败时把认领的插话按原序放回队首；已越过丢弃水位的（停止/回滚后）不放回。
+     * 放回时同样受条数/字符/图片上限约束（期间可能已有新插话入队）：放不下的
+     * 从队尾（最新）开始舍弃并返回舍弃条数，调用方应告知用户，不静默丢。
+     * 返回实际舍弃的条数（水位过滤的不算，那是用户停止的主动丢弃）。
+     */
+    fun restore(sessionId: String, items: List<AgentInterjection>): Int {
+        if (items.isEmpty()) return 0
         synchronized(lock) {
             val watermark = watermarkLocked(sessionId)
             val live = items.filter { it.seq > watermark }
-            if (live.isEmpty()) return
+            if (live.isEmpty()) return 0
             val list = queue.getOrPut(sessionId) { mutableListOf() }
             list.addAll(0, live)
-            while (list.size > MAX_PER_SESSION) list.removeAt(list.lastIndex)
+            var dropped = 0
+            while (list.size > MAX_PER_SESSION ||
+                list.sumOf { itemSizeChars(it) } > MAX_TOTAL_CHARS ||
+                list.sumOf { it.inputImages.size } > MAX_IMAGES_PER_SESSION
+            ) {
+                list.removeAt(list.lastIndex)
+                dropped++
+            }
+            if (list.isEmpty()) queue.remove(sessionId)
+            return dropped
         }
     }
 

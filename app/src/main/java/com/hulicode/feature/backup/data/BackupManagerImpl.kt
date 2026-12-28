@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.data.local.database.AgentDatabase
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
 import com.hulicode.feature.agent.domain.memory.MemoryRepository
 import com.hulicode.feature.agent.domain.mcp.McpManager
+import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.skill.SkillConfigRepository
 import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
@@ -117,8 +118,31 @@ class BackupManagerImpl @Inject constructor(
     internal val genericCredentialRepository: GenericCredentialRepository,
     internal val credentialInjectionRevoker: CredentialInjectionRevoker =
         NoopCredentialInjectionRevoker,
-    internal val memoryRepository: MemoryRepository? = null
+    internal val memoryRepository: MemoryRepository? = null,
+    // 备份恢复直写供应商 DAO，须把并发上限同步回限流器（见
+    // syncConcurrencyLimitsFromDb）；默认实例只供单测手工构造，
+    // Hilt 注入的是与运行时共用的单例。
+    internal val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter =
+        ProviderRequestConcurrencyLimiter()
 ) : BackupManager {
+
+    /**
+     * 按库里当前供应商全量同步并发限流权威上限。恢复/回滚直写 DAO
+     * 不经 saveProvider，不同步则限流器仍按恢复前上限放行，与恢复后
+     * 配置脱节。同步失败只记日志不中断恢复（下次保存供应商会修正）。
+     */
+    internal suspend fun syncConcurrencyLimitsFromDb() {
+        runCatching {
+            val limits = aiProviderDao.getAllProvidersOnce()
+                .associate { it.id to it.maxConcurrentRequests }
+            requestConcurrencyLimiter.replaceAuthoritativeLimits(limits)
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            com.hulicode.core.util.FileLogger.w(
+                "BackupManager", "同步并发限流上限失败", it
+            )
+        }
+    }
 
     internal val json = Json {
         ignoreUnknownKeys = true

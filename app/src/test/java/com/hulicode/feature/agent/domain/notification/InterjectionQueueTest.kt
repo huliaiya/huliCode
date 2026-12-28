@@ -1,6 +1,8 @@
 package com.hulicode.feature.agent.domain.notification
 
 import org.junit.Assert.assertEquals
+import com.hulicode.feature.agent.domain.model.AgentImage
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -117,11 +119,64 @@ class InterjectionQueueTest {
     }
 
     @Test
-    fun `插话队列有上限丢最旧`() {
+    fun `插话队列满时拒绝新入队并回报不静默丢最旧`() {
         val queue = InterjectionQueue()
-        repeat(100) { queue.enqueue("s1", AgentInterjection(message = "m$it")) }
+        repeat(64) {
+            val result = queue.enqueueWithResult("s1", AgentInterjection(message = "m$it"))
+            assertTrue(result.accepted)
+        }
+        // 第 65 条起被拒并明确回报，先到的插话保留不被挤掉。
+        val rejected = queue.enqueueWithResult("s1", AgentInterjection(message = "m64"))
+        assertFalse(rejected.accepted)
+        assertEquals("queue_full", rejected.rejectReason)
         assertEquals(64, queue.pendingCount("s1"))
-        assertEquals("m36", queue.peek("s1").first().message)
-        assertEquals("m99", queue.peek("s1").last().message)
+        assertEquals("m0", queue.peek("s1").first().message)
+        assertEquals("m63", queue.peek("s1").last().message)
+    }
+
+    @Test
+    fun `图片base64计入插话上限`() {
+        val queue = InterjectionQueue()
+        // 单条图片 base64 超过总字符预算：拒绝并回报 too_large。
+        val huge = AgentInterjection(
+            message = "看图",
+            inputImages = listOf(AgentImage("image/png", "a".repeat(2_100_000)))
+        )
+        val rejected = queue.enqueueWithResult("s1", huge)
+        assertFalse(rejected.accepted)
+        assertEquals("too_large", rejected.rejectReason)
+        assertEquals(0, queue.pendingCount("s1"))
+
+        // 待处理图片张数上限：32 张后新图片插话被拒，纯文本仍可入队。
+        repeat(32) {
+            val result = queue.enqueueWithResult(
+                "s2",
+                AgentInterjection(
+                    message = "图$it",
+                    inputImages = listOf(AgentImage("image/png", "abcd"))
+                )
+            )
+            assertTrue(result.accepted)
+        }
+        val overImages = queue.enqueueWithResult(
+            "s2",
+            AgentInterjection(
+                message = "再来一张",
+                inputImages = listOf(AgentImage("image/png", "abcd"))
+            )
+        )
+        assertFalse(overImages.accepted)
+        assertTrue(queue.enqueueWithResult("s2", AgentInterjection(message = "纯文本")).accepted)
+    }
+
+    @Test
+    fun `restore放不下时回报舍弃条数`() {
+        val queue = InterjectionQueue()
+        queue.enqueue("s1", AgentInterjection(message = "先到"))
+        val claimed = queue.claim("s1")
+        // 期间队列被新插话填满，放回的旧插话放不下：回报舍弃数不静默丢。
+        repeat(64) { queue.enqueue("s1", AgentInterjection(message = "新$it")) }
+        assertEquals(1, queue.restore("s1", claimed))
+        assertEquals(64, queue.pendingCount("s1"))
     }
 }

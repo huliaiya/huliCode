@@ -17,5 +17,9 @@ class FloatingTabBarTest {
     fun `sub tab capsule width leaves side margins on narrow screens`() {
         assertEquals(248.dp, floatingSubTabBarWidth(280.dp, 3))
         assertEquals(104.dp, floatingSubTabBarWidth(411.dp, 0))
+        // 极窄容器宽度钳到 0，绝不为负。
+        assertEquals(0.dp, floatingSubTabBarWidth(32.dp, 3))
+        assertEquals(0.dp, floatingSubTabBarWidth(20.dp, 3))
+        assertEquals(0.dp, floatingSubTabBarWidth(0.dp, 2))
     }
 }

@@ -402,6 +402,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        com.hulicode.core.net.NetworkStatus.updateBackground(false)
         browserManager.setAppForeground(true)
         (applicationContext as? AIEditorApp)?.syncSshKeepalive()
     }
@@ -421,6 +422,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         lastStoppedElapsedMs = SystemClock.elapsedRealtime()
+        com.hulicode.core.net.NetworkStatus.updateBackground(true)
         browserManager.setAppForeground(false)
         super.onStop()
     }

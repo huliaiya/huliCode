@@ -8,15 +8,16 @@ Worker 不记录任何 code/token 日志。
 
 ## 接口
 
-- `POST /gitee/intent`，JSON：`{"secret_hash": "<本机一次性秘密的 SHA-256>", "state_hash": "<授权 state 的 SHA-256，可选>"}`，返回 `{"intent_id": "...", "expires_in": 600}`；意图 10 分钟过期、只能消费一次（消费即删行），只存哈希；登记有同 IP + 全局限流，未过期意图全局上限 10000，过期/已用行登记与定期清理时删除。
+- `POST /gitee/intent`，JSON：`{"secret_hash": "<本机一次性秘密的 SHA-256>", "state_hash": "<授权 state 的 SHA-256，授权码流程必填>"}`，返回 `{"intent_id": "...", "expires_in": 600}`；意图 10 分钟过期、只能消费一次（消费即删行），只存哈希；登记有同 IP（代换口 2 倍）+ 全局限流，未过期意图全局上限 10000，过期/已用行登记与定期清理时删除。授权码代换的意图必须绑定 `state_hash`：登记时没带 `state_hash` 的意图不能换 code（只可用于 refresh 的无 state 流程），`local_secret` 至少 32 位且字符多样（App 为 32 字节随机 base64url）。
 - `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback", "state": "...", "intent_id": "...", "local_secret": "..."}`；Worker 先过限流、再校验秘密/state 摘要与登记意图一致并消费意图后才代换（被限流拒绝不烧意图），无秘密或不符返回 403。
 - `POST /gitee/refresh`，JSON：`{"refresh_token": "...", "intent_id": "...", "local_secret": "..."}`，同样必须先登记意图。
 - `GET /health`：`{ok, rate_backend, d1_required, legacy_exchange_allowed, turnstile}`，部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`、`legacy_exchange_allowed` 应为 `false`）
 
-**设计残留（明示）**：本机恶意应用抢占回环端口窃取 code 时没有 App 的一次性秘密，
-无法直接经代换口换 token。但意图登记本身无鉴权，攻击者窃取后自行登记新意图仍可代换——
-Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定。防线还包括 code 一次性+
-短时效、refresh token 保密、多维限流与面板 WAF。部署顺序：先建 D1 并绑定（默认 `REQUIRE_D1_RATE_LIMIT="true"`，未绑代换口 503），再部署本 Worker；`ALLOW_LEGACY_EXCHANGE` 默认 `"false"`，只在协调部署过渡期临时开启、新 App 全量后必须关闭。
+**设计残留（明示，架构级）**：本机恶意应用抢占回环端口窃取 code 时没有 App 的一次性秘密，
+无法直接经代换口换 token。但意图登记本身无鉴权，攻击者窃取后自行登记新意图（自选秘密）仍可代换——
+Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定，也无法区分 App 登记与攻击者登记。
+已收紧的是秘密强度、state 绑定与登记限流；防线还包括 code 一次性+短时效、refresh token
+保密、多维限流与面板 WAF。部署顺序：先建 D1 并绑定（默认 `REQUIRE_D1_RATE_LIMIT="true"`，未绑代换口 503），再部署本 Worker；`ALLOW_LEGACY_EXCHANGE` 默认 `"false"`，只在协调部署过渡期临时开启、新 App 全量后必须关闭（`/health` 的 `warnings` 会标出 `legacy_exchange_allowed`，验收须清零）。
 
 只接受无 `Origin` 的原生请求（浏览器跨站拒绝 403 `origin_not_allowed`），回调地址固定校验，
 请求体按实际字节数限长 4KB（413 `body_too_large`）。Gitee 返回的 JSON 原样透传状态码与正文；
@@ -42,7 +43,9 @@ Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定。防
 限流存储故障时 fail-closed 返回 503 `rate_limit_unavailable`，不无限制放行。
 可选 Turnstile：配置 `TURNSTILE_SECRET_KEY`（secret）后请求必须带 `turnstile_token`
 且 `TURNSTILE_EXPECTED_HOSTNAMES`/`TURNSTILE_EXPECTED_ACTIONS` 必须同时填写，
-否则 503；当前 App 未传 token，保持未配置。可选 `RATE_LIMIT_PEPPER`（secret）
+否则 503；**当前 App 未传 token，严禁配置此 secret**，误配会让代换全挂，
+误配时立即 `wrangler secret delete TURNSTILE_SECRET_KEY` 并确认 `/health`
+`turnstile=false`。可选 `RATE_LIMIT_PEPPER`（secret）
 混入限流键哈希。Worker 输出结构化日志（路径/状态/限流后端，不记 IP/code/token）。
 请求先校验格式/凭证/回调地址再扣限流，无效请求不烧全局/IP 配额；限流扣取顺序为 per-IP -> per-token -> 全局，全局额度最后扣，per-* 校验失败不烧全局额度，全局扣取失败退还已扣 per-* 额度；D1
 `rate_limits` 过期行机会式清理（超过 2 小时删除），上游响应体 64KB 有界读取。
@@ -53,17 +56,33 @@ Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定。防
 绑定注释，部署后 `curl /health` 确认 `rate_backend: "d1"`。仓库部署会以
 `wrangler.toml` 为准覆盖面板绑定，所以 database_id 必须写回仓库、不能只在面板绑。
 
-启用 D1 限流：
+启用 D1 限流（确切步骤，顺序不要反）：
 
 ```bash
 cd cloudflare/gitee-oauth-proxy
+npx wrangler login
 npx wrangler d1 create hulicode-gitee-oauth
-# 把输出的 database_id 填进 wrangler.toml 并取消 [[d1_databases]] 三行注释
+# 记下输出的 database_id，把 wrangler.toml 末尾注释的
+# [[d1_databases]] 四行取消注释并填入：
+#   [[d1_databases]]
+#   binding = "DB"
+#   database_name = "hulicode-gitee-oauth"
+#   database_id = "<上一步输出的 id>"
+# （database_id 必须写回仓库：只在面板绑定会被下次部署覆盖掉）
 npx wrangler d1 execute hulicode-gitee-oauth --remote --file=./schema.sql
+npx wrangler secret put GITEE_CLIENT_SECRET
 npx wrangler deploy
+curl https://gitee-oauth.huliaiya.icu/health
+curl https://hulicode-gitee-oauth.huli-1ec.workers.dev/health
+# 两入口都应 ok=true、rate_backend="d1"、d1_bound=true、
+# legacy_exchange_allowed=false、warnings=[]
 ```
 
+**部署前 vars/secrets 对账（必做）**：`wrangler deploy` 会以 `wrangler.toml` 的 `[vars]` **覆盖**面板同名变量、并以 toml 的绑定为准覆盖面板绑定。部署前逐项核对 `[vars]` 全部键与线上实际值：`GITEE_CLIENT_ID`（必须与 secret 对应同一 Gitee 应用）、`RATE_LIMIT_IP_PER_MINUTE`、`RATE_LIMIT_TOKEN_PER_MINUTE`、`RATE_LIMIT_GLOBAL_PER_MINUTE`、`RATE_LIMIT_GLOBAL_PER_HOUR`、`REQUIRE_D1_RATE_LIMIT`（应 `"true"`）、`ALLOW_LEGACY_EXCHANGE`（应 `"false"`，过渡期临时 `"true"` 的要在新 App 全量后改回）、`TURNSTILE_EXPECTED_HOSTNAMES/ACTIONS`（未启用 Turnstile 时保持空、且不配 secret）、`UPSTREAM_TIMEOUT_MS`；想保留面板值先写回 toml。secret 核对名称：`GITEE_CLIENT_SECRET` 必配，`RATE_LIMIT_PEPPER` 可选，`TURNSTILE_SECRET_KEY` 当前不得配。双入口（自有域名 + workers.dev）面板 WAF / Rate Limiting 规则两个 hostname 都要配；Worker 拒绝非 https 请求（本地调试除外），面板同时开 Always Use HTTPS。
+
 ## 部署
+
+先完成上节 D1 绑定步骤（建 D1、写回 `database_id`、跑 `schema.sql`），再：
 
 ```bash
 cd cloudflare/gitee-oauth-proxy
@@ -71,6 +90,7 @@ npm i -g wrangler        # 或 npx wrangler
 wrangler login
 wrangler secret put GITEE_CLIENT_SECRET   # 粘贴 Gitee 应用详情页的 Client Secret
 wrangler deploy
+curl https://gitee-oauth.huliaiya.icu/health   # ok=true 且 warnings=[]
 ```
 
 已部署地址 `https://hulicode-gitee-oauth.huli-1ec.workers.dev` 已填进 App 代码常量

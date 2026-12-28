@@ -223,7 +223,7 @@ class RemoteSftpFileAccess @Inject constructor(
         return withSftp { sftp ->
             sftp.ls(remote).mapNotNull { info ->
                 val name = info.name
-                if (name == "." || name == "..") return@mapNotNull null
+                if (!isSafeSftpChildName(name)) return@mapNotNull null
                 FileEntry(
                     name = name,
                     isDirectory = info.isDirectory,
@@ -240,14 +240,19 @@ class RemoteSftpFileAccess @Inject constructor(
         val remote = toRemotePath(path)
         return withSftp { sftp ->
             val result = mutableListOf<String>()
+            // 深度/条数封顶：服务端返回空名会拼回自身目录无限递归，
+            // 超深目录树也会把调用方拖死；空名/不安全名一律跳过。
+            val depthCap = minOf(maxDepth, MAX_SFTP_RECURSION_DEPTH)
             fun walk(dir: String, rel: String, depth: Int) {
+                if (result.size >= MAX_SFTP_RECURSION_ENTRIES) return
                 val entries = runCatching { sftp.ls(dir) }.getOrNull() ?: return
                 for (info in entries) {
+                    if (result.size >= MAX_SFTP_RECURSION_ENTRIES) return
                     val name = info.name
-                    if (name == "." || name == "..") continue
+                    if (!isSafeSftpChildName(name)) continue
                     val childRel = if (rel.isEmpty()) name else "$rel/$name"
                     if (info.isDirectory) {
-                        if (depth < maxDepth) walk(info.path, childRel, depth + 1)
+                        if (depth < depthCap) walk(info.path, childRel, depth + 1)
                     } else {
                         result += childRel
                     }
@@ -530,13 +535,20 @@ class RemoteSftpFileAccess @Inject constructor(
     }
 
     /** 递归删除（SFTP 无递归删除原语）：后序遍历，目录在子项删完后 rmdir。 */
-    private fun deleteRecursive(sftp: SFTPClient, remote: String) {
+    private fun deleteRecursive(sftp: SFTPClient, remote: String, depth: Int = 1, budget: IntArray = intArrayOf(0)) {
         val attrs = lstatOrNull(sftp, remote) ?: return
         if (attrs.type == FileMode.Type.DIRECTORY) {
+            if (depth > MAX_SFTP_RECURSION_DEPTH) {
+                throw IOException("远程目录深度超过 $MAX_SFTP_RECURSION_DEPTH 层上限，已中止删除: $remote")
+            }
             for (info in sftp.ls(remote)) {
                 val name = info.name
-                if (name == "." || name == ".." || '/' in name || '\\' in name) continue
-                deleteRecursive(sftp, "$remote/$name")
+                // 空名会拼成 "$remote/" 回到自身无限递归，必须跳过。
+                if (!isSafeSftpChildName(name)) continue
+                if (++budget[0] > MAX_SFTP_RECURSION_ENTRIES) {
+                    throw IOException("远程条目数超过 $MAX_SFTP_RECURSION_ENTRIES 上限，已中止删除")
+                }
+                deleteRecursive(sftp, "$remote/$name", depth + 1, budget)
             }
             sftp.rmdir(remote)
         } else {
@@ -545,17 +557,23 @@ class RemoteSftpFileAccess @Inject constructor(
     }
 
     /** 递归复制（SFTP 无服务端复制原语）：目录建好后逐项复制，文件流式读写。 */
-    private fun copyRecursive(sftp: SFTPClient, from: String, to: String, ancestors: Set<String> = emptySet()) {
+    private fun copyRecursive(sftp: SFTPClient, from: String, to: String, ancestors: Set<String> = emptySet(), depth: Int = 1, budget: IntArray = intArrayOf(0)) {
         val lattrs = lstatOrNull(sftp, from) ?: throw NoSuchFileException(File(from))
         if (lattrs.type == FileMode.Type.SYMLINK) throw IOException("拒绝复制符号链接: $from")
         val attrs = sftp.statExistence(from) ?: throw NoSuchFileException(File(from))
         if (attrs.type == FileMode.Type.DIRECTORY) {
             if (from in ancestors) throw IOException("目录环: $from")
+            if (depth > MAX_SFTP_RECURSION_DEPTH) {
+                throw IOException("远程目录深度超过 $MAX_SFTP_RECURSION_DEPTH 层上限，已中止复制: $from")
+            }
             sftp.mkdirs(to)
             for (info in sftp.ls(from)) {
                 val name = info.name
-                if (name == "." || name == ".." || '/' in name || '\\' in name) continue
-                copyRecursive(sftp, "$from/$name", "$to/$name", ancestors + from)
+                if (!isSafeSftpChildName(name)) continue
+                if (++budget[0] > MAX_SFTP_RECURSION_ENTRIES) {
+                    throw IOException("远程条目数超过 $MAX_SFTP_RECURSION_ENTRIES 上限，已中止复制")
+                }
+                copyRecursive(sftp, "$from/$name", "$to/$name", ancestors + from, depth + 1, budget)
             }
         } else {
             sftp.open(from).use { src ->
@@ -657,3 +675,16 @@ internal fun displayPathFor(remotePath: String, workspaceRoot: String): String {
         else -> remotePath
     }
 }
+
+/** SFTP 递归遍历上限：防恶意/异常服务端用空名、超深树或海量条目拖死客户端。 */
+internal const val MAX_SFTP_RECURSION_DEPTH = 32
+internal const val MAX_SFTP_RECURSION_ENTRIES = 100_000
+
+/**
+ * SFTP 目录列表子项名是否可安全拼到父路径下：空名拼下去等于父目录自身
+ * （无限递归），含分隔符/控制字符的名称会越出目标目录，一律拒绝。
+ */
+internal fun isSafeSftpChildName(name: String): Boolean =
+    name.isNotBlank() && name != "." && name != ".." &&
+        !name.contains('/') && !name.contains('\\') &&
+        !name.contains('\u0000') && name.none { it.isISOControl() }

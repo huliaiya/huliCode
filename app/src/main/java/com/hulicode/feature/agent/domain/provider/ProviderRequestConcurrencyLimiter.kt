@@ -54,6 +54,42 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
         admitted.forEach { it.admitted.complete(Unit) }
     }
 
+    /**
+     * 以 [limits] 全量替换权威上限（备份恢复/回滚后按库里供应商同步）：
+     * 此前恢复直写 DAO 不通知限流器，权威上限仍是恢复前的值，与库里
+     * 配置脱节（恢复调低不生效、恢复调高被旧值压住、已删供应商的旧
+     * 上限还留着）。不在 [limits] 里的供应商清除权威值；在途 gate 的
+     * 上限同步更新并放行排队者，已移除供应商的 gate 保持现值到在途
+     * 请求结束（不突然放开），新请求不再受旧权威值约束。
+     */
+    fun replaceAuthoritativeLimits(limits: Map<String, Int>) {
+        val admitted = synchronized(lock) {
+            authoritativeLimits.clear()
+            limits.forEach { (providerId, maxConcurrentRequests) ->
+                if (providerId.isNotBlank()) {
+                    authoritativeLimits[providerId] = normalizeLimit(maxConcurrentRequests)
+                }
+            }
+            gates.flatMap { (providerId, gate) ->
+                val limit = authoritativeLimits[providerId] ?: return@flatMap emptyList()
+                gate.limit = limit
+                admitWaitersLocked(gate)
+            }
+        }
+        admitted.forEach { it.admitted.complete(Unit) }
+    }
+
+    /** 供应商删除后清除其权威上限，同 id 重建时不继承旧上限。 */
+    fun removeLimit(providerId: String) {
+        if (providerId.isBlank()) return
+        synchronized(lock) { authoritativeLimits.remove(providerId) }
+    }
+
+    /** 批量删除供应商后清除权威上限。 */
+    fun removeLimits(providerIds: Collection<String>) {
+        synchronized(lock) { providerIds.forEach { authoritativeLimits.remove(it) } }
+    }
+
     suspend fun <T> withPermit(
         providerId: String,
         maxConcurrentRequests: Int = DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS,

@@ -489,7 +489,7 @@ class AgentRunManager @Inject constructor(
         // 先同步入队再异步落库：此前落库完成才入队，运行恰在落库期间结束时
         // 收尾复查看到空队列、随后入队的插话无人消费（有时插入不生效的竞态）。
         // dbId 预先分配，工作流注入与落库气泡用同一 id，不依赖落库先完成。
-        interjectionQueue.enqueue(
+        val enqueueResult = interjectionQueue.enqueueWithResult(
             sessionId,
             AgentInterjection(
                 message = request,
@@ -499,6 +499,21 @@ class AgentRunManager @Inject constructor(
                 dbId = id
             )
         )
+        if (!enqueueResult.accepted) {
+            // 队列已满/体量超限：不静默丢。气泡照常落库（下一轮历史里模型
+            // 仍能看到），但本轮插不进去，必须明确告诉用户。
+            FileLogger.w(
+                TAG,
+                "插话入队被拒: sid=$sessionId, reason=${enqueueResult.rejectReason}"
+            )
+            showInterjectionToast(
+                if (enqueueResult.rejectReason == "too_large") {
+                    R.string.chat_interjection_too_large
+                } else {
+                    R.string.chat_interjection_queue_full
+                }
+            )
+        }
         val persistJob = scope.launch(start = CoroutineStart.LAZY) {
             runCatching {
                 messagePersistenceUseCase.persist(
@@ -520,6 +535,24 @@ class AgentRunManager @Inject constructor(
         // 忙时由当前轮下一次模型请求注入（或收尾续跑）；已空闲（命令/排队条目插入、
         // 运行刚结束）则立即补发一轮，不能只入队干等下一次发送。
         flushPendingInterjections(sessionId)
+    }
+
+    /** 插话被拒/舍弃时在主线程 Toast 告知用户，不静默丢。 */
+    private fun showInterjectionToast(messageRes: Int) {
+        scope.launch(Dispatchers.Main) {
+            runCatching {
+                Toast.makeText(context, context.getString(messageRes), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    /** 补发启动失败放回插话；放不下被舍弃时告知用户。 */
+    private fun restoreInterjections(sessionId: String, items: List<AgentInterjection>) {
+        val dropped = interjectionQueue.restore(sessionId, items)
+        if (dropped > 0) {
+            FileLogger.w(TAG, "插话放回舍弃: sid=$sessionId, dropped=$dropped")
+            showInterjectionToast(R.string.chat_interjection_queue_full)
+        }
     }
 
     /**
@@ -548,10 +581,10 @@ class AgentRunManager @Inject constructor(
             // claim 后启动被拒（运行上下文不可用/启动前取消）时原序放回，
             // 否则这批插话已从队列移除、又没进任何一轮，等于被吞。
             // 停止/回滚后水位已越过这批 seq，restore 会自行过滤，不复活。
-            onRejectedBeforeStart = { interjectionQueue.restore(sessionId, items) }
+            onRejectedBeforeStart = { restoreInterjections(sessionId, items) }
         )
         if (job == null) {
-            interjectionQueue.restore(sessionId, items)
+            restoreInterjections(sessionId, items)
             return false
         }
         return true

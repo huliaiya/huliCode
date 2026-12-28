@@ -21,7 +21,9 @@ import com.hulicode.feature.agent.domain.provider.KeySwitchOutcome
 import com.hulicode.feature.agent.domain.provider.MAX_NETWORK_RETRIES
 import com.hulicode.feature.agent.domain.provider.RetryBackoff
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
+import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
+import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
 import com.hulicode.feature.agent.domain.provider.ReasoningProtocol
 import com.hulicode.feature.agent.domain.provider.ReasoningResolver
 import com.hulicode.feature.agent.domain.provider.StreamApiException
@@ -171,7 +173,8 @@ class GeminiAdapter @Inject constructor(
         messages: List<AgentMessage>,
         tools: List<AgentTool>,
         reasoningEffort: String?,
-        fastMode: Boolean
+        fastMode: Boolean,
+        penaltyCorrectionTried: Boolean = false
     ): AIResponse {
         if (useResponseApi) {
             return completeViaInteractions(systemPrompt, messages, tools, reasoningEffort)
@@ -202,6 +205,23 @@ class GeminiAdapter @Inject constructor(
             AILogger.logError(logSessionId, "Gemini", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            PenaltyLearning.observe(providerId, baseUrl, model, enriched)
+            // 非流式惩罚参数纠正：学到后整组不下发重建请求再发一次，
+            // 计入用户重试次数、填 0 不重发（已学习），与流式管线同口径。
+            if (!penaltyCorrectionTried && enriched.isUnsupportedPenaltyError() &&
+                alreadyUsedRetries < maxNetworkRetries.coerceAtLeast(0)
+            ) {
+                val previousUsed = alreadyUsedRetries
+                alreadyUsedRetries = previousUsed + 1
+                try {
+                    return completeRequest(
+                        systemPrompt, messages, tools, reasoningEffort, fastMode,
+                        penaltyCorrectionTried = true
+                    )
+                } finally {
+                    alreadyUsedRetries = previousUsed
+                }
+            }
             throw enriched
         }
         AILogger.logResponse(logSessionId, "Gemini", response, seq)
@@ -543,6 +563,7 @@ class GeminiAdapter @Inject constructor(
             AILogger.logError(logSessionId, "Gemini", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            PenaltyLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             sseLog.finish()
@@ -631,6 +652,7 @@ class GeminiAdapter @Inject constructor(
             AILogger.logError(logSessionId, "Gemini", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            PenaltyLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         }
         AILogger.logResponse(logSessionId, "Gemini", response, seq)
@@ -778,6 +800,7 @@ class GeminiAdapter @Inject constructor(
             AILogger.logError(logSessionId, "Gemini", enriched, seq)
             // 400 文案常带白名单：学到之后后续请求直接用，不再重复踩同一个档位。
             ReasoningLearning.observe(providerId, model, enriched, effectiveReasoningCapability())
+            PenaltyLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
             sseLog.finish()
@@ -822,7 +845,9 @@ class GeminiAdapter @Inject constructor(
             generationConfig["maxOutputTokens"] =
                 if (thinkingBudget > 0 && !outputClamp.isClamped) maxOf(limit, thinkingBudget + 4096) else limit
         }
-        if (supportsGeminiRepetitionPenalty(model)) {
+        if (supportsGeminiRepetitionPenalty(model) &&
+            !PenaltyLearning.shouldDisable(providerId, baseUrl, model)
+        ) {
             repetitionPenalty?.frequencyPenalty?.let { generationConfig["frequencyPenalty"] = it }
             repetitionPenalty?.presencePenalty?.let { generationConfig["presencePenalty"] = it }
         }
