@@ -8,6 +8,29 @@ const __dirname = dirname(fileURLToPath(import.meta.url))
 const base = '/huliCode/'
 const siteUrl = 'https://huliaiya.github.io/huliCode'
 
+// 部署板块在每个侧边栏（使用手册 / 进阶教程 / 部署页本身）都出现，避免只在 /deploy/ 下才看得到
+const zhDeploySidebarGroup = {
+  text: '部署',
+  items: [
+    { text: '部署总览', link: '/deploy/' },
+    { text: '复刻部署自己的公益站', link: '/deploy/gateway' },
+    { text: '邮箱注册与发信配置', link: '/deploy/email-registration' },
+    { text: 'GitHub 登录配置', link: '/deploy/github-login' },
+    { text: '管理后台', link: '/deploy/admin' }
+  ]
+}
+
+const enDeploySidebarGroup = {
+  text: 'Deployment',
+  items: [
+    { text: 'Deployment Overview', link: '/en/deploy/' },
+    { text: 'Self-host Your Own Public Station', link: '/en/deploy/gateway' },
+    { text: 'Email Registration & Sending Setup', link: '/en/deploy/email-registration' },
+    { text: 'GitHub Sign-in Setup', link: '/en/deploy/github-login' },
+    { text: 'Admin Console', link: '/en/deploy/admin' }
+  ]
+}
+
 /** 将 /md/ 后的相对路径解析为 mdRoot 内的真实文件；拒绝路径穿越与目录外目标。 */
 function resolveMdFile(mdRoot: string, rel: string): string | null {
   let decoded: string
@@ -65,6 +88,7 @@ export default defineConfig({
                 { text: 'Free Vendors', link: '/en/guide/free-providers' }
               ]
             },
+            enDeploySidebarGroup,
             {
               text: 'Core Workflow',
               items: [
@@ -137,19 +161,9 @@ export default defineConfig({
               ]
             }
           ],
-          '/en/deploy/': [
-            {
-              text: 'Deployment',
-              items: [
-                { text: 'Deployment Overview', link: '/en/deploy/' },
-                { text: 'Self-host Your Own Public Station', link: '/en/deploy/gateway' },
-                { text: 'Email Registration & Sending Setup', link: '/en/deploy/email-registration' },
-                { text: 'GitHub Sign-in Setup', link: '/en/deploy/github-login' },
-                { text: 'Admin Console', link: '/en/deploy/admin' }
-              ]
-            }
-          ],
+          '/en/deploy/': [enDeploySidebarGroup],
           '/en/advanced/': [
+            enDeploySidebarGroup,
             {
               text: 'Environment Setup',
               items: [
@@ -273,6 +287,7 @@ export default defineConfig({
             { text: '免费供应商', link: '/guide/free-providers' },
           ]
         },
+        zhDeploySidebarGroup,
         {
           text: '核心工作流',
           items: [
@@ -345,19 +360,9 @@ export default defineConfig({
           ]
         }
       ],
-      '/deploy/': [
-        {
-          text: '部署',
-          items: [
-            { text: '部署总览', link: '/deploy/' },
-            { text: '复刻部署自己的公益站', link: '/deploy/gateway' },
-            { text: '邮箱注册与发信配置', link: '/deploy/email-registration' },
-            { text: 'GitHub 登录配置', link: '/deploy/github-login' },
-            { text: '管理后台', link: '/deploy/admin' }
-          ]
-        }
-      ],
+      '/deploy/': [zhDeploySidebarGroup],
       '/advanced/': [
+        zhDeploySidebarGroup,
         {
           text: '环境搭建',
           items: [
