@@ -17,7 +17,7 @@ HuliCode does not bundle models or lock you into a vendor. Configure your own AP
 
 - Grant local container, terminal, storage, notification, overlay, accessibility and Shizuku permissions only as needed, and turn them off when not in use.
 - BUILD / PLAN / AUTO modes and tool permissions control what the AI can do. Under AUTO, ordinary operations skip per-action confirmation and may run commands and edit files directly; explicit deny rules, destructive operations, and device/credential sensitive tools are still blocked or confirmed per call.
-- Back up important projects or use Checkpoints & Undo first; AI can make mistakes, so review builds, deletions and releases manually.
+- Back up important projects or use [Checkpoints & Undo](/en/guide/checkpoint) first; AI can make mistakes, so review builds, deletions and releases manually.
 - Root, Shizuku and accessibility permissions can control the host device; grant them only for trusted tasks.
 
 ## 4. Plugins and remote access
@@ -32,4 +32,4 @@ Follow applicable laws and third-party terms of service. Do not use HuliCode for
 
 ## 6. Troubleshooting
 
-Check Common Errors and Logs & Troubleshooting first. When reporting an issue, include redacted error details, the time it occurred and steps to reproduce.
+Check [Common Errors](/en/guide/error-codes) and [Logs & Troubleshooting](/en/guide/logs) first. When reporting an issue, include redacted error details, the time it occurred and steps to reproduce.

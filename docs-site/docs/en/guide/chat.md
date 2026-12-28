@@ -50,7 +50,7 @@ While the AI is running, type a new message and tap send. The default is **queue
 - To add a requirement urgently, tap the lightning button next to the message, "Insert to AI now". If the AI is calling tools, the message enters the context at the current round's next step; even if it is already streaming the final reply, the turn continues once more to read and answer it.
 - To skip the current reply, clear the input box and tap "Stop". Queued messages still send next.
 
-The queue does not survive switching execution environment or the app process being killed. Unsent drafts are saved per session; long drafts can be edited via the expand button at the top right of the input box.
+After pausing/stopping a round you can immediately tap the input box to bring up the keyboard and keep drafting without crashing; bottom-pinning calibration pauses briefly during the keyboard animation and resumes once the keyboard settles. The queue does not survive switching execution environment or the app process being killed. Unsent drafts are saved per session; long drafts can be edited via the expand button at the top right of the input box.
 
 ## Workspace Management
 

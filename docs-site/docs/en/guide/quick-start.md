@@ -15,7 +15,7 @@ Tip: tapping "Download APK" on the [homepage](/en/) also opens GitHub Releases.
 
 ## 1. First Launch & Onboarding Guide
 
-Open HuliCode and you will land on the chat home with a fresh empty conversation. Grant storage permission on first use — otherwise the AI cannot access files on your phone.
+Open HuliCode and you will land on Home (today's free quota and container/SSH status); tap Chat in the bottom bar for conversations. Grant storage permission on first use — otherwise the AI cannot access files on your phone.
 
 On first launch, the app automatically starts an interactive spotlight onboarding guide, walking you through the complete flow: "Open sidebar → Enter Settings to configure a vendor and fetch models → Return home to select model → Send first message". In each step, you can tap the highlighted target or the "Next" button on the card to proceed, or tap "Skip" at any time. If you want to review the walkthrough later, you can restart it anytime via "Settings → Re-run onboarding".
 
@@ -23,7 +23,7 @@ On first launch, the app automatically starts an interactive spotlight onboardin
 
 HuliCode does not provide models itself; you need to connect a model service first.
 
-1. Tap the menu button at the top-left of the home page to open the sidebar, then tap "Settings" at the bottom.
+1. Tap Settings in the bottom bar (Home / Chat / Files / Settings).
 2. Go to "Settings → AI Config → AI Vendors" and tap + at the top-right to create one.
 3. Fill in four fields:
    - **Name**: an alias, e.g. "OpenAI Official".
@@ -45,7 +45,7 @@ Models save automatically after being added.
 
 ## 4. Select a Model
 
-Back on the chat home, tap the model button in the toolbar above the input box and pick the model you just added. The search box at the top filters models, and models are grouped by vendor.
+Back on the Chat tab, tap the model button in the toolbar above the input box and pick the model you just added. The search box at the top filters models, and models are grouped by vendor.
 
 ## 5. Prepare the Execution Environment
 
@@ -64,7 +64,7 @@ Type in the input box and hit send. The mode button on the left of the input box
 
 ## Useful Tips
 
-- The model selected in an empty conversation on the home page becomes the default for new conversations.
+- The model selected in an empty conversation becomes the default for new conversations. See [Workspaces](/en/guide/chat#workspace-management), [Modes](/en/guide/modes) and [Common Errors](/en/guide/error-codes).
 - Image recognition, image generation and title summarization can each have a dedicated model (see Default & Dedicated Models in the full documentation).
 - The AI records a snapshot before modifying code, so you can roll back safely with one tap (see Checkpoints & Undo in the full documentation).
 - Before long-running tasks like compilation, enable background keep-alive in the system permissions to prevent the system from killing the process when switching away.
@@ -73,4 +73,4 @@ Type in the input box and hit send. The mode button on the left of the input box
 
 - The app opens on Home; the bottom bar is Home / Chat / Files / Settings.
 - Without your own key, sign in to Huli Public Site at the top of Home (GitHub or email code); provider and models are added automatically.
-- Home shows today's free model quota (calls and tokens) and container status (CPU / memory / load); with SSH as the execution environment it shows the SSH connection status and remote usage.
+- The Home quota card shows today's free model calls and tokens used/total/remaining, progress bars and reset time; signed out it prompts you to sign in, and on network hiccups it keeps the last cached quota instead of falsely reporting signed-out. The local container card shows the current container name and CPU/memory/load (refreshed about every 2 seconds, with a sampling hint); with SSH it shows connected/connecting/failed/not-connected plus remote usage.

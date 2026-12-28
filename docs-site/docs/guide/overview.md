@@ -65,4 +65,4 @@
 - 调试设备与网页：[adb 无线调试](/advanced/adb-wireless-debug)和 [Playwright 浏览器自动化](/advanced/playwright-mcp)。
 - 自己开发扩展：[自定义面板](/advanced/dashboard-cards)和[插件开发](/advanced/plugin/)。
 
-近期新增：底部四栏导航与首页、公益站账号体系（GitHub/邮箱登录、绑定合并、500 次/500 万 token 日额度）、导航栏液态玻璃/MIUI 风格、状态栏避让。
+近期新增：底部四栏导航与首页今日免费配额/容器/SSH 状态卡、公益站账号体系（GitHub/邮箱登录、绑定合并、500 次/500 万 token 日额度）、导航栏液态玻璃/MIUI 风格、状态栏避让。

@@ -116,7 +116,7 @@ When OpenAI's Responses API is enabled, an additional **Responses WebSocket** op
 
 ## Other Options
 
-- **Maximum concurrent requests**: defaults to `0` (unlimited). Set a positive integer to queue requests after the vendor reaches that many in-flight AI requests. The chat shows a queue notice with an approximate number ahead; it returns to “Thinking” when a slot opens. Requests release their slot when completed or cancelled. Each vendor configuration has its own limit, shared by chats, vision, image generation, model fetching, and connection tests.
+- **Maximum concurrent requests**: defaults to `0` (unlimited). Set a positive integer to queue requests after the vendor reaches that many in-flight AI requests. The chat shows a queue notice with an approximate number ahead; it returns to “Thinking” when a slot opens. Requests release their slot when completed or cancelled. Each vendor configuration has its own limit, shared by chats, vision, image generation, model fetching, and connection tests. A request waiting in retry backoff does not hold a slot, so queued requests can proceed; raising the limit mid-flight immediately releases queued requests, lowering it stops releasing up to the old limit.
 
 ::: v-pre
 - **Custom request headers**: append custom headers to all requests of this vendor, fully overriding same-named defaults (e.g. setting `User-Agent` replaces the default UA). Values support `{{SESSION_ID}}` (current session id) and `{{API_KEY}}` (the key actually used this time) placeholders, substituted before sending. Only needed when a relay gateway validates specific headers.
@@ -126,7 +126,7 @@ When OpenAI's Responses API is enabled, an additional **Responses WebSocket** op
 
 ## Model Management
 
-Switch to the "Models" tab of the edit page.
+Switch to the "Models" tab of the edit page. The editor's bottom bar switches between "Config / Models"; on narrow screens the main bottom navigation hides automatically to avoid overlap and returns when you go back, while large-screen dual-pane layouts keep it visible.
 
 **Fetch models**: tap "Fetch Models" to sync the available list from the server. Results are grouped by brand, collapsible and searchable. Each model shows capability tags: `Image` for image support, `Tools` for tool calls, `↑` followed by context length, `↓` followed by max output.
 

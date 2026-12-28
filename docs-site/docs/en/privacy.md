@@ -65,7 +65,7 @@ Third parties' retention, use, deletion, and possible cross-border processing of
 
 The App uses network, storage, notification, foreground service, wake lock, and other permissions as needed for its features. It may request special access to install unknown apps or ignore battery optimizations. Shizuku, accessibility-based phone control, and Root require additional authorization from you: Shizuku can then execute system commands; after you enable the accessibility service, AI may read the screen and perform taps, swipes, and text input within the active mode and permission rules; and after you grant Root access, AI may execute system commands with root privileges within the same rules (per-call confirmation is required in both BUILD and AUTO modes).
 
-Some permissions, such as network access, are granted by the system at installation and do not prompt for each use. Features requiring runtime permissions or special access request them through the system's authorization mechanisms. You may deny or revoke those authorizations, but dependent features will be affected.
+Some permissions, such as network access, are granted by the system at installation and do not prompt for each use. Features requiring runtime permissions or special access request them through the system's authorization mechanisms. You may deny or revoke those authorizations, but dependent features will be affected. See [App Permissions](/en/guide/app-permissions) for details.
 
 ## 5. Data Security and Backups
 

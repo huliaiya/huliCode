@@ -2,7 +2,7 @@
 
 HuliCode has a full built-in terminal. In local mode it connects to the Linux container on your phone; in remote mode it connects to your SSH server. Either way it is a real shell: you can install packages, compile, and run services.
 
-Open it from "Terminal" in the top title bar of the chat page. Tap the back button at the top left to return to chat; tapping repeatedly while returning will not exit the chat page. Going back does not close terminal tabs.
+Open it from "Terminal" in the top title bar of the chat page. Existing tabs open directly without flashing a "preparing container" state; when a wait is needed it stays blank briefly and only after about 0.4s shows "Opening terminal…" or unpacking/installing/connecting progress. Tap the back button at the top left to return to chat; tapping repeatedly while returning will not exit the chat page. Going back does not close terminal tabs.
 
 ## How the AI Chooses a Command Tool
 
