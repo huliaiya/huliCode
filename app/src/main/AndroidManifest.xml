@@ -152,22 +152,6 @@
         <receiver
             android:name=".feature.credentials.presentation.notification.CredentialApprovalActionReceiver"
             android:exported="false" />
-        <!-- 额度重置通知精确闹钟到点（不导出，仅本应用 PendingIntent 触发）。 -->
-        <receiver
-            android:name=".feature.settings.data.notification.QuotaResetAlarmReceiver"
-            android:exported="false" />
-
-        <!-- 开机/更新/改时间后重排额度重置闹钟（闹钟不跨重启）。 -->
-        <receiver
-            android:name=".feature.settings.data.notification.QuotaResetBootReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="android.intent.action.TIME_SET" />
-                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-            </intent-filter>
-        </receiver>
     </application>
 
 </manifest>
