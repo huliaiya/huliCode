@@ -5,6 +5,7 @@
 ## Git 平台凭据
 
 - 按平台分组添加：GitHub、Gitee、GitLab、GitCode、Bitbucket、Coding、自建 Gitea/Forgejo 与通用（任意域名）。GitHub/GitLab 一键设备码授权、Gitee 一键授权码授权（代换走自有域名与 workers.dev 双入口轮换重试，网络抖动自动换入口；换到令牌后验证遇网络不通也会先保存为未验证，不用重走授权），其他平台给官方「创建令牌」入口与步骤；手动令牌保留。
+- GitHub 一键授权是 GitHub App（hulicode-app）设备码流：令牌权限 = App 细粒度权限 ∩ 安装时选中的仓库。授权后还要安装 App 并建议选 **All repositories**；App 权限需开 Contents、Workflows、Administration（或 Repository creation）Read and write，改完权限要重新授权接受。AI 拿不到令牌明文，建仓走内置 `githubRepo` 工具在宿主侧完成，`git push` 凭据自动注入；建仓/push 报 403/404 多半是没装 App、仓库不在安装范围或权限没开，让 AI 先用 `githubRepo` 的 status 查看。
 - 支持生成新 SSH 密钥对或导入已有私钥；保存前「测试连接」校验令牌有效性、权限与网络，区分令牌错误、权限不足、网络不通。
 - 同一平台可存多账号；克隆/推送按远程地址匹配平台与账号，多个匹配时让你选，不串用其他平台令牌。令牌只显示末尾掩码、加密保存，不进日志/截图/明文导出。
 - 凭据保存在应用私有目录，不进入容器文件系统；容器内 Git 按域名向应用索取单条凭据，命中时弹窗批准（批准后同域名 1 分钟自动放行）。远程 SSH 下「自动注入凭证」只同步当前仓库平台的凭证（0600），解绑或关闭时清理。

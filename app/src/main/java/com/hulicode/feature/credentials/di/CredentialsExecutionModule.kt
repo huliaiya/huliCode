@@ -2,6 +2,8 @@ package com.hulicode.feature.credentials.di
 
 import com.hulicode.core.net.GitHubTokenLookup
 import com.hulicode.feature.credentials.data.CredentialInjectSettingsRepository
+import com.hulicode.feature.agent.domain.tool.credential.GitHubRepoPort
+import com.hulicode.feature.credentials.data.GitHubRepoService
 import com.hulicode.feature.credentials.data.OAuthTokenRefresher
 import com.hulicode.feature.credentials.data.remote.CredentialVerifierImpl
 import com.hulicode.feature.credentials.domain.model.CredentialVerifier
@@ -92,6 +94,10 @@ object CredentialsExecutionModule {
     @Provides
     @Singleton
     fun provideGitHubTokenLookup(impl: RepositoryGitHubTokenLookup): GitHubTokenLookup = impl
+
+    @Provides
+    @Singleton
+    fun provideGitHubRepoPort(impl: GitHubRepoService): GitHubRepoPort = impl
 
     @Provides
     @Singleton

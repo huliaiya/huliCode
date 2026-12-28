@@ -19,6 +19,7 @@ object SensitiveToolArguments {
     /** 参数不可被插件 hook 改写、不可委托、不可被代审核放行的工具。 */
     val IMMUTABLE_TOOLS = setOf(
         "manageCredentials",
+        "githubRepo",
         "manageMcp",
         "appControl",
         "Shizuku",

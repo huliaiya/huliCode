@@ -3555,6 +3555,10 @@
     <string name="tool_confirm_credentials_summary_revoke">撤销凭据注入</string>
     <string name="tool_confirm_credentials_summary_list">列出凭据</string>
     <string name="tool_confirm_credentials_details">操作：%1$s\n凭据：%2$s\n密钥不会显示给 AI，也不会写入日志。</string>
+    <string name="tool_confirm_github_repo_title">确认 GitHub 仓库操作</string>
+    <string name="tool_confirm_github_repo_summary_create">创建 GitHub 仓库：%1$s</string>
+    <string name="tool_confirm_github_repo_summary_status">查看 GitHub 授权状态</string>
+    <string name="tool_confirm_github_repo_details">操作：%1$s\n仓库：%2$s\n使用已授权的 GitHub 令牌在宿主侧执行，令牌不会显示给 AI。</string>
     <string name="tool_confirm_remote_title">确认远程连接操作</string>
     <string name="tool_confirm_remote_summary_use">切换执行环境到远程服务器</string>
     <string name="tool_confirm_remote_summary_use_local">切回本地容器</string>

@@ -73,6 +73,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
         /** 敏感工具中只读、可在 AUTO 下直接放行的 action。 */
         val SENSITIVE_READ_ACTIONS = mapOf(
             "manageCredentials" to setOf("list"),
+            "githubRepo" to setOf("status"),
             "manageMcp" to setOf("list"),
             // fetch_model_config 带密钥发网络请求，不是纯只读：AUTO 下也逐次确认。
             "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config")

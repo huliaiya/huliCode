@@ -538,7 +538,7 @@ class PluginToolService @Inject constructor(
 
         /** 凭据/配置/设备/外发类敏感工具：插件可自批审批，故整类拒绝经 host API 执行。 */
         val PLUGIN_FORBIDDEN_TOOLS = setOf(
-            "manageCredentials", "manageMcp", "appControl", "Root", "PhoneControl",
+            "manageCredentials", "githubRepo", "manageMcp", "appControl", "Root", "PhoneControl",
             "ImBridgeSend", "remoteConnection", "browser"
         )
 
