@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.net.GitHubTokenLookup
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ContainerProfileSafety
@@ -56,7 +57,8 @@ class McpManager @Inject constructor(
     private val containerSettingsRepository: ContainerSettings,
     private val executionModeHolder: ExecutionModeHolder,
     private val oauthManager: McpOAuthManager,
-    private val pluginContributions: PluginMcpContributions
+    private val pluginContributions: PluginMcpContributions,
+    private val gitHubTokenLookup: GitHubTokenLookup
 ) {
     private companion object {
         const val TAG = "McpManager"
@@ -72,6 +74,40 @@ class McpManager @Inject constructor(
      */
     private val oauthMutexes = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
     private fun oauthMutex(name: String): Mutex = oauthMutexes.getOrPut(name) { Mutex() }
+
+    /**
+     * GitHub 官方 MCP 的凭据复用令牌（按 server 名缓存，宿主侧内存）。
+     * GitHub 授权服务器不支持动态客户端注册，通用浏览器 OAuth 走不通；
+     * 官方端点改用「凭证」页一键授权（hulicode-app）的令牌连接，
+     * 令牌只发往 api.githubcopilot.com，不进容器、不回传 AI。
+     */
+    private val gitHubCredentialTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * 用户对某 server 点过「退出登录」后抑制凭据复用（仅内存，重新点登录解除）：
+     * 退出只停用该 server 的复用，不删共享的 GitHub 凭据（git 建仓/push 还要用）。
+     */
+    private val gitHubCredentialSuppressed: MutableSet<String> =
+        java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** 取（并缓存）凭据页 GitHub 一键授权令牌；取不到返回 null。tokenFor 内部会刷新过期令牌。 */
+    private suspend fun gitHubCredentialToken(cfg: McpServerConfig): String? {
+        if (!McpPresets.usesGitHubCredentialReuse(cfg)) return null
+        if (cfg.name in gitHubCredentialSuppressed) return null
+        val token = runCatching { gitHubTokenLookup.tokenFor("github.com") }
+            .onFailure {
+                if (it is CancellationException) throw it
+                FileLogger.w(TAG, "[${cfg.name}] 取 GitHub 凭据令牌失败：${it.message}")
+            }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+        if (token != null) {
+            gitHubCredentialTokens[cfg.name] = token
+        } else {
+            gitHubCredentialTokens.remove(cfg.name)
+        }
+        return token
+    }
 
     /** 生效 server + 来源与信任状态：项目级未信任的只展示、不连接。 */
     private data class EffectiveServer(
@@ -272,6 +308,10 @@ class McpManager @Inject constructor(
             if (!cfg.isStdio && cfg.auth != null) {
                 // 与 authorize/logout 同锁：并发刷新令牌会互相覆盖。
                 oauthMutex(cfg.name).withLock { oauthManager.prepare(cfg) }
+                // GitHub 官方端点：预取凭据页一键授权令牌供传输层同步取用
+                // （含过期自动刷新）。无凭据时保持空，连接按 401 落 NEEDS_AUTH，
+                // 用户点登录会得到去凭证页授权的明确引导而非动态注册报错。
+                gitHubCredentialToken(cfg)
             }
             val projectPath = workspaceRepository.currentPath()
             val backendInstanceId = executionModeHolder.currentBackend().instanceId
@@ -310,14 +350,26 @@ class McpManager @Inject constructor(
                     endpoint = cfg.url.orEmpty(),
                     client = okHttpClient,
                     extraHeaders = cfg.headers,
-                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) },
+                    authorizationProvider = {
+                        oauthManager.cachedToken(cfg.name, cfg.url)
+                            // 凭据令牌只发往 GitHub 官方端点：同名 server 改了
+                            // 地址后旧缓存绝不跟过去。
+                            ?: gitHubCredentialTokens[cfg.name]
+                                ?.takeIf { McpPresets.usesGitHubCredentialReuse(cfg) }
+                    },
                     onUnauthorized = { refreshTokenAfter401(cfg) }
                 )
                 else -> StreamableHttpTransport(
                     endpoint = cfg.url.orEmpty(),
                     client = okHttpClient,
                     extraHeaders = cfg.headers,
-                    authorizationProvider = { oauthManager.cachedToken(cfg.name, cfg.url) },
+                    authorizationProvider = {
+                        oauthManager.cachedToken(cfg.name, cfg.url)
+                            // 凭据令牌只发往 GitHub 官方端点：同名 server 改了
+                            // 地址后旧缓存绝不跟过去。
+                            ?: gitHubCredentialTokens[cfg.name]
+                                ?.takeIf { McpPresets.usesGitHubCredentialReuse(cfg) }
+                    },
                     onUnauthorized = { refreshTokenAfter401(cfg) }
                 )
             }
@@ -486,7 +538,18 @@ class McpManager @Inject constructor(
      */
     private suspend fun refreshTokenAfter401(cfg: McpServerConfig): Boolean {
         if (cfg.auth == null) return false
-        return oauthMutex(cfg.name).withLock { oauthManager.refreshAfterUnauthorized(cfg) }
+        return oauthMutex(cfg.name).withLock {
+            if (oauthManager.refreshAfterUnauthorized(cfg)) return@withLock true
+            // GitHub 官方端点凭据复用：长连接期间一键授权令牌到期时，
+            // 重取会触发凭据侧自动刷新，拿到新令牌才重试原请求；
+            // 令牌未变（被撤销/权限不足）不重试，落 NEEDS_AUTH 等用户处理。
+            if (McpPresets.usesGitHubCredentialReuse(cfg)) {
+                val before = gitHubCredentialTokens[cfg.name]
+                val after = gitHubCredentialToken(cfg)
+                return@withLock after != null && after != before
+            }
+            false
+        }
     }
 
     private suspend fun reconnectOne(cfg: McpServerConfig) {
@@ -549,6 +612,53 @@ class McpManager @Inject constructor(
     suspend fun authorize(name: String): Result<Unit> {
         val server = effectiveServers().firstOrNull { it.name == name }
             ?: return Result.failure(McpOAuthException("未找到 MCP server: $name"))
+        // GitHub 官方端点：授权服务器不支持动态注册，浏览器 OAuth 必然失败。
+        // 改复用「凭证」页一键授权令牌：有令牌直接重连验证，无令牌明确引导，
+        // 不再让用户撞「不支持动态注册，请填写 client_id」。
+        if (McpPresets.usesGitHubCredentialReuse(server.cfg)) {
+            return try {
+                gitHubCredentialSuppressed.remove(name)
+                oauthMutex(name).withLock { gitHubCredentialToken(server.cfg) }
+                    ?: return Result.failure(
+                        McpOAuthException(
+                            "GitHub 官方 MCP 不支持动态注册，无法在此浏览器登录。" +
+                                "请先到「凭证」页完成 github.com 一键授权并安装 hulicode-app" +
+                                "（建议选 All repositories），再回来点登录；" +
+                                "或关闭 OAuth 改用 Authorization: Bearer <PAT> 请求头；" +
+                                "或在高级认证选项填写自己注册的 GitHub App / OAuth App 的 client_id。"
+                        )
+                    )
+                if (server.scope == McpScope.PROJECT && !server.trusted) {
+                    configRepository.trustProjectServers(
+                        workspaceRepository.currentPath(), listOf(server.cfg)
+                    )
+                }
+                reloadServer(name)
+                val status = _statuses.value.firstOrNull { it.name == name }
+                when (status?.state) {
+                    // 已连接，或条目停用（令牌已就绪，启用后即连）都算授权成功。
+                    McpServerStatus.State.CONNECTED,
+                    McpServerStatus.State.DISABLED -> Result.success(Unit)
+                    McpServerStatus.State.NEEDS_AUTH -> Result.failure(
+                        McpOAuthException(
+                            "已复用凭证页 GitHub 一键授权令牌，但 GitHub 仍返回未授权：" +
+                                "请确认 hulicode-app 已安装、仓库范围选 All repositories、" +
+                                "App 权限已开且在安装设置接受新权限后重新一键授权，再回来重试。"
+                        )
+                    )
+                    else -> Result.failure(
+                        McpOAuthException(
+                            status?.error?.takeIf { it.isNotBlank() }
+                                ?: "复用 GitHub 一键授权令牌连接失败，请检查网络后重试。"
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
         return try {
             oauthMutex(name).withLock { oauthManager.authorize(server.cfg) }
             if (server.scope == McpScope.PROJECT && !server.trusted) {
@@ -569,6 +679,12 @@ class McpManager @Inject constructor(
     suspend fun logout(name: String) {
         val server = effectiveServers().firstOrNull { it.name == name } ?: return
         oauthMutex(name).withLock { oauthManager.logout(server.cfg) }
+        if (McpPresets.usesGitHubCredentialReuse(server.cfg)) {
+            // GitHub 凭据是 git 建仓/push 共享的，不能因 MCP 退出就删：
+            // 只抑制该 server 的凭据复用，重新点登录即解除。
+            gitHubCredentialSuppressed += name
+            gitHubCredentialTokens.remove(name)
+        }
         reloadServer(name)
     }
 
@@ -610,6 +726,7 @@ class McpManager @Inject constructor(
     }
 
     private fun teardownServer(name: String) {
+        gitHubCredentialTokens.remove(name)
         synchronized(activeClients) {
             val client = activeClients.remove(name)
             activeConfigs.remove(name)
@@ -625,6 +742,7 @@ class McpManager @Inject constructor(
     }
 
     private fun teardown() {
+        gitHubCredentialTokens.clear()
         synchronized(activeClients) {
             registeredToolOwners.keys.forEach { toolRegistry.unregister(it) }
             registeredToolOwners.clear()

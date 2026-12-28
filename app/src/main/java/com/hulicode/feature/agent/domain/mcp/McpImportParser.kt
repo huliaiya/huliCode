@@ -26,8 +26,11 @@ object McpImportParser {
     fun parseText(raw: String, defaultName: String? = null): List<McpServerConfig> {
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
-        parseJsonCandidates(text, defaultName).takeIf { it.isNotEmpty() }?.let { return it }
-        return parsePlainText(text, defaultName)
+        // GitHub 官方端点补默认 OAuth 开关：其授权服务器不支持动态注册，
+        // 连接靠复用凭证页一键授权令牌，没有 auth 开关只会 401。
+        parseJsonCandidates(text, defaultName).takeIf { it.isNotEmpty() }
+            ?.let { return it.map(McpPresets::withDefaultGitHubAuth) }
+        return parsePlainText(text, defaultName).map(McpPresets::withDefaultGitHubAuth)
     }
 
     private fun parseJsonCandidates(text: String, defaultName: String?): List<McpServerConfig> {

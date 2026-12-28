@@ -78,6 +78,21 @@ class McpImportParserTest {
     }
 
     @Test
+    fun gitHubOfficialEndpoint_getsDefaultOAuthForCredentialReuse() {
+        // GitHub 不支持动态注册：导入官方端点自动开 OAuth，连接复用凭证页一键授权。
+        val server = McpImportParser.parseText(
+            """{"mcpServers":{"github":{"url":"https://api.githubcopilot.com/mcp/"}}}"""
+        ).single()
+        assertEquals(McpAuthConfig.TYPE_OAUTH, server.auth?.type)
+        assertTrue(McpPresets.usesGitHubCredentialReuse(server))
+        // 带 PAT 请求头导入时不强加 OAuth。
+        val withPat = McpImportParser.parseText(
+            "https://api.githubcopilot.com/mcp/\nAuthorization: Bearer pat"
+        ).single()
+        assertEquals(null, withPat.auth)
+    }
+
+    @Test
     fun garbage_returnsEmpty() {
         assertTrue(McpImportParser.parseText("你好，帮我看看").isEmpty())
     }

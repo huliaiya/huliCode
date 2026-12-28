@@ -17,9 +17,11 @@ MCP（Model Context Protocol）让 AI 接入外部工具，例如查数据库、
 
 ### GitHub 官方 MCP 预设
 
-添加弹层第一项是 GitHub 官方 [github/github-mcp-server](https://github.com/github/github-mcp-server) 的远程托管端点预设。点选后打开预填好的编辑页：名称 `github`、地址 `https://api.githubcopilot.com/mcp/`、Streamable HTTP，并已开启 OAuth 认证；作用域沿用添加弹层顶部的选择。确认无误后点保存，再按〈OAuth 登录〉完成浏览器授权即可连接，工具会以 `mcp__github__*` 出现在 AI 工具清单里。
+添加弹层第一项是 GitHub 官方 [github/github-mcp-server](https://github.com/github/github-mcp-server) 的远程托管端点预设。点选后打开预填好的编辑页：名称 `github`、地址 `https://api.githubcopilot.com/mcp/`、Streamable HTTP，并已开启 OAuth 认证；作用域沿用添加弹层顶部的选择。
 
-若 OAuth 授权走不通，可改用个人访问令牌：在编辑页关闭「OAuth 认证」，在「自定义请求头」添加 `Authorization`，值为 `Bearer <PAT>` 后保存。令牌权限范围决定 MCP 能访问的仓库与操作，请按最小权限创建。
+GitHub 的授权服务器不支持动态客户端注册，通用浏览器 OAuth 在这里走不通（会报「不支持动态注册」），所以预设不走浏览器登录，而是**复用「凭证」页的 GitHub 一键授权令牌**（hulicode-app）连接：先在凭证页完成 github.com 一键授权并安装 hulicode-app（建议仓库范围选 All repositories、权限改完后在安装设置接受新权限），再保存预设或在编辑页点「登录 / 重新授权」即可连接，工具会以 `mcp__github__*` 出现在 AI 工具清单里。令牌只在宿主侧发往 `api.githubcopilot.com`，不进容器；到期自动刷新。「退出登录」只停用该条目的凭据复用，不删除凭证页的 GitHub 授权。导入配置或让 AI 用 manageMcp 添加该官方地址时也会自动开启 OAuth 并走同一复用。
+
+备选：改用个人访问令牌——在编辑页关闭「OAuth 认证」，在「自定义请求头」添加 `Authorization`，值为 `Bearer <PAT>` 后保存，令牌权限按最小权限创建；或在「高级认证选项」填自己注册的 GitHub App / OAuth App 的 `client_id`（回调地址需登记 `http://127.0.0.1:8765/callback`）走浏览器授权。
 
 ### 手动填写
 
@@ -103,7 +105,7 @@ MCP（Model Context Protocol）让 AI 接入外部工具，例如查数据库、
 3. 用你的账号完成授权，浏览器提示「授权完成，可以返回 HuliCode」。
 4. 回到 App，服务器会自动用新令牌重连，状态变为「已连接」。
 
-大多数服务支持自动注册客户端，无需额外填写。若服务不支持（例如 GitHub 这类），在「高级认证选项」的 `client_id` 中填入事先注册好的客户端 ID；「授权服务器」一般留空，自动发现失败时再手动填写。
+大多数服务支持自动注册客户端，无需额外填写。若服务不支持动态注册，在「高级认证选项」的 `client_id` 中填入事先注册好的客户端 ID，或关闭 OAuth 改用 `Authorization` 请求头令牌；「授权服务器」一般留空，自动发现失败时再手动填写。GitHub 官方 MCP 是例外：它复用凭证页一键授权，见〈GitHub 官方 MCP 预设〉，不用填 `client_id`。
 
 授权进行中可以点「取消授权」；令牌过期后 App 会自动刷新，换账号时先「退出登录」再重新授权。令牌绑定授权时的服务器地址、`client_id` 与授权服务器：改了其中任何一项，旧令牌不会再发往新配置，需要重新授权；「退出登录」只清当前服务器，不影响使用同一授权服务器的其他服务器。授权令牌与客户端密钥保存在 App 私有目录并经系统 Keystore 加密，不进入容器文件系统；授权端点必须是 https（本机回环除外）。
 

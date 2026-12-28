@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hulicode.feature.agent.domain.mcp.McpAuthConfig
+import com.hulicode.feature.agent.domain.mcp.McpPresets
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpToolDescriptor
@@ -387,6 +388,8 @@ fun McpServerEditDialog(
                                     serverName = initial?.name,
                                     authState = authState,
                                     connected = connected,
+                                    gitHubCredentialReuse = !isStdio && clientId.isBlank() &&
+                                        McpPresets.isGitHubOfficialEndpoint(url),
                                     onAuthorize = {
                                         if (canSave) {
                                             onAuthorize(currentConfig(), scope)

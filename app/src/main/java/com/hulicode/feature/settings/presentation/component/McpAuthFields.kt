@@ -74,6 +74,8 @@ internal fun McpAuthFields(
     serverName: String?,
     authState: McpAuthUiState,
     connected: Boolean,
+    /** GitHub 官方端点凭据复用：不支持动态注册，提示先去凭证页一键授权。 */
+    gitHubCredentialReuse: Boolean = false,
     onAuthorize: (String) -> Unit,
     onLogout: (String) -> Unit,
     onCancel: (String) -> Unit
@@ -149,6 +151,35 @@ internal fun McpAuthFields(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
+            if (gitHubCredentialReuse) {
+                Card(
+                    shape = RoundedCornerShape(Radius.mdLarge),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.md, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = FeatherIcons.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.mcp_auth_github_reuse_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
             // ── 2. 授权状态与操作面板 ──
             if (serverName == null) {
                 Card(

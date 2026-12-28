@@ -164,7 +164,11 @@ class McpOAuthManager @Inject constructor(
         try {
             val requestedRedirectUri = "http://127.0.0.1:${server.boundPort}$CALLBACK_PATH"
             val registration = registrar.resolveClient(issuer, metadata, requestedRedirectUri, cfg.auth?.clientId)
-                ?: throw McpOAuthException("授权服务器不支持动态注册，请在配置里填写 client_id")
+                ?: throw McpOAuthException(
+                    "授权服务器不支持动态客户端注册，无法自动登录：" +
+                        "请在高级认证选项填写预注册的 client_id，" +
+                        "或关闭 OAuth 改用 Authorization 请求头令牌。"
+                )
             // 以注册时登记的地址为准，否则授权服务器会因 redirect_uri 不匹配而拒绝。
             val redirectUri = registration.redirectUri
 

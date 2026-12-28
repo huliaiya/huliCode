@@ -17,9 +17,11 @@ Global config is shared by all projects and stored in the app's host-private dir
 
 ### GitHub Official MCP Preset
 
-The first item in the add sheet is a preset for GitHub's official [github/github-mcp-server](https://github.com/github/github-mcp-server) remote hosted endpoint. Tapping it opens a prefilled edit page: name `github`, address `https://api.githubcopilot.com/mcp/`, Streamable HTTP, with OAuth authentication already enabled; scope follows the choice at the top of the add sheet. Review, save, then finish browser authorization per "OAuth Login" below to connect; tools appear in the AI tool list as `mcp__github__*`.
+The first item in the add sheet is a preset for GitHub's official [github/github-mcp-server](https://github.com/github/github-mcp-server) remote hosted endpoint. Tapping it opens a prefilled edit page: name `github`, address `https://api.githubcopilot.com/mcp/`, Streamable HTTP, with OAuth authentication already enabled; scope follows the choice at the top of the add sheet.
 
-If OAuth authorization does not work, use a personal access token instead: turn off "OAuth authentication" in the edit page, add a custom header `Authorization` with value `Bearer <PAT>`, then save. The token's scopes decide which repositories and operations the MCP server can access, so create it with least privilege.
+GitHub's authorization server does not support dynamic client registration, so generic browser OAuth cannot work here (it fails with "dynamic registration not supported"). The preset therefore skips browser sign-in and **reuses your GitHub one-tap authorization token from Credentials** (hulicode-app): finish the github.com one-tap authorization there and install hulicode-app first (All repositories recommended; accept new permissions in the installation settings after changing them), then save the preset or tap "Sign in / Re-authorize" in the edit page to connect; tools appear in the AI tool list as `mcp__github__*`. The token is sent host-side only to `api.githubcopilot.com`, never into the container, and auto-refreshes on expiry. "Sign out" only stops this entry reusing the credential; it does not delete the GitHub authorization in Credentials. Importing a config or having the AI add this official address via manageMcp also enables OAuth automatically and uses the same reuse.
+
+Alternatives: use a personal access token — turn off "OAuth authentication" in the edit page, add a custom header `Authorization` with value `Bearer <PAT>`, then save, creating the token with least privilege; or enter your own registered GitHub App / OAuth App `client_id` under "Advanced OAuth options" (register callback `http://127.0.0.1:8765/callback`) for browser authorization.
 
 ### Filling Manually
 
@@ -103,7 +105,7 @@ Some remote services require OAuth; connecting returns 401 and the list shows "L
 3. Authorize with your account; the browser says "Authorization complete, you can return to HuliCode".
 4. Return to the app; the server auto-reconnects with the new token and status becomes "Connected".
 
-Most services support automatic client registration with nothing extra to fill. If not (e.g. GitHub), enter a pre-registered client ID in `client_id` under "Advanced auth options"; leave "Authorization server" empty normally, filling it manually only if auto-discovery fails.
+Most services support automatic client registration with nothing extra to fill. If a service does not support dynamic registration, enter a pre-registered client ID in `client_id` under "Advanced OAuth options", or turn OAuth off and use an `Authorization` header token; leave "Authorization server" empty normally, filling it manually only if auto-discovery fails. The official GitHub MCP server is the exception: it reuses your one-tap authorization from Credentials (see "GitHub Official MCP Preset"), no `client_id` needed.
 
 You can tap "Cancel authorization" while it is in progress; expired tokens auto-refresh, and to switch accounts, "Log out" first then re-authorize. Tokens bind to the server address, `client_id` and authorization server at authorization time: changing any of them stops the old token being sent to the new config and requires re-authorization; "Log out" clears only the current server, not others sharing the same authorization server. Authorization tokens and client secrets live in the app's private directory encrypted via the system Keystore, never in the container filesystem; authorization endpoints must be https (loopback excepted).
 

@@ -8,6 +8,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
 import com.hulicode.feature.agent.domain.mcp.McpImportParser
 import com.hulicode.feature.agent.domain.mcp.McpManager
+import com.hulicode.feature.agent.domain.mcp.McpPresets
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpTransportType
@@ -70,7 +71,7 @@ class ManageMcpTool @Inject constructor(
     }
 
     override val name = "manageMcp"
-    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除、列表查询、启停（set_enabled）、改配置（update：url/command/args/env/headers/transport，只改传入字段，端点变化自动停用并清除 OAuth 需重新启用）与禁用单个工具（set_disabled_tools）。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加默认写入当前项目作用域、保存后默认停用且不自动连接；项目级未信任条目即使 set_enabled 开启也不会连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个须逐条调用逐条审批。env/headers 值只写不回显。不会自动安装 Node/Python 等运行时。"
+    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除、列表查询、启停（set_enabled）、改配置（update：url/command/args/env/headers/transport，只改传入字段，端点变化自动停用并清除 OAuth 需重新启用）与禁用单个工具（set_disabled_tools）。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加默认写入当前项目作用域、保存后默认停用且不自动连接；项目级未信任条目即使 set_enabled 开启也不会连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个须逐条调用逐条审批。env/headers 值只写不回显。不会自动安装 Node/Python 等运行时。GitHub 官方 MCP（https://api.githubcopilot.com/mcp/）直接 add_http 该地址即可：系统自动开启 OAuth 并复用凭证页 GitHub 一键授权令牌（其授权服务器不支持动态注册，不要让用户填 client_id 或粘贴 PAT 到对话）；用户未做一键授权时提醒其先去凭证页授权并安装 hulicode-app。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -303,15 +304,17 @@ class ManageMcpTool @Inject constructor(
                 val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val remoteUrl = url.takeIf { isHttpUrl(it) } ?: extractRemoteUrl(command, commandArgs)
                 listOf(
-                    McpServerConfig(
-                        name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        url = remoteUrl,
-                        type = inferTransport(args, commandArgs),
-                        headers = parseStringMap(args["headers"]),
-                        command = command.takeIf { remoteUrl == null },
-                        args = if (remoteUrl == null) commandArgs else emptyList(),
-                        env = parseStringMap(args["env"]),
-                        enabled = false
+                    McpPresets.withDefaultGitHubAuth(
+                        McpServerConfig(
+                            name = args["server_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            url = remoteUrl,
+                            type = inferTransport(args, commandArgs),
+                            headers = parseStringMap(args["headers"]),
+                            command = command.takeIf { remoteUrl == null },
+                            args = if (remoteUrl == null) commandArgs else emptyList(),
+                            env = parseStringMap(args["env"]),
+                            enabled = false
+                        )
                     )
                 )
             }
@@ -416,12 +419,14 @@ class ManageMcpTool @Inject constructor(
                             scope = scope,
                             scopeLabel = scopeLabel,
                             name = name,
-                            server = McpServerConfig(
-                                name = name,
-                                url = remoteUrl,
-                                type = inferTransport(args, commandArgs),
-                                headers = headers,
-                                enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
+                            server = McpPresets.withDefaultGitHubAuth(
+                                McpServerConfig(
+                                    name = name,
+                                    url = remoteUrl,
+                                    type = inferTransport(args, commandArgs),
+                                    headers = headers,
+                                    enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
+                                )
                             )
                         )
                         return ToolResult.Success(JsonPrimitive("已将远程地址直接添加为 $scopeLabel HTTP MCP server：$name，不使用本地 stdio 包装；$effectiveNote"))
@@ -445,12 +450,14 @@ class ManageMcpTool @Inject constructor(
                     if (!McpServerConfig.isValidName(name)) return ToolResult.Error(invalidNameMessage(name))
                     val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     if (!isHttpUrl(url)) return ToolResult.Error("add_http 的 url 必须以 http:// 或 https:// 开头")
-                    val newServer = McpServerConfig(
-                        name = name,
-                        url = url,
-                        type = inferTransport(args, emptyList()),
-                        headers = parseStringMap(args["headers"]),
-                        enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
+                    val newServer = McpPresets.withDefaultGitHubAuth(
+                        McpServerConfig(
+                            name = name,
+                            url = url,
+                            type = inferTransport(args, emptyList()),
+                            headers = parseStringMap(args["headers"]),
+                            enabled = false // 保存不自动连接：用户在设置页审阅后手动启用
+                        )
                     )
                     addServer(scope, scopeLabel, name, newServer)
                     ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，$effectiveNote"))
@@ -755,7 +762,9 @@ class ManageMcpTool @Inject constructor(
             // 覆盖已有条目同样落为停用：新 command/url 未经用户在设置页复核前不自动连接。
             enabled = false,
             disabledTools = existing.disabledTools,
-            auth = if (sameEndpoint) existing.auth else null
+            // 本次拟写入的 auth（如 GitHub 官方端点默认 OAuth）优先；
+            // 没带 auth 且端点未变才保留旧的，端点变了不继承。
+            auth = server.auth ?: if (sameEndpoint) existing.auth else null
         )
         val servers = current.filterNot { it.name == name } + merged
         val saved = if (scope == McpScope.PROJECT) {
@@ -798,6 +807,15 @@ class ManageMcpTool @Inject constructor(
         if (server.headers.isNotEmpty()) {
             add("header keys: " + server.headers.keys.take(MAX_MAP_ENTRIES)
                 .joinToString(", ") { quoteForApproval(it) })
+        }
+        if (server.auth != null) {
+            add(
+                if (McpPresets.usesGitHubCredentialReuse(server)) {
+                    "auth: oauth (GitHub 官方端点，复用凭证页 GitHub 一键授权令牌连接)"
+                } else {
+                    "auth: oauth"
+                }
+            )
         }
     }
 
