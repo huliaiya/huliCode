@@ -58,7 +58,9 @@ System permissions (install unknown apps, storage, battery optimization, autosta
 
 Backgrounding the app, even if the system recycles the chat UI under memory pressure, does not interrupt running AI tasks; reopening auto-returns to the original session and reattaches to in-progress replies and tool progress.
 
-If the whole process is killed by the system (e.g. swiping the app away in recents), tasks do interrupt; follow the next section to reduce the odds.
+If the whole process is killed by the system (e.g. swiping the app away in recents), tasks do interrupt and do not auto-resume; follow the next section to reduce the odds.
+
+If backgrounding gets the link reclaimed by the system or a network switch breaks a streaming reply midway, the round no longer just dies: the app clears the partial text/thinking and resends the whole request per the retry count in Preferences (this may bill once more; set retries to 0 to disable). Structured server errors and certificate/local-policy rejections are still not resent, and tools that never ran are not re-executed. While offline it waits up to 120 seconds before continuing retries, so the retry budget is not burned during an outage.
 
 ## Network Drops After Backgrounding
 

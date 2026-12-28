@@ -286,3 +286,14 @@ public class TemporaryFile implements Closeable {
 ```
 
 编译这段源码，把 `.class` 文件替换回 Gradle 缓存中的 `instrumented-apkzlib-*.jar` 即可。
+
+## 用 Android CLI 渲染 Compose 预览
+
+仓库已接入 Google Android CLI 的 Compose Preview 渲染：改界面时不用装 IDE、不用开模拟器，就能把 `@Preview` 渲染成 PNG 自查版式。预览入口在 `app/src/debug/java/com/hulicode/preview/HulicodePreviews.kt`（仅 debug，不进正式包），含主底部导航（默认/MIUI/深色）、设置底部留距、对话选择页、子导航栏三种风格等预览；官方技能 vendoring 在仓库 `.skills/`（含 `android-cli` 等，见 `.skills/README.md`），AI 编程工具可自行选用。
+
+```bash
+scripts/android-cli-preview.sh            # 渲染全部预览
+scripts/android-cli-preview.sh ChatPickerPreview   # 只渲染一个（函数名或完整 FQN）
+```
+
+产物（PNG + 组件树 JSON）输出到 `build/android-cli-previews/`，该目录已被 `.gitignore` 忽略。脚本会自动定位 Android CLI（`~/.local/bin/android` 等常见路径）；首次运行需先按官方方式安装 Android CLI 并准备好 JDK/Gradle 环境。渲染走 Gradle daemon，沙箱等限制本地 socket 的环境可能跑不通，这时可改在 GitHub Actions 或本机终端运行同一脚本。

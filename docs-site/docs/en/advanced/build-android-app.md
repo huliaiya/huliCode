@@ -286,3 +286,14 @@ public class TemporaryFile implements Closeable {
 ```
 
 Compile this source and replace the `.class` file back into the Gradle cache's `instrumented-apkzlib-*.jar`.
+
+## Render Compose Previews with Android CLI
+
+The repo integrates Google Android CLI Compose Preview rendering: when changing UI you can render `@Preview` composables to PNG for a visual check without an IDE or emulator. Preview entries live in `app/src/debug/java/com/hulicode/preview/HulicodePreviews.kt` (debug only, never in release builds) and cover the main bottom bar (default/MIUI/dark), settings bottom clearance, the chat picker, and sub tab bars in all three styles. The official skills are vendored under `.skills/` (including `android-cli`; see `.skills/README.md`) for AI coding tools to pick up on their own.
+
+```bash
+scripts/android-cli-preview.sh            # render all previews
+scripts/android-cli-preview.sh ChatPickerPreview   # render one (function name or full FQN)
+```
+
+Output (PNG + component-tree JSON) goes to `build/android-cli-previews/`, which is git-ignored. The script locates the Android CLI automatically (common paths such as `~/.local/bin/android`); install Android CLI the official way and prepare JDK/Gradle before the first run. Rendering goes through the Gradle daemon, so sandboxes that block local sockets may not run it — use GitHub Actions or a local terminal with the same script instead.
