@@ -3308,6 +3308,23 @@ async function handleBindConfirm(request, env, ctx) {
     );
   }
 
+  // 合并不得洗掉停用：任一账号被停用直接拒绝（发起账号停用已在鉴权
+  // 拦截，这里主要拦对方账号），避免保留未停用账号绕过停用、或保留
+  // 停用账号时合并已提交却在签发令牌时报错。单独额度/备注在 batch
+  // 内迁移到保留账号（保留账号已有值优先），被合并行删除不留孤儿。
+  const adminState = await loadAdminSettings(env);
+  const survivorAdmin = await getAccountAdmin(env, survivor.id, adminState);
+  const mergedAdmin = merged
+    ? await getAccountAdmin(env, merged.id, adminState)
+    : null;
+  if ((survivorAdmin && survivorAdmin.disabled) ||
+      (mergedAdmin && mergedAdmin.disabled)) {
+    throw new ApiError(
+      403, "涉及的账号已被管理员停用，不能合并，如有疑问请联系管理员",
+      "authentication_error", "account_disabled",
+    );
+  }
+
   const finalGithubId = resultingGithubId(
     initiator,
     other,
@@ -3351,8 +3368,8 @@ async function handleBindConfirm(request, env, ctx) {
   // 本次确认的随机 nonce 守卫：同毫秒并发双确认只有一个 nonce 能抢占成功，
   // 落败批次的守卫（confirm_nonce = 本次 nonce）恒假，整批无副作用。
   const confirmNonce = crypto.randomUUID();
-  const limit = dailyLimit(env);
-  const tokenLimit = dailyTokenLimit(env);
+  const limit = dailyLimit(env, adminState.values);
+  const tokenLimit = dailyTokenLimit(env, adminState.values);
 
   const buildBatch = () => {
     // 抢占守卫：待确认单仍 pending 未过期，且两账号 github_id/邮箱与
@@ -3455,6 +3472,37 @@ async function handleBindConfirm(request, env, ctx) {
         env.DB.prepare(
           `DELETE FROM chat_in_flight WHERE account_id = ? AND ${guard}`,
         ).bind(merged.id, bindId, confirmNonce),
+        // 后台单独额度/备注迁移到保留账号（保留账号已有值优先），
+        // 被合并行删除，不留孤儿；后台表未迁移时跳过。
+        ...(adminState.ready && mergedAdmin
+          ? [
+              env.DB.prepare(
+                `INSERT INTO account_admin
+                   (account_id, disabled, request_limit, token_limit, note, updated_at)
+                 SELECT ?, 0, ?, ?, ?, ? WHERE ${guard}
+                 ON CONFLICT(account_id) DO UPDATE SET
+                   request_limit = COALESCE(account_admin.request_limit, excluded.request_limit),
+                   token_limit = COALESCE(account_admin.token_limit, excluded.token_limit),
+                   note = CASE WHEN account_admin.note <> '' THEN account_admin.note ELSE excluded.note END,
+                   updated_at = excluded.updated_at`,
+              ).bind(
+                survivor.id,
+                mergedAdmin.request_limit,
+                mergedAdmin.token_limit,
+                mergedAdmin.note || "",
+                now, bindId, confirmNonce,
+              ),
+              env.DB.prepare(
+                `DELETE FROM account_admin WHERE account_id = ? AND ${guard}`,
+              ).bind(merged.id, bindId, confirmNonce),
+            ]
+          : adminState.ready
+            ? [
+                env.DB.prepare(
+                  `DELETE FROM account_admin WHERE account_id = ? AND ${guard}`,
+                ).bind(merged.id, bindId, confirmNonce),
+              ]
+            : []),
       );
     }
     const involvedIds = [
