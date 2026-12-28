@@ -191,10 +191,15 @@ class LlmRequestPipeline @Inject constructor(
         // 否则并发轮次/子代理会读到被压缩收紧的输出上限与重试数。
         // 懒装配：插话快速通道不走压缩检查，没必要为重发再装配一个
         // provider 实例（读配置+工厂创建）；真要压缩/恢复时才装配。
-        val compactionProvider by lazy {
-            modelResolver.compactionProvider(context.sessionId)
-                ?: modelResolver.effectiveProvider(context)
-        }
+        // 不能用 by lazy：compactionProvider/effectiveProvider 均为 suspend
+        // 函数，而 lazy 初始化器不是协程体，编译报 Suspension functions can
+        // only be called within coroutine body。改本地 suspend 函数 + 缓存，
+        // 首次调用才装配、之后复用同一独立实例，语义与 lazy 一致。
+        var compactionProviderCache: AIProvider? = null
+        suspend fun compactionProvider(): AIProvider =
+            compactionProviderCache ?: (modelResolver.compactionProvider(context.sessionId)
+                ?: modelResolver.effectiveProvider(context))
+                .also { compactionProviderCache = it }
         val roomSessionId = when (val turn = context.turn) {
             null -> context.sessionId
             else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
@@ -245,7 +250,7 @@ class LlmRequestPipeline @Inject constructor(
                 val compaction = runCompactor.recoverFromOverflow(
                     currentState.messages,
                     context,
-                    compactionProvider,
+                    compactionProvider(),
                     provider,
                     effectiveSystemPrompt,
                     tools,
@@ -297,7 +302,7 @@ class LlmRequestPipeline @Inject constructor(
             val compaction = runCompactor.compactBeforeRequest(
                 currentState.messages,
                 context,
-                compactionProvider,
+                compactionProvider(),
                 provider,
                 effectiveSystemPrompt,
                 tools,
@@ -342,7 +347,7 @@ class LlmRequestPipeline @Inject constructor(
             val recovery = runCompactor.recoverFromOverflow(
                 compactedMessages,
                 context,
-                compactionProvider,
+                compactionProvider(),
                 provider,
                 effectiveSystemPrompt,
                 tools,
@@ -388,7 +393,7 @@ class LlmRequestPipeline @Inject constructor(
             val preRecovery = runCompactor.recoverFromOverflow(
                 compactedMessages,
                 context,
-                compactionProvider,
+                compactionProvider(),
                 provider,
                 effectiveSystemPrompt,
                 tools,
@@ -842,7 +847,7 @@ class LlmRequestPipeline @Inject constructor(
                                 attemptEffort, steps = 99, forceLowWhenUnknown = true
                             )
                             val recovery = runCompactor.recoverFromOverflow(
-                                attemptMessages, context, compactionProvider, provider,
+                                attemptMessages, context, compactionProvider(), provider,
                                 attemptPrompt, tools, predictedInput, roomSessionId, sendEvent,
                                 contextLimitHint = (predictedInput * 0.35).toInt()
                                     .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
@@ -925,7 +930,7 @@ class LlmRequestPipeline @Inject constructor(
                         val recovery = runCompactor.recoverFromOverflow(
                             attemptMessages,
                             context,
-                            compactionProvider,
+                            compactionProvider(),
                             provider,
                             attemptPrompt,
                             tools,
@@ -991,7 +996,7 @@ class LlmRequestPipeline @Inject constructor(
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
                     context,
-                    compactionProvider,
+                    compactionProvider(),
                     provider,
                     effectiveSystemPrompt,
                     tools,
@@ -1164,7 +1169,7 @@ class LlmRequestPipeline @Inject constructor(
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
                     context,
-                    compactionProvider,
+                    compactionProvider(),
                     provider,
                     effectiveSystemPrompt,
                     tools,
