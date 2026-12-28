@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.AppThemePreset
 import com.hulicode.core.theme.Spacing
@@ -76,6 +77,9 @@ import com.hulicode.core.ui.SettingsRow
 @Composable
 internal fun SettingsMenu(
     scrollState: ScrollState,
+    // 列表末尾内容内边距：菜单视口铺到屏幕最底部（选项从底边滑出），
+    // 靠这段内边距把最后一项（关于）托到悬浮导航栏上方完整露出。
+    bottomContentPadding: Dp = Spacing.xl,
     themeMode: AppThemeMode,
     themePresetId: String?,
     appThemePackName: String?,
@@ -122,7 +126,7 @@ internal fun SettingsMenu(
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
+            .padding(bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         // 账号入口固定在设置最顶部：未登录「登录账号」，已登录显示头像/额度。

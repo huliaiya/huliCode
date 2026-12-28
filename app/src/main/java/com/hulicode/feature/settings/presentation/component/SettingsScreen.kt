@@ -10,6 +10,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,8 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.ThemePackSlot
 import com.hulicode.core.ui.pageEnter
 import com.hulicode.core.ui.pageExit
@@ -86,6 +89,9 @@ fun SettingsScreen(
     onOnboardingModelAdded: (() -> Unit)? = null,
     onOnboardingDismissFetchDialog: (() -> Unit)? = null,
     reselectSignal: Int = 0,
+    // 悬浮导航栏占用的底部高度（外层不再给设置页留底距，菜单铺到屏幕最底部）：
+    // 菜单把它作末尾内容内边距，详情页仍按它留底距，底部按钮不被胶囊挡。
+    bottomBarClearance: Dp = 0.dp,
     onOpenAccount: (() -> Unit)? = null,
     onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
@@ -437,6 +443,7 @@ fun SettingsScreen(
     val menuBody: @Composable () -> Unit = {
         SettingsMenu(
             scrollState = menuScrollState,
+            bottomContentPadding = bottomBarClearance + Spacing.xl,
             themeMode = themeMode,
             themePresetId = themePresetId,
             appThemePackName = appThemePackName,
@@ -684,16 +691,27 @@ fun SettingsScreen(
             },
             label = "settings-section"
         ) { current ->
-            CompositionLocalProvider(LocalSettingsFocusTitle provides focusedSettingTitle) {
-                SettingsSectionContent(
-                    current = current,
-                    expanded = expanded,
-                    parentSection = parentSection,
-                    sectionStateHolder = sectionStateHolder,
-                    ui = ui,
-                    state = routerState,
-                    groups = bodyState
+            // 窄窗菜单支不留底距：列表视口直达屏幕最底部，选项从底边滑出、
+            // 从胶囊后方透过，末尾内边距保证「关于」能滑到胶囊上方；
+            // 其余分区（及大屏右栏）仍留底距，底部按钮/最后一项不被胶囊挡。
+            // 按分支各自留距，过渡期间进出两页视口不互相挤压跳变。
+            Box(
+                modifier = Modifier.fillMaxSize().padding(
+                    bottom = if (!expanded && current == SettingsSection.Menu) 0.dp
+                    else bottomBarClearance
                 )
+            ) {
+                CompositionLocalProvider(LocalSettingsFocusTitle provides focusedSettingTitle) {
+                    SettingsSectionContent(
+                        current = current,
+                        expanded = expanded,
+                        parentSection = parentSection,
+                        sectionStateHolder = sectionStateHolder,
+                        ui = ui,
+                        state = routerState,
+                        groups = bodyState
+                    )
+                }
             }
         }
         } // 右栏结束

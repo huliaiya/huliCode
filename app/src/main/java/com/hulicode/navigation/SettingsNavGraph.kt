@@ -17,6 +17,8 @@ import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.component.HuliAccountScreen
 import com.hulicode.feature.settings.presentation.component.SettingsScreen
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -35,6 +37,9 @@ internal fun NavGraphBuilder.settingsNavGraph(
     drawerState: DrawerState,
     revealChatOnPhone: () -> Unit,
     reselectSignal: Int = 0,
+    // 悬浮导航栏占用的底部高度：设置菜单全屏铺到最底部，
+    // 这段高度在菜单内作末尾内容内边距，最后一项（关于）能滑到栏上方。
+    bottomBarClearance: Dp = 0.dp,
     onSubTabBarPageVisibleChanged: (Boolean) -> Unit = {}
 ) {
     composable("settings") {
@@ -91,6 +96,7 @@ internal fun NavGraphBuilder.settingsNavGraph(
             },
             onShowStarPrompt = { starPromptCoordinator.showManual() },
             reselectSignal = reselectSignal,
+            bottomBarClearance = bottomBarClearance,
             onSubTabBarPageVisibleChanged = onSubTabBarPageVisibleChanged,
             onOpenAccount = {
                 if (navController.currentDestination?.route != "account") {
