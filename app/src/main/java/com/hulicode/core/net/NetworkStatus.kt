@@ -1,5 +1,9 @@
 package com.hulicode.core.net
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 /**
  * 进程级网络可用性镜像。
  *
@@ -11,8 +15,19 @@ object NetworkStatus {
     var isOnline: Boolean = true
         private set
 
+    private val _onlineFlow = MutableStateFlow(true)
+
+    /**
+     * [isOnline] 的事件化镜像：离线等待方挂起收集（如 `first { it }`）零轮询等恢复。
+     * 唯一写入点是 [update]，与 [isOnline] 在同一处同步更新，两者始终一致；
+     * StateFlow 会向新收集者重放当前值，等待开始前刚恢复也不会错过唤醒。
+     */
+    val onlineFlow: StateFlow<Boolean> = _onlineFlow.asStateFlow()
+
     fun update(online: Boolean) {
+        // 先写 volatile 再发 flow：被 flow 唤醒的等待方回读 isOnline 时已是新值。
         isOnline = online
+        _onlineFlow.value = online
     }
 
     /**

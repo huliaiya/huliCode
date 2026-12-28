@@ -1,6 +1,7 @@
 package com.hulicode.feature.execution.domain
 
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.plugin.overlay.AppForegroundMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,8 +42,10 @@ data class RemoteSystemStats(
 )
 
 /**
- * 远端 /proc 轻量轮询：仅在 SSH 已连接且用户开启时，每 10 秒用一条 exec 读取
+ * 远端 /proc 轻量轮询：仅在 SSH 已连接、用户开启且 App 在前台时，每 10 秒用一条 exec 读取
  * /proc/loadavg、/proc/meminfo、/proc/stat，解析为 [RemoteSystemStats] 对外只读暴露。
+ * 消费者只有首页卡与聊天悬浮行，退后台即暂停轮询（保留最近统计与 CPU 基准），
+ * 回前台立即采一轮，第一轮即可用保留的基准算出 CPU%。
  *
  * 与沙盒保活共用「exec 后即关、本地有界等待」的模式；刻意不记为业务活动
  * （不走 [RemoteSshConnection.startExecSession]），不让轮询干扰保活的让路判断。
@@ -52,7 +55,8 @@ data class RemoteSystemStats(
 @Singleton
 class RemoteSystemStatsMonitor @Inject constructor(
     private val connection: RemoteSshConnection,
-    private val sshTuning: SshTuning
+    private val sshTuning: SshTuning,
+    private val foreground: AppForegroundMonitor
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -61,22 +65,36 @@ class RemoteSystemStatsMonitor @Inject constructor(
     /** 最近一次成功的远端统计；断连、关闭或 CPU 两次采样尚未就绪时为 null。 */
     val stats: StateFlow<RemoteSystemStats?> = _stats.asStateFlow()
 
+    /**
+     * 上一轮 CPU 累计时间，跨前后台保留：退后台暂停期间不清空，
+     * 回前台第一轮采样即可算出 CPU%（跨度为后台时长，属平均值）。
+     * 只由单个 pollLoop 读写（collectLatest 保证至多一个在跑），volatile 防取消竞态可见性问题。
+     */
+    @Volatile
+    private var prevCpu: RemoteSystemStatsParser.CpuTimes? = null
+
     init {
         scope.launch {
-            combine(connection.connectionState, sshTuning.remoteSystemStatsEnabled) { state, enabled ->
-                state == ConnectionState.CONNECTED && enabled
-            }.distinctUntilChanged().collectLatest { active ->
-                if (!active) {
+            combine(
+                connection.connectionState,
+                sshTuning.remoteSystemStatsEnabled,
+                foreground.isForeground
+            ) { state, enabled, isForeground ->
+                Triple(state == ConnectionState.CONNECTED, enabled, isForeground)
+            }.distinctUntilChanged().collectLatest { (connected, enabled, isForeground) ->
+                if (!connected || !enabled) {
                     _stats.value = null
+                    prevCpu = null
                     return@collectLatest
                 }
+                // 后台：暂停轮询，保留最近统计与 prevCpu，回前台 collectLatest 立即重入采样。
+                if (!isForeground) return@collectLatest
                 pollLoop()
             }
         }
     }
 
     private suspend fun pollLoop() {
-        var prevCpu: RemoteSystemStatsParser.CpuTimes? = null
         while (true) {
             val snapshot = readProcSnapshot()
             if (snapshot != null) {

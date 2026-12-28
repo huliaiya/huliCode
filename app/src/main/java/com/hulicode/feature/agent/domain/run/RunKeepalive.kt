@@ -115,6 +115,8 @@ class RunKeepalive @Inject constructor(
         const val TAG = "AgentRunManager"
         const val OWNER = "agent-run"
         const val KEEPALIVE_TIMEOUT_MS = 60 * 60 * 1000L
-        const val WATCHDOG_INTERVAL_MS = 15_000L
+        // 看门狗周期 60s：唤醒锁超时 1h，每周期续期绰绰有余；
+        // 服务被杀后 owner 补登记最迟延迟一个周期，换取运行期更少唤醒。
+        const val WATCHDOG_INTERVAL_MS = 60_000L
     }
 }

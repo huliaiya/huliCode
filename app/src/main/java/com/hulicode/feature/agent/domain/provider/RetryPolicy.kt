@@ -11,6 +11,7 @@ import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
@@ -397,6 +398,7 @@ private suspend fun awaitNetworkIfOffline() {
         // 分片等待、档位动态判定：前台开始等、随后退后台自动升级到后台档；
         // 等满一档仍离线就继续等（可被用户取消），不发请求、不烧重试次数——
         // 此前等满 120s/600s 后照常发一次，长断网仍把次数逐个烧完中断。
+        // 每片内挂起等 onlineFlow 事件化唤醒，零轮询（此前每 500ms 查一次 isOnline）。
         while (!NetworkStatus.isOnline) {
             val timeoutMs = if (NetworkStatus.wasRecentlyBackgrounded()) {
                 BACKGROUND_NETWORK_WAIT_TIMEOUT_MS
@@ -404,7 +406,7 @@ private suspend fun awaitNetworkIfOffline() {
                 NETWORK_WAIT_TIMEOUT_MS
             }
             withTimeoutOrNull(timeoutMs) {
-                while (!NetworkStatus.isOnline) delay(500)
+                NetworkStatus.onlineFlow.first { it }
             }
         }
     }

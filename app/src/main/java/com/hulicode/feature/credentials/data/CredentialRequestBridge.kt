@@ -58,7 +58,8 @@ class CredentialRequestBridge @Inject constructor(
         const val TAG = "CredentialRequestBridge"
         const val REQ_PREFIX = "cred-req-"
         const val RESP_PREFIX = "cred-resp-"
-        const val FALLBACK_POLL_MS = 5000L
+        /** 兜底扫目录间隔：主路径是 FileChangeHub 的 inotify 事件，此处只防事件丢失，30s 足够。 */
+        const val FALLBACK_POLL_MS = 30_000L
         const val SEEN_CAP = 512
         /** 待弹窗队列上限：容器可批量伪造请求文件刷弹窗，超限直接回 cancel。 */
         const val MAX_PENDING = 4

@@ -62,6 +62,7 @@ class TelegramChannel(
         onStatus("connecting", null)
         var backoff = 1_000L
         while (running && scope?.isActive == true) {
+            val roundStartedAtNs = System.nanoTime()
             try {
                 val body = post("getUpdates", JSONObject().put("offset", offset).put("timeout", 25).put("allowed_updates", JSONArray().put("message")))
                 val result = runCatching { body?.optJSONArray("result") }.getOrNull()
@@ -76,6 +77,9 @@ class TelegramChannel(
                         val message = update.optJSONObject("message") ?: continue
                         parseMessage(message)?.let { onMessage(it) }
                     }
+                    // 成功轮次最小间隔 1s：服务端若立即返回空结果（不 honor 长轮询 timeout），防忙等打满网络。
+                    val elapsedMs = (System.nanoTime() - roundStartedAtNs) / 1_000_000L
+                    if (elapsedMs < 1_000L) delay(1_000L - elapsedMs)
                 } else {
                     delay(backoff)
                     backoff = (backoff * 2).coerceAtMost(30_000L)

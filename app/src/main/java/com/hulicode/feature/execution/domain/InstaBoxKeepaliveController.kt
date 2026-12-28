@@ -123,7 +123,11 @@ class InstaBoxKeepaliveController @Inject constructor(
                 }
                 nextActivityAt = System.currentTimeMillis() + ACTIVITY_INTERVAL_MS
             }
-            delay(TICK_MS)
+            // 直接睡到最近的 deadline（租约 20min / 活跃 10min），不再每 30s 空转醒来查时间。
+            // 下限 1s 防 deadline 已过时忙等；上限 10min 防系统时钟回拨导致睡过头。
+            val waitMs = (minOf(nextLeaseAt, nextActivityAt) - System.currentTimeMillis())
+                .coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
+            delay(waitMs)
         }
     }
 
@@ -215,6 +219,7 @@ class InstaBoxKeepaliveController @Inject constructor(
         const val LEASE_TTL_SECONDS = 3600
         const val LEASE_RENEW_INTERVAL_MS = 20L * 60_000L
         const val ACTIVITY_INTERVAL_MS = 10L * 60_000L
-        const val TICK_MS = 30_000L
+        const val MIN_WAIT_MS = 1_000L
+        const val MAX_WAIT_MS = 10L * 60_000L
     }
 }

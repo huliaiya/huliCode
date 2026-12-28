@@ -48,6 +48,12 @@ Note the system settings also have an "Authorization approval" notification chan
 First enabling switches needing notification permission (background keepalive, agent completion, live, authorization approval) first requests the "Notifications" permission. If the system cannot pop the prompt (permission previously turned off or denied), a dialog appears; tap "Go to settings" to enable manually. Switches do not take effect before permission is granted.
 :::
 
+## Battery Optimization
+
+Wake locks are only held while work is actually running: with resident keepalive on but no AI / terminal / SSH task active, only the foreground notification remains to protect the process, and the CPU and Wi-Fi are no longer kept awake, so the CPU can suspend with the screen off. Locks are taken automatically when a task starts and released when all tasks end. A finished background command no longer holds keepalive just because its shell tab remains (sending another command in that tab re-registers it).
+
+Idle polling is throttled across the board: remote SSH system stats pause in the background and sample immediately on return to foreground; sync mount probes stretch from 15s to 90s when idle; remote file watching backs off from 2s to 20s while nothing changes and snaps back on change; the local file-watch fallback scan goes from 10s to 30s; IM long polling (Matrix / WeChat / Telegram) uses exponential failure backoff capped at 60s with a 1s minimum round interval; offline waiting is event-driven instead of polling every 500ms. The IM streaming-progress interval now respects its configuration (1000-10000ms, default 2500).
+
 ## External Message Push
 
 Beyond system notifications, configure WeCom, DingTalk, Feishu, generic Webhook or email push under "Settings → Permissions & background → Message push", supporting task completion, failure and approval-waiting events; see [Message Push](/en/guide/push-notifications).

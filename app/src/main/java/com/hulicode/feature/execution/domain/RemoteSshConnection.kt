@@ -45,8 +45,11 @@ private const val TAG = "RemoteSshConnection"
 /** 空闲 SFTP 通道的回收阈值。channel 重建只要一个往返，宁短勿长。 */
 private const val SFTP_IDLE_TIMEOUT_MS = 30_000L
 
-/** 空闲通道巡检间隔。 */
-private const val SFTP_SWEEP_INTERVAL_MS = 5_000L
+/**
+ * 空闲通道巡检间隔。与空闲回收阈值同为 30s：通道实际空闲 30~60s 被回收，
+ * 至少保留一条的语义不变；此前 5s 一扫只是空转唤醒。
+ */
+private const val SFTP_SWEEP_INTERVAL_MS = 30_000L
 
 /**
  * SSH 建连超时。断网/换网后目标不可达时，没有上限的 TCP 握手会让重连长期挂起并占住连接锁；

@@ -55,11 +55,14 @@ class TerminalKeepaliveService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** 前台保活期间持有的单把 Wi-Fi 锁（模式按 API 版本选有效档，见 acquireWifiLocks）。 */
+    /** 有 owner 时持有的单把 Wi-Fi 锁（模式按 API 版本选有效档，见 acquireWifiLocks）。 */
     private var wifiLock: WifiManager.WifiLock? = null
     private var wifiLockInitialized = false
 
-    /** 前台期间持有的 CPU 唤醒锁：终端/SSH/常驻保活没有 Agent 的唤醒锁兜底，靠它防息屏冻结。 */
+    /**
+     * 有 owner 时持有的 CPU 唤醒锁：终端/SSH 没有 Agent 的唤醒锁兜底，靠它防息屏冻结。
+     * 仅常驻保活（无 owner）不持双锁，允许 CPU 休眠，见 syncLocks。
+     */
     private var wakeLock: PowerManager.WakeLock? = null
 
     inner class LocalBinder : Binder() {
@@ -69,14 +72,15 @@ class TerminalKeepaliveService : Service() {
     override fun onCreate() {
         super.onCreate()
         FileLogger.i(TAG, "Service created")
-        // 服务内统一心跳：只要还有 owner/常驻，每分钟重申前台并续期
-        // WakeLock/WiFiLock。此前服务锁 6 小时到期无人续期（仅常驻/终端/
-        // SSH 长跑会静默失去唤醒锁），服务被厂商杀后重建 owner 登记丢失
-        // 也靠心跳+RunKeepalive 看门狗补登记。
+        // 服务内统一心跳：仅有 owner 时每 5 分钟重申前台并续期双锁
+        // （唤醒锁超时 6 小时，5 分钟续期足够）。仅常驻保活不持锁，
+        // 无需心跳唤醒，通知文案也不随时间变化。此前服务锁 6 小时到期
+        // 无人续期（终端/SSH 长跑会静默失去唤醒锁），服务被厂商杀后
+        // 重建 owner 登记丢失也靠心跳+RunKeepalive 看门狗补登记。
         serviceScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(HEARTBEAT_INTERVAL_MS)
-                if (persistent || !sessionOwners.isEmpty) ensureForeground()
+                if (!sessionOwners.isEmpty) ensureForeground()
             }
         }
         // 进程被系统回收后 START_STICKY 重建：persistent 是内存态会丢失。
@@ -205,6 +209,8 @@ class TerminalKeepaliveService : Service() {
 
     /**
      * 进入前台并刷新通知；文案随「常驻保活 / 后台会话」组合变化。
+     * 双锁按 owner 分档（见 syncLocks）：所有 owner 登记/摘除与常驻
+     * 开关入口最终都经此处或 stopForegroundAndSelf，故锁状态在此统一同步。
      *
      * startForeground 在 Android 12+ 从后台启动前台服务时可能抛
      * ForegroundServiceStartNotAllowedException，此处捕获仅记录——常驻通知本次未能展示，
@@ -261,14 +267,17 @@ class TerminalKeepaliveService : Service() {
         }
             .onSuccess {
                 inForeground = true
-                acquireWifiLocks()
-                acquireWakeLock()
+                syncLocks()
             }
             .onFailure {
                 FileLogger.e(TAG, "startForeground failed", it)
                 if (!inForeground) {
                     startRequested = false
                     stopSelf()
+                } else {
+                    // 已在前台仅刷新失败：锁状态仍须跟随 owner 变化，
+                    // 否则最后一个 owner 摘除时放锁会被失败吞掉而泄漏。
+                    syncLocks()
                 }
             }
     }
@@ -294,12 +303,30 @@ class TerminalKeepaliveService : Service() {
     }
 
     /**
+     * 按 owner 有无同步双锁：有 owner（agent 运行/后台终端/SSH）才持
+     * Wi-Fi 锁与 CPU 唤醒锁防息屏冻结；无 owner（仅常驻保活）只保留
+     * 前台通知、释放双锁，允许 CPU 休眠，避免常驻开关开着就 24 小时
+     * 不休眠。owner 从 0 到 1 时拿锁、从 1 到 0 且仅剩常驻时放锁，
+     * 均由 ensureForeground 调用本函数统一处理；服务停止/onDestroy
+     * 的原有 release 路径保留兜底。
+     */
+    private fun syncLocks() {
+        if (!sessionOwners.isEmpty) {
+            acquireWifiLocks()
+            acquireWakeLock()
+        } else {
+            releaseWifiLocks()
+            releaseWakeLock()
+        }
+    }
+
+    /**
      * 获取单把 Wi-Fi 锁。WIFI_MODE_FULL 自 API 29 起废弃且无实际作用
      * （息屏后 Wi-Fi 照样休眠断流），按版本选有效模式：29-33 高性能、
      * 34+ 低延迟（仅亮屏前台有效，后台可靠性仍靠 FGS+唤醒锁+电池无限制）、
      * 低版本 FULL。WifiLock.acquire() 无带超时重载（与 WakeLock 不同），
-     * 非引用计数下重复 acquire 幂等，每次 ensureForeground/心跳确保持有，
-     * 服务停止时 release。
+     * 非引用计数下重复 acquire 幂等，有 owner 时每次 ensureForeground
+     * 与心跳确保持有，无 owner 时由 syncLocks 释放，服务停止时亦 release。
      */
     private fun acquireWifiLocks() {
         runCatching {
@@ -332,8 +359,8 @@ class TerminalKeepaliveService : Service() {
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuliCode:KeepaliveService")
                 ?.apply { setReferenceCounted(false) }
                 .also { wakeLock = it }
-            // 带超时获取、每次 ensureForeground 续期：owner 泄漏/服务异常时
-            // 唤醒锁不会无界持有耗电；正常保活期间命令与看门狗会持续续期。
+            // 带超时获取、有 owner 时每次 ensureForeground 与 5 分钟心跳续期：
+            // owner 泄漏/服务异常时唤醒锁不会无界持有耗电。
             lock?.acquire(WAKE_LOCK_TIMEOUT_MS)
         }.onFailure { FileLogger.w(TAG, "acquireWakeLock failed", it) }
     }
@@ -345,7 +372,8 @@ class TerminalKeepaliveService : Service() {
     companion object {
         private const val TAG = "TerminalKeepaliveService"
         private const val WAKE_LOCK_TIMEOUT_MS = 6L * 60 * 60 * 1000
-        private const val HEARTBEAT_INTERVAL_MS = 60_000L
+        // 心跳 5 分钟：仅有 owner 时续锁，唤醒锁超时 6 小时足够覆盖。
+        private const val HEARTBEAT_INTERVAL_MS = 5L * 60_000L
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID = "terminal_service"
         const val ACTION_START_SESSION = "com.hulicode.action.START_SESSION"

@@ -197,18 +197,19 @@ class WeixinChannel(
     }
 
     private suspend fun runLoop() {
-        var failures = 0
+        // 失败指数退避 2s 起翻倍、60s 封顶，成功重置；此前 2s,2s,30s 后清零循环，断网时仍高频重试。
+        var backoffMs = 2_000L
         while (running) {
+            val roundStartedAtNs = System.nanoTime()
             val resp = try {
                 getUpdates()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (!running) break
-                failures += 1
                 onStatus("error", (e.message ?: "连接失败").take(200))
-                delay(if (failures >= 3) 30_000L else 2_000L)
-                if (failures >= 3) failures = 0
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
                 continue
             }
             if (!running) break
@@ -223,13 +224,12 @@ class WeixinChannel(
                 break
             }
             if (code != 0) {
-                failures += 1
                 onStatus("error", resp.optString("errmsg").ifBlank { "接口返回 $code" }.take(200))
-                delay(if (failures >= 3) 30_000L else 2_000L)
-                if (failures >= 3) failures = 0
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
                 continue
             }
-            failures = 0
+            backoffMs = 2_000L
             onStatus("connected", null)
             val nextBuf = resp.optString("get_updates_buf")
             if (nextBuf.isNotBlank()) syncBuf = nextBuf
@@ -241,6 +241,9 @@ class WeixinChannel(
                 val inbound = runCatching { toInbound(raw) }.getOrNull() ?: continue
                 onMessage(inbound)
             }
+            // 成功轮次最小间隔 1s：服务端若立即返回空结果，防忙等打满网络。
+            val elapsedMs = (System.nanoTime() - roundStartedAtNs) / 1_000_000L
+            if (elapsedMs < 1_000L) delay(1_000L - elapsedMs)
         }
     }
 

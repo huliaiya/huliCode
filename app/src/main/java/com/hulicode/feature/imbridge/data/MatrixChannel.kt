@@ -96,7 +96,10 @@ class MatrixChannel(
     }
 
     private suspend fun pollLoop() {
+        // 失败指数退避 5s 起翻倍、60s 封顶，成功重置；此前固定 5s，断网时整夜高频重试。
+        var backoffMs = 5_000L
         while (running && scope?.isActive == true) {
+            val roundStartedAtNs = System.nanoTime()
             try {
                 val url = buildString {
                     append("$homeserver/_matrix/client/v3/sync?timeout=30000")
@@ -126,11 +129,16 @@ class MatrixChannel(
                     }
                 }
                 onStatus("connected", null)
+                backoffMs = 5_000L
+                // 成功轮次最小间隔 1s：服务端若立即返回空结果（不 honor 长轮询 timeout），防忙等打满网络。
+                val elapsedMs = (System.nanoTime() - roundStartedAtNs) / 1_000_000L
+                if (elapsedMs < 1_000L) delay(1_000L - elapsedMs)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 onStatus("error", (e.message ?: "轮询失败").take(200))
-                delay(5_000L)
+                delay(backoffMs)
+                backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
             }
         }
     }

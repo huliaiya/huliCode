@@ -107,6 +107,16 @@ class TerminalSessionManager @Inject constructor(
 
     private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * 后台命令仍在运行的标签 id 集合，与 runState 分开跟踪：
+     * notify=false 的命令结束后 exec shell 保活，runState 仍为 Running
+     * （shell 可复用、sendInput 仍可用），但命令已结束，不应再持有
+     * 保活 owner。退出标记被监控到、会话结束或标签关闭时移除；
+     * sendInput/writeToTab 复用后台标签时重新加入并登记 owner。
+     * 监控协程在 IO 线程移除、输入入口在主线程加入，故用并发集合。
+     */
+    private val commandRunningTabIds: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
+
     fun activeTab(ref: WorkspaceRef?): TerminalTab? {
         val key = ref?.stableKey ?: return null
         val id = _activeTabIds.value[key] ?: return null
@@ -118,9 +128,11 @@ class TerminalSessionManager @Inject constructor(
     /** 当前工作区绑定的 active 标签 id；无绑定返回 null。 */
     fun activeTabId(ref: WorkspaceRef?): String? = ref?.let { _activeTabIds.value[it.stableKey] }
 
-    /** 是否有后台终端标签仍在运行（用于判断 KeepaliveService 能否停）。 */
+    /** 是否有后台命令仍在运行（用于判断 KeepaliveService 能否停；shell 保活但命令已结束的不算）。 */
     fun hasBackgroundTabs(): Boolean =
-        _tabs.value.any { it.isBackground && it.runState is RunState.Running }
+        _tabs.value.any {
+            it.isBackground && it.runState is RunState.Running && it.id in commandRunningTabIds
+        }
 
     /** 终端页进入时调用：该工作区没有用户标签则建一个交互 shell。幂等；不会把插件标签设为当前。 */
     suspend fun ensureInitialTab(workspace: Workspace? = null) {
@@ -234,7 +246,8 @@ class TerminalSessionManager @Inject constructor(
         //   正确，且 shell 自然退出稳定触发 MSG_PROCESS_EXITED；否则脚本末尾是 echo，进程退出码被
         //   污染成 0，而某些情况下进程不干净退出还会导致回调不触发。
         // notify=false：echo 后 `exec ${shell}` 保活，标签可复用（dev server 退出后也能继续输入）；
-        //   此时进程不退出、不回调，退出码无意义，符合 dev server 场景设计。
+        //   此时进程不退出、不回调，退出码无意义，符合 dev server 场景设计。退出标记仍被监控：
+        //   监控到后只释放保活 owner（shell 保留可复用），长驻命令不打印标记则一直持有保活。
         val afterCommand = if (notify) "; exit \$ec" else "; exec ${containerEngine.defaultShell()}"
         val exitNonce = newExitNonce()
         val shellCommand = "cd ~/workspace 2>/dev/null; export ENV=/etc/profile; " +
@@ -260,7 +273,10 @@ class TerminalSessionManager @Inject constructor(
         // 后台命令不抢占当前标签焦点：仅当该工作区没有活动标签时才设为当前。
         if (activeTabId(workspaceRef) == null) setActive(workspaceRef, id)
 
-        if (notify) monitorBackgroundExit(id)
+        commandRunningTabIds.add(id)
+        // notify=false 也监控退出标记，否则命令结束后 shell 保活使标签
+        // 永续 Running，保活 owner 永不释放。
+        monitorBackgroundExit(id)
 
         startKeepaliveService()
         FileLogger.i(TAG, "后台命令标签 $id: $command")
@@ -299,6 +315,7 @@ class TerminalSessionManager @Inject constructor(
                 runState = RunState.Running
             )
         )
+        commandRunningTabIds.add(id)
         monitorBackgroundExit(id)
         startKeepaliveService()
         FileLogger.i(TAG, "插件命令标签 $id（$pluginId）: $command")
@@ -321,6 +338,9 @@ class TerminalSessionManager @Inject constructor(
     /** 按 id 向标签发送输入并回车执行（AI 持续发命令的入口）。返回是否命中标签且仍活跃。 */
     override fun sendInput(id: String, input: String, appendNewline: Boolean): Boolean {
         val tab = runningTab(id) ?: return false
+        // 复用后台标签（命令已结束、shell 保活）发新命令前重新登记保活
+        // owner 并标记命令运行中，否则新命令在后台无保活保护。
+        markBackgroundTabActive(tab)
         val text = if (appendNewline && !input.endsWith("\n")) input + "\n" else input
         writeToSession(tab.session, text)
         return true
@@ -329,6 +349,7 @@ class TerminalSessionManager @Inject constructor(
     /** 按 id 向标签写入原始文本，不自动追加回车。 */
     override fun writeToTab(id: String, text: String): Boolean {
         val tab = runningTab(id) ?: return false
+        markBackgroundTabActive(tab)
         writeToSession(tab.session, text)
         return true
     }
@@ -416,6 +437,7 @@ class TerminalSessionManager @Inject constructor(
         }
         bumpRevision()
 
+        commandRunningTabIds.remove(id)
         if (tab.isBackground) maybeStopKeepalive(tab)
         FileLogger.i(TAG, "关闭终端标签 $id")
         return true
@@ -456,8 +478,10 @@ class TerminalSessionManager @Inject constructor(
     /**
      * 完成兜底监控：termux 的会话结束依赖 PTY 读到 EOF，而 proot 宿主进程在 Android 上可能
      * 概率性不退出（即使其 bash 已执行 exit，proot 仍攥着 /dev/pts 不释放），导致 onFinished
-     * 永不回调、notify=true 的任务不触发通知。bash 在真正退出前必打印 `[command exited: N]`，
-     * 以此作为命令结束的可靠信号：监控到后短缓冲（给正常回调留时间），仍 Running 则强制收尾。
+     * 永不回调、notify=true 的任务不触发通知。bash 在命令结束时必打印带 nonce 的退出标记，
+     * 以此作为命令结束的可靠信号：监控到后短缓冲（给正常回调留时间），仍 Running 则收尾。
+     * notify=false 的标签命令结束后 exec shell 保活，收尾只摘命令运行标记并释放保活
+     * owner，shell 保留可复用；长驻命令不打印标记，监控一直等、保活一直持有。
      */
     /** 在输出文本的末尾行中定位退出标记 `[command exited: N]` 并解析退出码；未找到返回 null。
      *  要求退出标记必须作为独立行出现（以换行开头或位于文本起始），且从末尾向后定位，避免 PTY 命令行回显误判。 */
@@ -498,19 +522,31 @@ class TerminalSessionManager @Inject constructor(
                     val current = tab(tabId) ?: return@launch
                     if (current.runState is RunState.Running) {
                         val exitCode = extractExitCode(getTabOutput(tabId) ?: "", current.exitMarkerNonce) ?: 0
-                        current.runState = RunState.Finished(exitCode)
-                        outputChannels.remove(tabId)?.close()
-                        bumpRevision()
-                        FileLogger.i(TAG, "兜底：标签 $tabId 检测到退出标记，强制收尾 exit=$exitCode")
-                        if (current.isBackground) maybeStopKeepalive(current)
-                        if (current.notifyOnExit && !current.finishedNotified) {
-                            current.finishedNotified = true
-                            _tabFinishedEvents.tryEmit(
-                                TabFinishedEvent(
-                                    current.id, current.title, current.command, exitCode, current.sourceSessionId,
-                                    tailOutput = getTabOutput(current.id)?.takeTailLines(TAIL_LINES)
+                        // 命令已结束：先摘命令运行标记，maybeStopKeepalive
+                        // 据此判断是否还有其它后台命令需要保活。
+                        commandRunningTabIds.remove(tabId)
+                        if (!current.notifyOnExit && current.ownerPluginId == null) {
+                            // notify=false：shell 已 exec 保活、仍可复用，不置
+                            // Finished、不关输出通道、不发完成事件，仅走保活
+                            // 释放判断（无其它运行中后台命令时摘 owner）。
+                            bumpRevision()
+                            FileLogger.i(TAG, "后台命令标签 $tabId 已退出 exit=$exitCode，shell 保留可复用")
+                            if (current.isBackground) maybeStopKeepalive(current)
+                        } else {
+                            current.runState = RunState.Finished(exitCode)
+                            outputChannels.remove(tabId)?.close()
+                            bumpRevision()
+                            FileLogger.i(TAG, "兜底：标签 $tabId 检测到退出标记，强制收尾 exit=$exitCode")
+                            if (current.isBackground) maybeStopKeepalive(current)
+                            if (current.notifyOnExit && !current.finishedNotified) {
+                                current.finishedNotified = true
+                                _tabFinishedEvents.tryEmit(
+                                    TabFinishedEvent(
+                                        current.id, current.title, current.command, exitCode, current.sourceSessionId,
+                                        tailOutput = getTabOutput(current.id)?.takeTailLines(TAIL_LINES)
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                     return@launch
@@ -605,6 +641,7 @@ class TerminalSessionManager @Inject constructor(
             onFinished = { finished ->
                 _tabs.value.firstOrNull { it.session === finished }?.let { target ->
                     target.runState = RunState.Finished(finished.exitStatus)
+                    commandRunningTabIds.remove(target.id)
                     outputChannels.remove(target.id)?.close()
                     bumpRevision()
                     FileLogger.i(TAG, "终端标签 ${target.id} 会话结束 exit=${finished.exitStatus}")
@@ -651,8 +688,25 @@ class TerminalSessionManager @Inject constructor(
         FileLogger.i(TAG, "后台保活 Service 已停止")
     }
 
+    /**
+     * 向后台标签发输入时标记命令运行中并（重新）登记保活 owner。
+     * 命令已结束、shell 保活的标签复用发新命令靠此恢复保活；命令本就
+     * 在运行时登记幂等。手动输入的命令没有退出标记，保活持有到标签
+     * 关闭或 shell 退出为止。
+     */
+    private fun markBackgroundTabActive(tab: TerminalTab) {
+        if (!tab.isBackground) return
+        commandRunningTabIds.add(tab.id)
+        startKeepaliveService()
+    }
+
     private fun maybeStopKeepalive(closingTab: TerminalTab) {
-        if (closingTab.isBackground && _tabs.value.none { it.isBackground && it.runState is RunState.Running }) {
+        // 以「后台命令仍在运行」为准：notify=false 命令结束但 shell 保活的
+        // 标签 runState 仍为 Running，不应继续持有 owner。
+        if (closingTab.isBackground && _tabs.value.none {
+                it.isBackground && it.runState is RunState.Running && it.id in commandRunningTabIds
+            }
+        ) {
             stopKeepaliveService()
         }
     }

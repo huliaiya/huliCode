@@ -30,6 +30,10 @@ class RemoteWatchException(val code: String, message: String) : Exception(messag
  * 同一个远端根（路径 + 是否递归）只保留一个轮询任务，多个页面/订阅共享快照与批量结果；
  * 最后一个订阅离开后停止轮询，下次订阅重新建立基线。扫描失败（断网、部分目录读失败）
  * 不会替换基线，只等待下一轮；条目数/深度超限抛 [RemoteWatchException]。
+ *
+ * 轮询间隔自适应退避省电：成功扫描无变化时按 2s → 5s → 10s → 20s 逐档拉长并封顶
+ * （以注入的 [pollIntervalMs] 为快速档按比例缩放）；有变化、建立基线或新订阅加入时
+ * 立即重置回快速档，插件热重载等变化的感知延迟不被退避拖长。
  */
 @Singleton
 class RemoteFileWatchHub internal constructor(
@@ -91,12 +95,21 @@ class RemoteFileWatchHub internal constructor(
         private var job: Job? = null
         private var previous: Map<String, String>? = null
 
+        /** 当前轮询间隔（[lock] 保护）：无变化逐档退避，变化/新订阅重置回快速档。 */
+        private var currentIntervalMs: Long = pollIntervalMs
+
+        /** 新订阅要求重置快速档；由 poll 在本轮扫描后消费，避免与退避计算竞态互相覆盖。 */
+        private var intervalResetPending = false
+
         @Volatile
         private var closed = false
 
         fun subscribe(subscriber: Subscriber): Boolean = synchronized(lock) {
             if (closed) return false
             subscribers.add(subscriber)
+            // 订阅开始/新订阅加入：重置快速档，trigger 同时唤醒等待立即补扫一轮。
+            currentIntervalMs = pollIntervalMs
+            intervalResetPending = true
             if (job?.isActive != true) {
                 previous = null
                 job = scope.launch { poll() }
@@ -137,21 +150,47 @@ class RemoteFileWatchHub internal constructor(
                     null
                 }
 
+                var changed = false
+                var baselineEstablished = false
                 if (snapshot != null) {
                     val before = previous
                     previous = snapshot
+                    baselineEstablished = before == null
                     val batch = if (before == null) {
                         FileChangeBatch(emptyList())
                     } else {
                         changesBetween(before, snapshot)
                     }
+                    changed = batch.changes.isNotEmpty() || batch.truncated
                     synchronized(lock) {
                         if (!closed) subscribers.forEach { it.onScan(batch) }
                     }
                 }
 
-                withTimeoutOrNull(pollIntervalMs) { trigger.receive() }
+                // 退避判定：新订阅重置优先；基线/有变化回快速档；成功无变化升一档；
+                // 扫描失败保持当前档（不因断网拉长恢复感知，也不回快速档空转耗电）。
+                val waitMs = synchronized(lock) {
+                    currentIntervalMs = when {
+                        intervalResetPending -> pollIntervalMs
+                        baselineEstablished || changed -> pollIntervalMs
+                        snapshot != null -> nextBackoffIntervalMs(currentIntervalMs)
+                        else -> currentIntervalMs
+                    }
+                    intervalResetPending = false
+                    currentIntervalMs
+                }
+                withTimeoutOrNull(waitMs) { trigger.receive() }
             }
+        }
+
+        /**
+         * 无变化时的下一档间隔：以快速档 [pollIntervalMs] 为基准 1x → 2.5x → 5x → 10x 封顶，
+         * 生产快速档 2000ms 时即 2s → 5s → 10s → 20s。
+         */
+        private fun nextBackoffIntervalMs(currentMs: Long): Long = when {
+            currentMs < pollIntervalMs * 5 / 2 -> pollIntervalMs * 5 / 2
+            currentMs < pollIntervalMs * 5 -> pollIntervalMs * 5
+            else -> pollIntervalMs * 10
         }
 
         private fun fail(error: Throwable) {
@@ -234,6 +273,7 @@ class RemoteFileWatchHub internal constructor(
     }
 
     private companion object {
+        /** 快速档轮询间隔；无变化时由此退避至 5s/10s/20s 封顶（见 Watch.nextBackoffIntervalMs）。 */
         const val POLL_INTERVAL_MS = 2000L
         const val MAX_SNAPSHOT_ENTRIES = 4096
         const val MAX_RECURSIVE_DEPTH = 8

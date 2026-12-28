@@ -19,9 +19,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.nio.file.Files
 import com.hulicode.feature.execution.domain.RemoteAuth
@@ -40,6 +42,10 @@ class SyncEngine(
     companion object {
         private const val TAG = "SyncEngine"
         private const val PING_INTERVAL_MS = 15_000L
+
+        /** 空闲超过该窗口后探活降频；窗口内有同步活动维持 [PING_INTERVAL_MS]。 */
+        private const val PING_ACTIVE_WINDOW_MS = 60_000L
+        private const val PING_IDLE_INTERVAL_MS = 90_000L
         private const val RECONNECT_BASE_MS = 5_000L
         private const val RECONNECT_MAX_MS = 60_000L
         private const val FILE_SYNC_DELAY_MS = 50L
@@ -149,6 +155,17 @@ class SyncEngine(
     /** 相对挂载根路径 → 上次成功同步的指纹；用于跳过未变文件。 */
     private val fingerprints = java.util.concurrent.ConcurrentHashMap<String, FileFingerprint>()
 
+    /**
+     * 最近一次同步活动时刻（文件变更投递、增量批次、全量同步）；探活据此分档：
+     * 60 秒内有活动每 15 秒探活，空闲后拉长到 90 秒。初值取构造时刻，
+     * 新挂载首分钟维持高频探活。做成 StateFlow 是为了空闲等待能被新活动立即唤醒。
+     */
+    private val lastSyncActivityAtMs = MutableStateFlow(System.currentTimeMillis())
+
+    private fun markSyncActivity() {
+        lastSyncActivityAtMs.value = System.currentTimeMillis()
+    }
+
     private val _connectionState = MutableStateFlow(SyncConnectionState.CONNECTED)
     /** 连接健康度：探活失败进 RECONNECTING，重连成功回 CONNECTED，供 UI 展示。 */
     val connectionState: StateFlow<SyncConnectionState> = _connectionState.asStateFlow()
@@ -183,9 +200,11 @@ class SyncEngine(
                 }
 
                 // 按顺序处理批次
+                markSyncActivity()
                 for (localPath in batch) {
                     handleLocalChange(localPath)
                 }
+                markSyncActivity()
                 saveIndex()
 
                 // 如果达到批次上限，说明可能正处于大量修改阶段，短暂延迟让服务器缓冲一下
@@ -196,10 +215,21 @@ class SyncEngine(
         }
 
         // 断线自动重连 supervisor：定期探活，断开则按退避重连。
+        // 探活是网络往返：活跃期 15 秒一探，空闲超 60 秒降到 90 秒一探，
+        // 空闲等待中出现同步活动立即唤醒、恢复活跃档（下一轮 15 秒后探活）。
         scope.launch {
             var backoffMs = RECONNECT_BASE_MS
             while (isActive) {
-                delay(PING_INTERVAL_MS)
+                val activityBaseline = lastSyncActivityAtMs.value
+                if (System.currentTimeMillis() - activityBaseline < PING_ACTIVE_WINDOW_MS) {
+                    delay(PING_INTERVAL_MS)
+                } else {
+                    withTimeoutOrNull(PING_IDLE_INTERVAL_MS) {
+                        lastSyncActivityAtMs.first { it != activityBaseline }
+                    }
+                    // 被新活动唤醒：不立即探活（活动本身即在用连接），回循环走活跃档间隔。
+                    if (lastSyncActivityAtMs.value != activityBaseline) continue
+                }
                 if (!syncClient.ping()) {
                     FileLogger.w(TAG, "Sync: 连接已断开（${connection.name}），开始自动重连")
                     _connectionState.value = SyncConnectionState.RECONNECTING
@@ -360,6 +390,7 @@ class SyncEngine(
      */
     fun enqueueLocalChange(localPath: String) {
         if (relUnder(localPath, mount.localMountPath) == null) return
+        markSyncActivity()
         if (syncChannel.trySend(localPath).isFailure) {
             // Queue full: do not silently drop; schedule a full upload for reconciliation.
             scope.launch { runCatching { uploadWorkspace() } }
@@ -430,10 +461,12 @@ class SyncEngine(
     }
 
     private suspend fun runFullSync(block: suspend () -> Unit) {
+        markSyncActivity()
         val operation = scope.async { block() }
         try {
             operation.await()
         } finally {
+            markSyncActivity()
             operation.cancel()
         }
     }

@@ -1812,7 +1812,9 @@ class ImBridgeManager @Inject constructor(
         val tracker = BridgeStreamTracker(includeReasoning = isOwner, includeToolArgs = isOwner)
         val initial = awaitRunStart(sessionId)
         if (initial?.running == true) {
-            val interval = config.streamIntervalMs.coerceIn(800, 1500).toLong()
+            // 尊重用户配置：默认 2500、合法范围 1000-10000，见 BridgeConfig.sanitized。
+            // 此前钳到 800-1500 使配置恒被压到 1500，进度刷新比用户设定更频、更耗电。
+            val interval = config.streamIntervalMs.coerceIn(1000, 10000).toLong()
             while (true) {
                 delay(interval)
                 flushStreamProgress(account, message, sessionId, startCursor, tracker)

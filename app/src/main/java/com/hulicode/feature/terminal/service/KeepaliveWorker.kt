@@ -40,8 +40,13 @@ class KeepaliveWorker @AssistedInject constructor(
 
     companion object {
         private const val UNIQUE_NAME = "keepalive-check"
-        /** WorkManager 允许的最小周期。 */
-        private const val PERIOD_MINUTES = 15L
+        /**
+         * 周期兜底间隔 30 分钟（WorkManager 最小允许 15 分钟）。
+         * 常驻保活无 owner 时不再持唤醒锁，兜底拉起的及时性要求降低；
+         * 服务被杀后最迟约一个周期（另加系统调度延迟）拉回，换取更少唤醒。
+         * 已调度任务在下次 schedule 调用时以 UPDATE 策略换成新周期。
+         */
+        private const val PERIOD_MINUTES = 30L
 
         /** 调度周期兜底任务（幂等）。保活开关开启时调用。 */
         fun schedule(context: Context) {
