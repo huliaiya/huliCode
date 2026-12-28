@@ -11,7 +11,7 @@ Worker 不记录任何 code/token 日志。
 - `POST /gitee/intent`，JSON：`{"secret_hash": "<本机一次性秘密的 SHA-256>", "state_hash": "<授权 state 的 SHA-256，授权码流程必填>"}`，返回 `{"intent_id": "...", "expires_in": 600}`；意图 10 分钟过期、只能消费一次（消费即删行），只存哈希；登记有同 IP（代换口 2 倍）+ 全局限流，未过期意图全局上限 10000，过期/已用行登记与定期清理时删除。授权码代换的意图必须绑定 `state_hash`：登记时没带 `state_hash` 的意图不能换 code（只可用于 refresh 的无 state 流程），`local_secret` 至少 32 位且字符多样（App 为 32 字节随机 base64url）。
 - `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback", "state": "...", "intent_id": "...", "local_secret": "..."}`；Worker 先过限流、再校验秘密/state 摘要与登记意图一致并消费意图后才代换（被限流拒绝不烧意图），无秘密或不符返回 403。
 - `POST /gitee/refresh`，JSON：`{"refresh_token": "...", "intent_id": "...", "local_secret": "..."}`，同样必须先登记意图。
-- `GET /health`：`{ok, rate_backend, d1_required, legacy_exchange_allowed, turnstile}`，部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`、`legacy_exchange_allowed` 应为 `false`）
+- `GET /health`：`{ok, ready, rate_backend, d1_required, legacy_exchange_allowed, turnstile, warnings}`；`warnings` 非空时 `ok`/`ready=false` 且返回 503（legacy 过渡期有意开启时亦然，代换口本身不受影响），部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`、`legacy_exchange_allowed` 应为 `false`、`warnings=[]`）
 
 **设计残留（明示，架构级）**：本机恶意应用抢占回环端口窃取 code 时没有 App 的一次性秘密，
 无法直接经代换口换 token。但意图登记本身无鉴权，攻击者窃取后自行登记新意图（自选秘密）仍可代换——

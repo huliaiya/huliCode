@@ -8,7 +8,16 @@ interface RemoteSyncClient {
     suspend fun connect(host: String, port: Int, username: String, auth: RemoteAuth)
     suspend fun disconnect()
     suspend fun listFiles(remotePath: String): List<RemoteFileInfo>
-    suspend fun downloadFile(remotePath: String, localPath: String)
+    /**
+     * 下载到本地并返回实际落盘字节数。实现必须按实际读取计数封顶：
+     * 超过 [maxBytes] 立即中止、删除半成品并抛 [SyncLimitExceededException]，
+     * 绝不按服务端声明大小记账（恶意服务端可报小吐大填满磁盘）。
+     */
+    suspend fun downloadFile(
+        remotePath: String,
+        localPath: String,
+        maxBytes: Long = SyncLimits.MAX_FILE_BYTES
+    ): Long
     suspend fun uploadFile(localPath: String, remotePath: String)
     suspend fun createDirectory(remotePath: String)
     suspend fun delete(remotePath: String)
@@ -40,8 +49,59 @@ data class RemoteFileInfo(
 internal object SyncLimits {
     const val MAX_DEPTH = 32
     const val MAX_ENTRIES = 100_000
+
+    /** 单目录列表物化上限：超限抛错中止，防恶意服务端无界条目耗内存。 */
+    const val MAX_ENTRIES_PER_DIR = 10_000
     const val MAX_FILE_BYTES = 4L * 1024 * 1024 * 1024
     const val MAX_TOTAL_BYTES = 16L * 1024 * 1024 * 1024
+}
+
+/** 同步资源上限超限：必须中止整次同步，不得当单文件失败继续下载。 */
+internal class SyncLimitExceededException(message: String) : java.io.IOException(message)
+
+/** 单目录列表条数封顶（列表已由协议库物化时至少阻断下游递归/内存放大）。 */
+internal fun requireListingWithinCap(size: Int, path: String) {
+    if (size > SyncLimits.MAX_ENTRIES_PER_DIR) {
+        throw SyncLimitExceededException(
+            "远程目录条目数 $size 超过单目录上限 ${SyncLimits.MAX_ENTRIES_PER_DIR}，已中止: $path"
+        )
+    }
+}
+
+/**
+ * 下载落盘计数封顶流：实际写入超过 [maxBytes] 即抛
+ * [SyncLimitExceededException]，且超限字节不落盘。
+ */
+internal class BoundedDownloadOutputStream(
+    private val out: java.io.OutputStream,
+    private val maxBytes: Long,
+    private val name: String
+) : java.io.OutputStream() {
+    var bytesWritten: Long = 0
+        private set
+
+    private fun account(count: Int) {
+        if (count <= 0) return
+        if (bytesWritten + count > maxBytes) {
+            throw SyncLimitExceededException(
+                "下载实际字节数超过上限 $maxBytes 字节，已中止并删除半成品: $name"
+            )
+        }
+        bytesWritten += count
+    }
+
+    override fun write(b: Int) {
+        account(1)
+        out.write(b)
+    }
+
+    override fun write(buf: ByteArray, off: Int, len: Int) {
+        account(len)
+        out.write(buf, off, len)
+    }
+
+    override fun flush() = out.flush()
+    override fun close() = out.close()
 }
 
 /** 一次全量同步的条目/字节预算记账（非线程安全：同步递归为单协程顺序遍历）。 */
@@ -55,23 +115,56 @@ internal class SyncBudget(
 
     fun chargeEntry(depth: Int, name: String) {
         if (depth > SyncLimits.MAX_DEPTH) {
-            throw java.io.IOException("同步目录深度超过 ${SyncLimits.MAX_DEPTH} 层上限，已中止: $name")
+            throw SyncLimitExceededException("同步目录深度超过 ${SyncLimits.MAX_DEPTH} 层上限，已中止: $name")
         }
         if (++entries > maxEntries) {
-            throw java.io.IOException("同步条目数超过 $maxEntries 上限，已中止")
+            throw SyncLimitExceededException("同步条目数超过 $maxEntries 上限，已中止")
         }
     }
 
     fun chargeFile(size: Long, name: String) {
-        // size < 0 表示服务端未报告大小（FTP 常见）：不按 0 误杀，
-        // 条目/深度上限仍生效，总字节记账对此类文件不完整（残留）。
         if (size < 0) return
         if (size > maxFileBytes) {
-            throw java.io.IOException("文件大小 $size 超过单文件上限 $maxFileBytes 字节，已中止: $name")
+            throw SyncLimitExceededException("文件大小 $size 超过单文件上限 $maxFileBytes 字节，已中止: $name")
         }
         totalBytes += size
         if (totalBytes > maxTotalBytes) {
-            throw java.io.IOException("同步总字节数超过 $maxTotalBytes 上限，已中止")
+            throw SyncLimitExceededException("同步总字节数超过 $maxTotalBytes 上限，已中止")
+        }
+    }
+
+    /**
+     * 下载前按声明大小预检并返回本文件实际可下载的字节额度
+     * （单文件上限与总预算剩余取小）。声明大小只作预检、不记账：
+     * 恶意服务端报小吐大时由下载流按实际计数封顶到此额度，
+     * 下载成功后以 [chargeActualBytes] 按实际字节记账，避免双重计数。
+     */
+    fun downloadAllowance(declaredSize: Long, name: String): Long {
+        if (declaredSize > maxFileBytes) {
+            throw SyncLimitExceededException(
+                "文件声明大小 $declaredSize 超过单文件上限 $maxFileBytes 字节，已中止: $name"
+            )
+        }
+        val remaining = maxTotalBytes - totalBytes
+        if (remaining <= 0) {
+            throw SyncLimitExceededException("同步总字节数超过 $maxTotalBytes 上限，已中止")
+        }
+        if (declaredSize > remaining) {
+            throw SyncLimitExceededException("同步总字节数超过 $maxTotalBytes 上限，已中止: $name")
+        }
+        return minOf(maxFileBytes, remaining)
+    }
+
+    /** 下载成功后按实际落盘字节记账（与声明大小无关）。 */
+    fun chargeActualBytes(actualBytes: Long, name: String) {
+        if (actualBytes < 0 || actualBytes > maxFileBytes) {
+            throw SyncLimitExceededException(
+                "下载实际字节数 $actualBytes 超过单文件上限 $maxFileBytes 字节，已中止: $name"
+            )
+        }
+        totalBytes += actualBytes
+        if (totalBytes > maxTotalBytes) {
+            throw SyncLimitExceededException("同步总字节数超过 $maxTotalBytes 上限，已中止")
         }
     }
 }

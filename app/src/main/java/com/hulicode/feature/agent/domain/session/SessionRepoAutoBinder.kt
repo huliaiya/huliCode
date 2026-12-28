@@ -278,16 +278,21 @@ class SessionRepoAutoBinder @Inject constructor(
         val name = path.substringAfterLast('/').ifBlank { "repo" }
         // 新克隆/新建仓库的 .git/config 可能预置 filter/hooks 命令键：
         // add/commit 前先预检通配族，命令本身经 guard 覆盖单值键。
-        // 预检 fail-closed：扫描失败不等于无危险键，跳过初始提交。
+        // 预检 fail-closed：扫描异常/非零退出/超时/输出截断都不等于
+        // 无危险键，跳过初始提交。此前用无退出码的 runCommandSync
+        // （超时返回部分输出、长输出头尾截断），扫描失败或危险键
+        // 落在截断段时会被当成干净 config 继续 add/commit。
         val scan = runCatching {
-            commandEngine.runCommandSync(GitCommandGuard.configScanCommand(dashC), cwd, 10_000)
+            commandEngine.runCommandSyncUnbounded(
+                GitCommandGuard.configScanCommand(dashC), cwd, 10_000
+            )
         }.getOrNull()
-        if (scan == null) {
-            FileLogger.w(TAG, "仓库 config 预检扫描失败，跳过初始提交: $path")
-            return
-        }
-        if (GitCommandGuard.dangerousConfigKeys(scan).isNotEmpty()) {
-            FileLogger.w(TAG, "仓库 config 含危险命令键，跳过初始提交: $path")
+        if (scan == null ||
+            !RepoAutoBindScan.isConfigScanClean(
+                scan.exitCode, scan.outputTruncated, scan.output
+            )
+        ) {
+            FileLogger.w(TAG, "仓库 config 预检未通过，跳过初始提交: $path")
             return
         }
         commandEngine.runCommandSync(
@@ -351,6 +356,19 @@ internal object RepoAutoBindScan {
     /** pending 登记是否已过期（纯逻辑，供单测）。 */
     fun isPendingExpired(createdAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =
         nowMs - createdAtMs > ttlMs
+
+    /**
+     * 初始提交前 config 预检是否干净（纯逻辑，供单测）：fail-closed
+     * ——退出码非 0（含超时/异常的 null）、输出截断、或扫到危险
+     * 命令键都算不干净，调用方跳过初始提交。
+     */
+    fun isConfigScanClean(
+        exitCode: Int?,
+        outputTruncated: Boolean,
+        output: String
+    ): Boolean =
+        exitCode == 0 && !outputTruncated &&
+            GitCommandGuard.dangerousConfigKeys(output).isEmpty()
 
     /**
      * 新增仓库归因（纯逻辑，供单测）：工作区内新增优先且只认工作区内；

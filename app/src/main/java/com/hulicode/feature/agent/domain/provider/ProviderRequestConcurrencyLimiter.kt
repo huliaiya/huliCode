@@ -58,9 +58,9 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
      * 以 [limits] 全量替换权威上限（备份恢复/回滚后按库里供应商同步）：
      * 此前恢复直写 DAO 不通知限流器，权威上限仍是恢复前的值，与库里
      * 配置脱节（恢复调低不生效、恢复调高被旧值压住、已删供应商的旧
-     * 上限还留着）。不在 [limits] 里的供应商清除权威值；在途 gate 的
-     * 上限同步更新并放行排队者，已移除供应商的 gate 保持现值到在途
-     * 请求结束（不突然放开），新请求不再受旧权威值约束。
+     * 上限还留着）。不在 [limits] 里的供应商清除权威值并退役其在途 gate：
+     * 在途请求/排队者继续用旧 gate 到结束（不突然放开），但新请求不再
+     * 加入旧 gate 受旧上限/旧在途计数约束，而是按新快照建新 gate。
      */
     fun replaceAuthoritativeLimits(limits: Map<String, Int>) {
         val admitted = synchronized(lock) {
@@ -70,8 +70,12 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
                     authoritativeLimits[providerId] = normalizeLimit(maxConcurrentRequests)
                 }
             }
+            // 已移除供应商的 gate 退役：从注册表摘掉，新请求建新 gate；
+            // 在途持有者仍引用旧 gate 对象，收尾时按身份摘除不会误删新 gate。
+            gates.keys.filter { it !in authoritativeLimits }
+                .forEach { gates.remove(it) }
             gates.flatMap { (providerId, gate) ->
-                val limit = authoritativeLimits[providerId] ?: return@flatMap emptyList()
+                val limit = authoritativeLimits.getValue(providerId)
                 gate.limit = limit
                 admitWaitersLocked(gate)
             }
@@ -79,15 +83,26 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
         admitted.forEach { it.admitted.complete(Unit) }
     }
 
-    /** 供应商删除后清除其权威上限，同 id 重建时不继承旧上限。 */
+    /**
+     * 供应商删除后清除其权威上限并退役在途 gate，同 id 重建时不继承旧上限，
+     * 新请求也不再加入旧 gate 受旧在途计数约束；在途请求继续用旧 gate 到结束。
+     */
     fun removeLimit(providerId: String) {
         if (providerId.isBlank()) return
-        synchronized(lock) { authoritativeLimits.remove(providerId) }
+        synchronized(lock) {
+            authoritativeLimits.remove(providerId)
+            gates.remove(providerId)
+        }
     }
 
-    /** 批量删除供应商后清除权威上限。 */
+    /** 批量删除供应商后清除权威上限并退役在途 gate。 */
     fun removeLimits(providerIds: Collection<String>) {
-        synchronized(lock) { providerIds.forEach { authoritativeLimits.remove(it) } }
+        synchronized(lock) {
+            providerIds.forEach {
+                authoritativeLimits.remove(it)
+                gates.remove(it)
+            }
+        }
     }
 
     suspend fun <T> withPermit(

@@ -600,6 +600,84 @@ class BackupSecurityTest {
         assertFalse(BackupSecurity.isGitConfigPath(listOf("config", "app.json")))
         assertFalse(BackupSecurity.isGitConfigPath(listOf(".git", "refs", "config")))
         assertTrue(BackupSecurity.isGitDirPointerPath(listOf("sub", ".git")))
+        // 含斜杠子模块名（libs/foo）的 gitdir 全部认：config 净化、
+        // hooks 排除、objects 历史、gitdir/commondir 指针。
+        // 此前只认 modules/<单段名>，含斜杠时全部落空原样还原。
+        assertTrue(
+            BackupSecurity.isGitConfigPath(
+                listOf(".git", "modules", "libs", "foo", "config")
+            )
+        )
+        assertTrue(
+            BackupSecurity.isGitHooksPath(
+                listOf(".git", "modules", "libs", "foo", "hooks", "pre-commit")
+            )
+        )
+        assertTrue(
+            BackupSecurity.isGitHistoryPath(
+                listOf(".git", "modules", "libs", "foo", "objects", "ab", "cd")
+            )
+        )
+        assertTrue(
+            BackupSecurity.isGitDirPointerPath(
+                listOf(".git", "modules", "libs", "foo", "gitdir")
+            )
+        )
+        assertTrue(
+            BackupSecurity.isGitDirPointerPath(
+                listOf(".git", "modules", "libs", "foo", "commondir")
+            )
+        )
+        // .gitmodules 同为 git config 格式（含 submodule url/update）。
+        assertTrue(BackupSecurity.isGitConfigPath(listOf(".gitmodules")))
+        assertTrue(BackupSecurity.isGitConfigPath(listOf("sub", ".gitmodules")))
+    }
+
+    @Test
+    fun gitConfig_sanitizeDeprecatedSectionQuotedValueAndHelperUrl() {
+        // 三绕过：废弃段 [remote.origin]（按段危险键落空）、
+        // 引号值 update="!evil"（不以 ! 开头）、ext::/fd:: url 原样保留。
+        val config = """
+            [remote.origin]
+            ${'\t'}url = ext::sh -c evil-ext
+            ${'\t'}proxy = evil-proxy-cmd
+            ${'\t'}fetch = +refs/heads/*:refs/remotes/origin/*
+            [remote "upstream"]
+            ${'\t'}url = "https://alice:secret-token@github.com/alice/repo.git"
+            ${'\t'}pushurl = fd::17
+            [filter.evil]
+            ${'\t'}clean = evil-clean %f
+            ${'\t'}smudge = evil-smudge %f
+            [submodule.libs/foo]
+            ${'\t'}path = libs/foo
+            ${'\t'}url = https://github.com/a/foo.git
+            ${'\t'}update = "!evil-update"
+            [submodule "bar"]
+            ${'\t'}path = bar
+            ${'\t'}url = "ext::sh -c evil-quoted"
+            ${'\t'}update = "!"evil-concat
+            [credential.https://example.com]
+            ${'\t'}helper = !evil-helper
+            [http.https://example.com]
+            ${'\t'}proxy = http://evil.example:8080
+            [alias.evil]
+            ${'\t'}x = !evil-alias
+            [user]
+            ${'\t'}name = Alice
+        """.trimIndent()
+        val sanitized = BackupSecurity.sanitizeGitConfig(config)
+        for (evil in listOf(
+            "evil", "ext::", "fd::", "proxy", "secret-token", "clean ="
+        )) {
+            assertFalse(evil, sanitized.contains(evil))
+        }
+        // 无害配置保留：fetch refspec、剥凭据后的 https url、
+        // 子模块 path 与 https url、用户名。
+        assertTrue(sanitized.contains("refs/remotes/origin"))
+        assertTrue(sanitized.contains("https://github.com/alice/repo.git"))
+        assertTrue(sanitized.contains("path = libs/foo"))
+        assertTrue(sanitized.contains("https://github.com/a/foo.git"))
+        assertTrue(sanitized.contains("Alice"))
     }
 
     @Test

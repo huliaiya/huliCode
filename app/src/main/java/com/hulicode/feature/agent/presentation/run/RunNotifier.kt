@@ -394,6 +394,38 @@ class RunNotifier @Inject constructor(
         }
     }
 
+    /**
+     * 一轮在后台被中断（非用户主动停止的取消）时弹系统通知（跳过子代理会话）。
+     * 此前取消路径不发任何通知，退后台被系统/链路中断后用户无从知晓；
+     * 正在前台看该会话时不弹，用户主动停止由调用方过滤、不进这里。
+     */
+    fun notifyRunInterrupted(sessionId: String, userRequest: String) {
+        scope.launch {
+            val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull()
+            if (session?.parentId != null) return@launch
+            val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
+                ?: context.getString(R.string.chat_default_session_title)
+            agentFloatingWindowManager.showTransient(
+                sessionId, title,
+                context.getString(R.string.agent_failed_notification_title),
+                FloatingStatusKind.ERROR
+            )
+            if (shouldNotifyResult(sessionId) && agentNotificationPreferences.isSoundEnabled()) {
+                showResultNotification(
+                    sessionId = sessionId,
+                    title = context.getString(R.string.agent_failed_notification_title),
+                    body = context.getString(R.string.agent_interrupted_notification_body, title)
+                )
+            }
+            runCatching {
+                agentPushNotifier.notifyAgentFailed(
+                    title, userRequest,
+                    context.getString(R.string.agent_interrupted_notification_body, title)
+                )
+            }.onFailure { FileLogger.w(TAG, "发送中断消息推送失败", it) }
+        }
+    }
+
     private fun approvalSessionIds(): Flow<Set<String>> = combine(
         toolPermissionManager.awaitingSessionIds,
         askUserQuestionManager.pendingQuestion,

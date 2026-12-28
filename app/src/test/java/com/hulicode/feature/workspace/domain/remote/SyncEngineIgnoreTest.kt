@@ -165,8 +165,9 @@ class SyncEngineIgnoreTest {
         override suspend fun disconnect() = Unit
         override suspend fun listFiles(remotePath: String): List<RemoteFileInfo> =
             remoteFiles[remotePath] ?: emptyList()
-        override suspend fun downloadFile(remotePath: String, localPath: String) {
+        override suspend fun downloadFile(remotePath: String, localPath: String, maxBytes: Long): Long {
             downloaded += remotePath
+            return 0L
         }
         override suspend fun uploadFile(localPath: String, remotePath: String) {
             if (remotePath == rejectedUpload) throw RemoteFileRejectedException("rejected")

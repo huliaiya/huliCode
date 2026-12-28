@@ -202,6 +202,8 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
             backoff = retryBackoff,
             gatewayStageRetries = gatewayStageRetries,
             alreadyUsedRetries = alreadyUsedRetries,
+            alreadyUsedPostContentResends = alreadyUsedPostContentResends,
+            onPostContentResend = { alreadyUsedPostContentResends++ },
             onKeyFailure = { e, canRetry ->
                 val outcome = switchKeyOnFailure(e, triedKeys)
                 if (outcome != null && canRetry) {

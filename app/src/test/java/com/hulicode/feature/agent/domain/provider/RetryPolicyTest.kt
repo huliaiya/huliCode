@@ -275,6 +275,81 @@ class RetryPolicyTest {
     }
 
     @Test
+    fun partialContentResendLimit_isWholeRoundAcrossStages() = runTest {
+        // 第一阶段已吐字重发用满限次后成功；管线纠正进入第二阶段时计数
+        // 续起不清零，第二阶段再已吐字断流不再重发（整轮限次）。
+        var usedPostContentResends = 0
+        var firstStageRequests = 0
+        streamWithStaircaseRetry(
+            maxRetries = 1000,
+            backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+            alreadyUsedPostContentResends = usedPostContentResends,
+            onPostContentResend = { usedPostContentResends++ },
+            attemptOnce = { onContent ->
+                firstStageRequests++
+                onContent()
+                if (firstStageRequests <= POST_CONTENT_RESEND_LIMIT) {
+                    throw IOException("Connection reset")
+                }
+            },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(POST_CONTENT_RESEND_LIMIT, usedPostContentResends)
+
+        var secondStageRequests = 0
+        try {
+            streamWithStaircaseRetry(
+                maxRetries = 1000,
+                backoff = RetryBackoff(baseDelayMs = 1, maxDelayMs = 1),
+                alreadyUsedRetries = usedPostContentResends,
+                alreadyUsedPostContentResends = usedPostContentResends,
+                onPostContentResend = { usedPostContentResends++ },
+                attemptOnce = { onContent ->
+                    secondStageRequests++
+                    onContent()
+                    throw IOException("Connection reset")
+                },
+                jitterRandom = { 0.0 }
+            )
+            org.junit.Assert.fail("Expected IOException")
+        } catch (_: IOException) {
+            assertEquals(1, secondStageRequests)
+        }
+    }
+
+    @Test
+    fun eofSubstringDoesNotCountAsDisconnect_butWholeWordDoes() {
+        assertFalse(isPostContentResendable(IOException("thereof"), recentlyBackgrounded = false))
+        assertTrue(isPostContentResendable(IOException("unexpected EOF"), recentlyBackgrounded = false))
+        assertEquals(RetryErrorKind.NETWORK, IOException("thereof").toRetryErrorInfo().kind)
+        assertEquals(
+            RetryErrorKind.CONNECTION_RESET,
+            IOException("unexpected eof").toRetryErrorInfo().kind
+        )
+    }
+
+    @Test
+    fun plain402WithRateLimitText_isDeterministicNotRateLimit() {
+        val error = IllegalStateException("rate limit", httpError(402))
+        assertFalse(isRateLimitError(error))
+        assertTrue(isDeterministicClientError(error))
+    }
+
+    @Test
+    fun networkStatusColdStart_countsAsBackgroundUntilForegroundSignal() {
+        NetworkStatus.resetToColdStartForTest()
+        try {
+            assertTrue(NetworkStatus.isInBackground)
+            assertTrue(NetworkStatus.wasRecentlyBackgrounded())
+            NetworkStatus.updateBackground(false)
+            assertFalse(NetworkStatus.isInBackground)
+            assertFalse(NetworkStatus.wasRecentlyBackgrounded())
+        } finally {
+            NetworkStatus.clearBackgroundHistory()
+        }
+    }
+
+    @Test
     fun partialContentGenericIo_foregroundDoesNotResend_backgroundRecovers() = runTest {
         // 前台收紧：泛化 IOException（无重置文案）不算真传输层断流，不重发。
         NetworkStatus.clearBackgroundHistory()

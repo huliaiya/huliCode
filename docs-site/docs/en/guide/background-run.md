@@ -20,7 +20,7 @@ Long use drains more battery; better plugged in.
 
 ## Agent Completion Notifications
 
-On by default. With the app in background, AI completing a round or interrupting abnormally (errors, loop-judging interrupts, retry exhaustion, etc.) pops a system notification naming the session and result; tap to go straight to that session. Multiple sessions each get their own notification, never overwriting.
+On by default. With the app in background, AI completing a round or interrupting abnormally (errors, loop-judging interrupts, retry exhaustion, being interrupted by the system or network while backgrounded, etc.) pops a system notification naming the session and result; tap to go straight to that session. Multiple sessions each get their own notification, never overwriting. Cancelling on purpose yourself (tapping stop, deleting the session) does not post an interruption notification.
 
 No pop while viewing that session in foreground; viewing another session still reminds. Needs system notification permission; without it, enabling the switch under "Settings → Permissions & background → Background running" guides authorization.
 

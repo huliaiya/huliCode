@@ -42,12 +42,31 @@ internal fun approvalShouldAlert(previousKeys: Set<String>, currentKeys: Set<Str
 internal const val APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS = 1200
 
 /**
- * 折叠态放行预算（字符）：通知按钮在未展开（折叠/横幅）时就可点，
- * 而折叠态只露出头一两行。1200 字预算只保证展开后看得全，挡不住
- * 未展开盲批；故放行按钮另按此小得多的预算判定，正文超过它一律
- * 不挂允许/批准/选项按钮，用户点通知进 App 看全文后处理。
+ * 折叠态放行预算（显示宽度，CJK 等宽字计 2、其余计 1）：通知按钮在
+ * 未展开（折叠/横幅）时就可点，而折叠态正文只露出约两行（每行约
+ * 22 个汉字 / 44 个拉丁字符）。旧 160 字预算按汉字算约七行，尾部
+ * 仍可盲批；故收紧到约两行宽度（88），并另限行数（见
+ * [APPROVAL_NOTIFICATION_FOLDED_ALLOW_MAX_LINES]），超过一律不挂
+ * 允许/批准/选项按钮，用户点通知进 App 看全文后处理。
  */
-internal const val APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_CHARS = 160
+internal const val APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_WIDTH = 88
+
+/** 折叠态放行行数上限：标题行+摘要+两行详情/选项，更多行折叠态看不到。 */
+internal const val APPROVAL_NOTIFICATION_FOLDED_ALLOW_MAX_LINES = 4
+
+/** 正文显示宽度：CJK/全角计 2，换行不计（行数另行判定）。 */
+internal fun approvalNotificationDisplayWidth(body: String): Int =
+    body.sumOf { ch ->
+        when {
+            ch == '\n' -> 0
+            ch.code >= 0x1100 && (
+                ch.code <= 0x115F || ch.code in 0x2E80..0xA4CF ||
+                    ch.code in 0xAC00..0xD7A3 || ch.code in 0xF900..0xFAFF ||
+                    ch.code in 0xFE30..0xFE6F || ch.code in 0xFF00..0xFF60
+                ) -> 2
+            else -> 1
+        }
+    }
 
 /** 审批通知按钮决策（纯逻辑，供单测）。 */
 internal data class ApprovalNotificationDecision(
@@ -67,10 +86,12 @@ internal data class ApprovalNotificationDecision(
  */
 internal fun approvalNotificationDecision(
     requiresInAppConfirmation: Boolean,
-    bodyChars: Int
+    body: String
 ): ApprovalNotificationDecision {
-    val truncated = bodyChars > APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS
-    val foldedTooLong = bodyChars > APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_CHARS
+    val truncated = body.length > APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS
+    val foldedTooLong =
+        approvalNotificationDisplayWidth(body) > APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_WIDTH ||
+            body.count { it == '\n' } + 1 > APPROVAL_NOTIFICATION_FOLDED_ALLOW_MAX_LINES
     return ApprovalNotificationDecision(
         truncated = truncated,
         foldedTooLong = foldedTooLong,
@@ -129,7 +150,7 @@ internal fun approvalAllowRecheck(
     item: AgentApprovalNotificationManager.PendingApproval?
 ): Boolean = item != null && approvalNotificationDecision(
     requiresInAppConfirmation = item.requiresInAppConfirmation,
-    bodyChars = approvalNotificationBodyText(item).length
+    body = approvalNotificationBodyText(item)
 ).allowActionVisible
 
 /**
@@ -324,7 +345,7 @@ class AgentApprovalNotificationManager @Inject constructor(
             val fullBody = approvalNotificationBodyText(item)
             val decision = approvalNotificationDecision(
                 requiresInAppConfirmation = item.requiresInAppConfirmation,
-                bodyChars = fullBody.length
+                body = fullBody
             )
             val body = buildString {
                 if (decision.truncated) {

@@ -34,8 +34,11 @@ class RepoDataFetcher(
     private val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
     /**
      * 双节点互证：首个成功节点的内容不再直接采信落盘（镜像投毒时首成功
-     * 即毒化缓存 12h）。须两个不同主机返回一致内容、或 GitHub 源站本身
-     * 成功，才写磁盘缓存；只有一个镜像成功时只用不落盘。
+     * 即毒化缓存 12h）。须两个不同运营方返回一致内容（jsDelivr 的
+     * fastly/cdn/gcore 子域同属一个运营方，互证只算一票）、或 GitHub
+     * 源站本身成功，才写磁盘缓存；只有单个运营方（哪怕多个子域一致）
+     * 成功时降级为只用不落盘：不写缓存、不刷 ETag/缓存时间，下次仍
+     * 重新对账，毒化不了 12h 缓存。
      */
     private val requireCorroboration: Boolean = false
 ) {
@@ -148,9 +151,10 @@ class RepoDataFetcher(
                                         finalHost, body, response.header("ETag")?.trim(),
                                         notModified = false
                                     )
-                                    // 已有两节点一致即可提前结束，不必等全部节点。
+                                    // 已有两运营方一致即可提前结束，不必等全部节点；
+                                    // 同运营方子域一致不算互证，须继续等源站/异运营方。
                                     if (successes.groupBy { it.body }.values.any { group ->
-                                            group.map { it.host }.distinct().size >= 2
+                                            group.map { operatorOf(it.host) }.distinct().size >= 2
                                         }) {
                                         return@withContext finishCorroborated(
                                             successes, cacheFile, etagFile, now, cachedContent
@@ -224,7 +228,10 @@ class RepoDataFetcher(
                 persistCache(cacheFile, etagFile, chosen.body, chosen.etag)
             }
         } else {
-            FileLogger.w(TAG, "仅单个镜像节点成功且未经互证，本次使用但不落盘缓存: host=${chosen.host}")
+            FileLogger.w(
+                TAG,
+                "仅单个运营方成功且未经源站/异运营方互证，本次降级使用但不落盘缓存: host=${chosen.host}"
+            )
         }
         return FetchResult.Success(chosen.body, fromCache = chosen.notModified)
     }
@@ -321,23 +328,44 @@ class RepoDataFetcher(
         )
 
         /**
+         * 节点所属运营方（信任域）：GitHub 源站、jsDelivr（全部子域同属
+         * 一个运营方，被投毒/劫持时可同时返回一致的坏内容，只算一票）、
+         * 其余主机（用户显式配置的镜像）各自按主机计。
+         */
+        internal fun operatorOf(host: String): String {
+            val h = host.lowercase()
+            return when {
+                h == "raw.githubusercontent.com" -> "github-source"
+                h == "jsdelivr.net" || h.endsWith(".jsdelivr.net") -> "jsdelivr"
+                else -> h
+            }
+        }
+
+        /**
          * 互证选定：返回 (选中下标, 是否可落盘缓存)。
-         * 两节点内容一致 → 选该组（并列时优先含 GitHub 源站的组）可落盘；
-         * 无一致组但源站成功 → 选源站可落盘；仅单个镜像成功 → 可用但不落盘。
+         * 两运营方内容一致 → 选该组（并列时优先含 GitHub 源站的组）可落盘；
+         * 无一致组但源站成功 → 选源站可落盘；仅单个运营方成功（哪怕多个
+         * jsDelivr 子域一致）→ 降级可用但不落盘。
          */
         internal fun corroborationChoice(hostsBodies: List<Pair<String, String>>): Pair<Int, Boolean>? {
             if (hostsBodies.isEmpty()) return null
             val groups = hostsBodies.indices.groupBy { hostsBodies[it].second }
             val corroborated = groups.values.filter { group ->
-                group.map { hostsBodies[it].first }.distinct().size >= 2
+                group.map { operatorOf(hostsBodies[it].first) }.distinct().size >= 2
             }
             if (corroborated.isNotEmpty()) {
                 val best = corroborated.maxWithOrNull(
-                    compareBy<List<Int>> { it.size }
+                    compareBy<List<Int>> { group ->
+                        group.map { operatorOf(hostsBodies[it].first) }.distinct().size
+                    }
                         .thenBy { group -> group.any { hostsBodies[it].first == "raw.githubusercontent.com" } }
                         .thenBy { -it.first() }
                 )!!
-                return best.first() to true
+                // 优先选组内源站那票（其 ETag 与源站口径一致）。
+                val chosen = best.firstOrNull {
+                    hostsBodies[it].first == "raw.githubusercontent.com"
+                } ?: best.first()
+                return chosen to true
             }
             val rawIndex = hostsBodies.indexOfFirst { it.first == "raw.githubusercontent.com" }
             if (rawIndex >= 0) return rawIndex to true

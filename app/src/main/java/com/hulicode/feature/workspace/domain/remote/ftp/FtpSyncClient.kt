@@ -5,7 +5,11 @@ import com.hulicode.feature.execution.domain.RemoteAuth
 import com.hulicode.feature.workspace.domain.remote.RemoteFileInfo
 import com.hulicode.feature.workspace.domain.remote.RemoteFileRejectedException
 import com.hulicode.feature.workspace.domain.remote.RemoteSyncClient
+import com.hulicode.feature.workspace.domain.remote.BoundedDownloadOutputStream
 import com.hulicode.feature.workspace.domain.remote.SyncBudget
+import com.hulicode.feature.workspace.domain.remote.SyncLimitExceededException
+import com.hulicode.feature.workspace.domain.remote.SyncLimits
+import com.hulicode.feature.workspace.domain.remote.requireListingWithinCap
 import com.hulicode.feature.workspace.domain.remote.isSafeRemoteChildName
 import com.hulicode.feature.workspace.domain.remote.openLocalUpload
 import com.hulicode.feature.workspace.domain.remote.replaceDownloadedFile
@@ -81,45 +85,71 @@ class FtpSyncClient(
             throw IllegalArgumentException("FTP only supports Password authentication")
         }
         // 明文 FTP 会把口令与文件内容裸奔在网络上：优先显式 FTPS
-        // （AUTH TLS + PROT P 数据通道加密）；服务器不支持 TLS 时仅允许
-        // 回环/局域网地址明文回落，且须用户事先明确确认；公网直接拒绝。
+        // （AUTH TLS + PROT P 数据通道加密）。降级口径严格区分：
+        // - 只有服务器对 AUTH TLS 给出明确拒绝回复（4xx/5xx、无 TLS
+        //   握手发生）才算「不支持 FTPS」，且仅回环/局域网 + 用户已确认
+        //   才允许明文；
+        // - 证书链校验失败、主机名不匹配、PBSZ/PROT 失败、握手/连接
+        //   异常一律硬失败，绝不降级——否则中间人只要破坏 TLS 握手或
+        //   递一张坏证书，就能把已确认的局域网连接静默打回明文窃口令。
         val tlsClient = FTPSClient(false)
         // commons-net 默认信任管理器可能全接受：显式用系统 CA 校验证书链；
-        // 同时捕获叶子证书，AUTH TLS 后做 SAN/CN 主机名校验——只验链不验
-        // 主机名时，任意域名的有效证书都能中间人骗口令与文件。
+        // 信任管理器绑定连接目标主机名，控制与数据通道每次握手都验
+        // SAN/CN——只验链不验主机名时任意域名的有效证书都能中间人，
+        // 只验控制通道时数据通道可被换证劫持窃听/篡改文件。
         val capturing = CapturingTrustManager(
-            TrustManagerUtils.getValidateServerCertificateTrustManager()
+            TrustManagerUtils.getValidateServerCertificateTrustManager(),
+            expectedHost = host
         )
         tlsClient.setTrustManager(capturing)
         configureClient(tlsClient)
         var tlsEstablished = false
+        var authExplicitlyRefused = false
         try {
             tlsClient.connect(host, port)
-            if (FTPReply.isPositiveCompletion(tlsClient.replyCode) &&
-                runCatching { FTPReply.isPositiveCompletion(tlsClient.execAUTH("TLS")) }.getOrDefault(false)
-            ) {
-                // 主机名校验必须在 PBSZ/PROT 与 login 之前：不匹配即断开
-                // 硬失败，绝不降级明文（见 FtpsHostnameMismatchException）。
+            if (!FTPReply.isPositiveCompletion(tlsClient.replyCode)) {
+                throw IOException(
+                    "FTP 服务器拒绝连接: reply=${tlsClient.replyCode} ${tlsClient.replyString.trim()}"
+                )
+            }
+            val authReply = tlsClient.execAUTH("TLS")
+            if (FTPReply.isPositiveCompletion(authReply)) {
+                // 握手已完成且链+主机名已在信任管理器内校验；再复核叶子
+                // 证书（会话复用等未走 checkServerTrusted 时兜底），必须在
+                // PBSZ/PROT 与 login 之前，不匹配硬失败绝不降级。
                 val leaf = capturing.leafCertificate
                 if (leaf == null || !ftpsCertificateMatchesHost(host, leaf)) {
-                    runCatching { tlsClient.disconnect() }
                     throw FtpsHostnameMismatchException(
                         host, leaf?.let { certificateNames(it) } ?: emptyList()
                     )
                 }
-                // 数据通道必须 PROT P 加密；任一步失败都不算 TLS 建立，
-                // 绝不带着明文数据通道继续登录传文件。
-                tlsEstablished = runCatching { tlsClient.execPBSZ(0); tlsClient.execPROT("P"); FTPReply.isPositiveCompletion(tlsClient.replyCode) }.getOrDefault(false)
+                // 数据通道必须 PROT P 加密；PBSZ/PROT 任一步被拒或异常
+                // 都硬失败，绝不带着明文数据通道继续、也不降级明文。
+                // execPBSZ/execPROT 为 void：被拒时抛 SSLException，
+                // 再以 replyCode 复核，双保险硬失败。
+                tlsClient.execPBSZ(0)
+                if (!FTPReply.isPositiveCompletion(tlsClient.replyCode)) {
+                    throw IOException("FTPS PBSZ 被服务器拒绝 (reply=${tlsClient.replyCode})，已拒绝连接，未发送口令")
+                }
+                tlsClient.execPROT("P")
+                if (!FTPReply.isPositiveCompletion(tlsClient.replyCode)) {
+                    throw IOException("FTPS PROT P 被服务器拒绝 (reply=${tlsClient.replyCode})，数据通道无法加密，已拒绝连接，未发送口令")
+                }
+                tlsEstablished = true
+            } else {
+                // 明确拒绝 AUTH TLS：唯一可考虑明文降级的情形（见上）。
+                authExplicitlyRefused = true
+                FileLogger.w(TAG, "FTP 服务器明确拒绝 AUTH TLS: reply=$authReply $host:$port")
             }
-        } catch (e: FtpsHostnameMismatchException) {
-            throw e
         } catch (e: Exception) {
+            // 校验失败/握手异常/PBSZ/PROT 失败/连接异常：硬失败不降级。
             runCatching { tlsClient.disconnect() }
-            if (!isPrivateOrLoopbackHost(host)) throw e
+            throw e
         }
         ftpClient = if (tlsEstablished) {
             tlsClient
         } else {
+            check(authExplicitlyRefused) { "FTPS 未建立且非明确拒绝，拒绝降级" }
             runCatching { tlsClient.disconnect() }
             if (!isPrivateOrLoopbackHost(host)) {
                 throw IllegalStateException(
@@ -129,7 +159,7 @@ class FtpSyncClient(
             if (!allowPlaintextLan) {
                 throw FtpPlaintextConfirmationRequiredException(host, port)
             }
-            FileLogger.w(TAG, "FTP 服务器不支持 FTPS，用户已确认局域网明文连接: $host:$port")
+            FileLogger.w(TAG, "FTP 服务器明确拒绝 FTPS，用户已确认局域网明文连接: $host:$port")
             FTPClient().also { plain ->
                 configureClient(plain)
                 plain.connect(host, port)
@@ -175,6 +205,7 @@ class FtpSyncClient(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val files = ftpClient.listFiles(remotePath) ?: emptyArray()
+                requireListingWithinCap(files.size, remotePath)
                 files.map {
                     RemoteFileInfo(
                         name = it.name,
@@ -186,9 +217,11 @@ class FtpSyncClient(
             }
         }
 
-    override suspend fun downloadFile(remotePath: String, localPath: String) =
+    override suspend fun downloadFile(remotePath: String, localPath: String, maxBytes: Long): Long =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                val cap = minOf(maxBytes, SyncLimits.MAX_FILE_BYTES)
+                if (cap < 0) throw SyncLimitExceededException("下载字节上限为负，已中止: $remotePath")
                 val localFile = File(localPath)
                 localFile.parentFile?.mkdirs()
                 // 先下载到临时文件，成功后再替换目标：失败不会先截断/清空已有本地文件。
@@ -196,8 +229,20 @@ class FtpSyncClient(
                 val parent = localFile.parentFile ?: throw IOException("No parent: $localPath"); parent.mkdirs()
                 val tmp = File.createTempFile(".hulicode-", ".part", parent)
                 try {
+                    var actualBytes = 0L
                     FileOutputStream(tmp).use { fos ->
-                        val success = ftpClient.retrieveFile(remotePath, fos)
+                        // 按实际写入计数封顶：声明大小报小吐大也填不满磁盘。
+                        val bounded = BoundedDownloadOutputStream(fos, cap, remotePath)
+                        val success = try {
+                            ftpClient.retrieveFile(remotePath, bounded)
+                        } catch (e: SyncLimitExceededException) {
+                            // 超限立即断开中止传输（控制通道回复已不可信），
+                            // 不把剩余数据排空；半成品在外层删除。
+                            runCatching { ftpClient.disconnect() }
+                            isConnected = false
+                            throw e
+                        }
+                        actualBytes = bounded.bytesWritten
                         if (!success) {
                             val detail = "FTP 下载失败: $remotePath, reply=${ftpClient.replyCode} ${ftpClient.replyString.trim()}"
                             if (FTPReply.isNegativePermanent(ftpClient.replyCode)) throw RemoteFileRejectedException(detail)
@@ -205,6 +250,7 @@ class FtpSyncClient(
                         }
                     }
                     replaceDownloadedFile(tmp, localFile)
+                    actualBytes
                 } catch (e: Exception) {
                     tmp.delete()
                     throw e
@@ -258,6 +304,7 @@ class FtpSyncClient(
                 val budget = SyncBudget()
                 fun rmTree(path: String, depth: Int) {
                     val children = ftpClient.listFiles(path) ?: emptyArray()
+                    requireListingWithinCap(children.size, path)
                     for (child in children) {
                         if (child.name == "." || child.name == "..") continue
                         if (!isSafeRemoteChildName(child.name)) {
@@ -280,9 +327,14 @@ class FtpSyncClient(
                 // （权限错误时列表同样为空，曾误报删除成功）。
                 val parent = remotePath.substringBeforeLast('/', "")
                 val name = remotePath.substringAfterLast('/')
-                val siblings = runCatching {
+                val siblings = try {
                     ftpClient.listFiles(parent.ifBlank { "." })?.toList()
-                }.getOrNull()
+                        ?.also { requireListingWithinCap(it.size, parent) }
+                } catch (e: SyncLimitExceededException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
                 val entry = siblings?.firstOrNull { it.name == name }
                 when {
                     entry == null && siblings != null -> Unit // 已不存在，视为删除完成
@@ -341,9 +393,16 @@ internal fun isPrivateOrLoopbackHost(host: String): Boolean {
     }
 }
 
-/** 包装系统 CA 信任管理器：链校验照旧，同时捕获叶子证书供主机名校验。 */
+/**
+ * 包装系统 CA 信任管理器：链校验照旧，同时捕获叶子证书并校验主机名。
+ * [expectedHost] 非空时每次 checkServerTrusted（控制通道与 PROT P 数据
+ * 通道握手都会走同一信任管理器）都验 SAN/CN，不匹配抛
+ * [CertificateException] 使握手硬失败；数据通道换证劫持同样被拒。
+ * TLS 会话复用未触发校验时，身份由原会话绑定，不另行放行新证书。
+ */
 internal class CapturingTrustManager(
-    private val delegate: X509TrustManager
+    private val delegate: X509TrustManager,
+    private val expectedHost: String? = null
 ) : X509TrustManager {
     @Volatile
     var leafCertificate: X509Certificate? = null
@@ -357,7 +416,15 @@ internal class CapturingTrustManager(
     @Throws(CertificateException::class)
     override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
         delegate.checkServerTrusted(chain, authType)
-        leafCertificate = chain?.firstOrNull()
+        val leaf = chain?.firstOrNull()
+            ?: throw CertificateException("FTPS 服务器未提供证书链")
+        if (expectedHost != null && !ftpsCertificateMatchesHost(expectedHost, leaf)) {
+            throw CertificateException(
+                "FTPS 证书主机名不匹配：连接目标 $expectedHost，证书仅适用于 " +
+                    certificateNames(leaf).ifEmpty { listOf("(无 SAN/CN)") }.joinToString(", ")
+            )
+        }
+        leafCertificate = leaf
     }
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = delegate.acceptedIssuers
@@ -404,7 +471,9 @@ private fun commonNameOf(cert: X509Certificate): String? {
  * FTPS 主机名校验（RFC 6125 口径）：
  * - 目标是 IP 字面量时只认 iPAddress SAN 精确匹配（IPv6 做规范化比较）；
  * - 目标是域名时认 dNSName SAN 精确或单层通配（*.example.com 只匹配一层）；
- * - 证书无 dNSName SAN 时才回退 CN（老局域网设备证书），有 SAN 时 CN 不算数。
+ * - 证书无任何 SAN（dNSName 与 iPAddress 皆无）时才回退 CN 且只认
+ *   精确匹配（通配 CN 不认），有 SAN 时 CN 不算数；通配 SAN 的后缀
+ *   至少两段（*.local 这类过宽通配不认）。
  */
 internal fun ftpsHostnameMatches(
     host: String,
@@ -418,16 +487,24 @@ internal fun ftpsHostnameMatches(
         val normalized = normalizeIp(target) ?: return false
         return ipSans.any { normalizeIp(it.trim().lowercase().removeSurrounding("[", "]")) == normalized }
     }
-    val candidates = dnsSans.ifEmpty { listOfNotNull(commonName) }
-    return candidates.any { raw ->
+    if (dnsSans.isEmpty()) {
+        // CN 回退收窄：无任何 SAN 才看 CN、只认精确名、通配 CN 拒绝。
+        if (ipSans.isNotEmpty()) return false
+        val cn = commonName?.trim()?.lowercase()?.removeSuffix(".") ?: return false
+        return cn.isNotEmpty() && !cn.contains('*') && cn == target
+    }
+    return dnsSans.any { raw ->
         val pattern = raw.trim().lowercase().removeSuffix(".")
         when {
             pattern.isEmpty() -> false
             pattern.startsWith("*.") -> {
                 val suffix = pattern.substring(1) // ".example.com"
-                target.endsWith(suffix) &&
+                // 后缀至少两段域名，拒绝 *.local / *.com 过宽通配。
+                suffix.removePrefix(".").contains('.') &&
+                    target.endsWith(suffix) &&
                     target.removeSuffix(suffix).let { it.isNotEmpty() && !it.contains('.') }
             }
+            pattern.contains('*') -> false
             else -> pattern == target
         }
     }

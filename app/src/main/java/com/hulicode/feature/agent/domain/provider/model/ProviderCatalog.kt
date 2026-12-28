@@ -4,11 +4,27 @@ package com.hulicode.feature.agent.domain.provider.model
  * 供应商预设目录（独立配置文件，加厂商只改这里）。
  *
  * 所有 Base URL、获取 Key 链接与标签均按厂商官方文档逐一核对（见 docs-site/docs/guide/providers.md）。
- * Huli 公益站不在此文件中，沿用 ProviderPresetSheet 的现有位置、URL 与标签。
+ * Huli 公益站为免注册免费预设：网关只暴露一个免费模型，不用注册/登录、不用填 Key。
  */
 object ProviderCatalog {
 
     val all: List<ProviderProfile> = listOf(
+        // ── 免费额度（免注册） ──
+        ProviderProfile(
+            id = "hulicode",
+            displayName = "Huli公益站",
+            type = ProviderType.OPENAI,
+            baseUrl = "https://aiapi.huliaiya.icu",
+            group = ProviderGroup.FREE,
+            iconKey = "hulicode",
+            getKeyUrl = null,
+            tags = listOf("免费额度", "免注册", "无需 Key"),
+            keylessAllowed = true,
+            presets = listOf(
+                ProviderModelPreset("huli-free", "免费模型")
+            )
+        ),
+
         // ── 国内 ──
         ProviderProfile(
             id = "deepseek",

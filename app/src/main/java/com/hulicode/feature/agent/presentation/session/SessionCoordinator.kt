@@ -53,6 +53,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.OutputStream
 import java.util.UUID
 import javax.inject.Inject
@@ -105,8 +107,14 @@ class SessionCoordinator @Inject constructor(
 
     private val streamingAssistantOwner = Any()
 
-    /** 新建会话进行中标记：连点时后续调用直接丢弃，防并发建出多个空会话。 */
-    private val newSessionInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    /**
+     * 新建会话串行锁：连点排队而非丢弃。旧全局 AtomicBoolean 防重会把
+     * 进行中期间的后续点击一律丢掉——切到另一工作区再点新建也被误丢。
+     * 串行后同工作区连点的后到者会复用先到者建好的空会话（见
+     * [newSessionLocked] 的可复用判定），不堆积空会话；不同工作区的
+     * 新建按点击顺序依次生效，最后一次点击的落点为准。
+     */
+    private val newSessionMutex = Mutex()
 
     private val _currentSessionId = MutableStateFlow<String?>(null)
     val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
@@ -510,27 +518,25 @@ class SessionCoordinator @Inject constructor(
 
     /**
      * 新建会话；工作区里已有空会话时直接切过去复用（当前会话为空则优先），
-     * 避免堆积空会话。连点防重：每次点击都 launch 一个协程，并发两次都会
-     * 在对方落库前查到「无可复用空会话」而各建一个；进行中时后续调用
-     * 直接丢弃（先到者会选中新建/复用的会话），完成后下一次点击照常。
+     * 避免堆积空会话。连点串行：每次点击都 launch 一个协程，并发两次都会
+     * 在对方落库前查到「无可复用空会话」而各建一个；故经 [newSessionMutex]
+     * 排队执行，后到者进来时先到者的空会话已落库并被复用选中，不再
+     * 全局丢弃（切区后点击新建不会被上一工作区的进行中新建误丢）。
      */
     suspend fun newSession(host: Host) {
-        if (!newSessionInFlight.compareAndSet(false, true)) return
-        try {
-            newSessionLocked(host)
-        } finally {
-            newSessionInFlight.set(false)
-        }
+        // 点击时快照焦点：排队期间用户切区，后到点击按其点击时的工作区
+        // 建会话，不被执行时的最新焦点串话。
+        val focus = _workspaceFocus.value
+        newSessionMutex.withLock { newSessionLocked(host, focus) }
     }
 
-    private suspend fun newSessionLocked(host: Host) {
+    private suspend fun newSessionLocked(host: Host, focus: WorkspaceFocus) {
         host.leaveExternalSession()
-        val focus = _workspaceFocus.value
         val ref = focus.ref
         val ws = focus.path
         if (ws.isBlank() || ref == null) return
         val curId = _currentSessionId.value
-        val scope = currentQueryScope()
+        val scope = buildQueryScope(workspaceRepository.workspaces.value, focus)
         val currentBelongs = curId?.let { id ->
             sessionUseCase.getSessionById(id)?.let { scope?.belongsTo(it, ref, ws) == true }
         } == true

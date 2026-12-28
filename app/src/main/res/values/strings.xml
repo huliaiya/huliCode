@@ -3516,6 +3516,7 @@
     <string name="backup_auto_backup_run_now">立即自动备份</string>
     <string name="backup_auto_backup_hint">自动备份不含密钥；按日期命名，超出保留份数自动清理旧文件</string>
     <string name="provider_preset_search">搜索供应商、模型或标签</string>
+    <string name="provider_group_free">免费额度（免注册）</string>
     <string name="provider_group_domestic">国内厂商</string>
     <string name="provider_group_international">国外厂商</string>
     <string name="provider_group_aggregator">聚合 / 中转</string>
@@ -3524,6 +3525,7 @@
     <string name="agent_complete_notification_session_body">会话「%1$s」已完成，点击查看结果</string>
     <string name="agent_failed_notification_title">任务中断</string>
     <string name="agent_failed_notification_body">会话「%1$s」异常中断：%2$s</string>
+    <string name="agent_interrupted_notification_body">会话「%1$s」在后台被中断，点击查看</string>
     <string name="mcp_save_rejected">MCP 配置无法解析，保存被拒绝，未做任何修改</string>
     <string name="mcp_saved_not_connected">已保存，未自动连接：请审阅后手动启用（项目级还须点「信任并连接」）</string>
     <string name="tool_confirm_execute_title">确认执行工具</string>

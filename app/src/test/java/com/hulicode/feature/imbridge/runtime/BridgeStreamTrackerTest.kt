@@ -141,6 +141,30 @@ class BridgeStreamTrackerTest {
     }
 
     @Test
+    fun shorterNewReplyThatIsStrictPrefix_clearsOldTailWithCorrection() {
+        val tracker = BridgeStreamTracker()
+        tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "旧回复写到一半就断了")
+        )
+        // 新回复是旧半截的严格前缀且就此结束：必须发纠正全文清旧尾巴，
+        // 不能沉默让 IM 里的旧尾巴被当成回复的一部分。
+        val corrected = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "旧回复")
+        )
+        assertTrue(corrected!!.contains("断流重发"))
+        assertTrue(corrected.contains("旧回复"))
+        // 后续增长只发增量，不重复全文。
+        val delta = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(messageId = "assistant-1", content = "旧回复完成")
+        )
+        assertTrue(delta!!.contains("完成"))
+        assertFalse(delta.contains("断流重发"))
+    }
+
+    @Test
     fun rewrittenContentWithoutClear_emitsFullNewTextWithNotice() {
         val tracker = BridgeStreamTracker()
         tracker.collect(

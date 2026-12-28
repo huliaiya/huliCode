@@ -6,6 +6,9 @@ import com.hulicode.feature.execution.domain.RemoteAuth
 import com.hulicode.feature.workspace.domain.remote.RemoteFileInfo
 import com.hulicode.feature.workspace.domain.remote.RemoteSyncClient
 import com.hulicode.feature.workspace.domain.remote.SyncBudget
+import com.hulicode.feature.workspace.domain.remote.SyncLimitExceededException
+import com.hulicode.feature.workspace.domain.remote.SyncLimits
+import com.hulicode.feature.workspace.domain.remote.requireListingWithinCap
 import com.hulicode.feature.workspace.domain.remote.isSafeRemoteChildName
 import com.hulicode.feature.workspace.domain.remote.openLocalUpload
 import com.hulicode.feature.workspace.domain.remote.replaceDownloadedFile
@@ -90,7 +93,9 @@ class SftpSyncClient(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val sftp = sftpClient ?: throw IllegalStateException("SFTP Client is not connected")
-                sftp.ls(remotePath).map {
+                val entries = sftp.ls(remotePath)
+                requireListingWithinCap(entries.size, remotePath)
+                entries.map {
                     RemoteFileInfo(
                         name = it.name,
                         isDirectory = it.attributes.type == FileMode.Type.DIRECTORY,
@@ -101,9 +106,11 @@ class SftpSyncClient(
             }
         }
 
-    override suspend fun downloadFile(remotePath: String, localPath: String) =
+    override suspend fun downloadFile(remotePath: String, localPath: String, maxBytes: Long): Long =
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                val cap = minOf(maxBytes, SyncLimits.MAX_FILE_BYTES)
+                if (cap < 0) throw SyncLimitExceededException("下载字节上限为负，已中止: $remotePath")
                 val sftp = sftpClient ?: throw IllegalStateException("SFTP Client is not connected")
                 val target = File(localPath)
                 if (java.nio.file.Files.isSymbolicLink(target.toPath())) throw java.io.IOException("Refusing to overwrite symlink: $localPath")
@@ -111,8 +118,30 @@ class SftpSyncClient(
                 parent.mkdirs()
                 val tmp = File.createTempFile(".hulicode-", ".part", parent)
                 try {
-                    sftp.get(remotePath, tmp.absolutePath)
+                    // 流式按实际读取计数封顶（不用 sftp.get 整文件落盘）：
+                    // 声明大小报小吐大时超限即中止、删半成品。
+                    var total = 0L
+                    sftp.open(remotePath).use { rf ->
+                        java.io.FileOutputStream(tmp).use { out ->
+                            val buf = ByteArray(32 * 1024)
+                            var offset = 0L
+                            while (true) {
+                                val n = rf.read(offset, buf, 0, buf.size)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                if (total + n > cap) {
+                                    throw SyncLimitExceededException(
+                                        "下载实际字节数超过上限 $cap 字节，已中止并删除半成品: $remotePath"
+                                    )
+                                }
+                                out.write(buf, 0, n)
+                                total += n
+                                offset += n
+                            }
+                        }
+                    }
                     replaceDownloadedFile(tmp, target)
+                    total
                 } catch (e: Exception) { tmp.delete(); throw e }
             }
         }
@@ -163,7 +192,9 @@ class SftpSyncClient(
                     if (attrs.type == FileMode.Type.DIRECTORY) {
                         val budget = SyncBudget()
                         fun rmTree(path: String, depth: Int) {
-                            for (child in sftp.ls(path)) {
+                            val children = sftp.ls(path)
+                            requireListingWithinCap(children.size, path)
+                            for (child in children) {
                                 if (child.name == "." || child.name == "..") continue
                                 // 服务端返回的名称必须单段校验：含 ../ 或绝对
                                 // 路径的名称拼下去会越出挂载目录删远程其它路径。

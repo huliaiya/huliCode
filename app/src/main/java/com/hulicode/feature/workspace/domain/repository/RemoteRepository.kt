@@ -1,6 +1,7 @@
 package com.hulicode.feature.workspace.domain.repository
 
 import androidx.room.withTransaction
+import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChangeHub
@@ -68,17 +69,39 @@ class RemoteRepository @Inject constructor(
 ) {
     /** 每个挂载的同步指纹索引，用于跳过未变文件；落在 app 私有的 `hulicode/sync-index/` 下。 */
     private val syncIndexStore = SyncIndexStore(File(containerInstaller.hulicodeDir, "sync-index"))
-    /** 局域网 FTP 明文降级的用户确认记录（按 host:port）。 */
+    /**
+     * 局域网 FTP 明文降级的用户确认记录（按 host:port，带有效期可撤销）。
+     * 真源在宿主私有目录 host-private（容器不可写）；旧版放在容器绑定
+     * 目录 hulicode/ 下，容器内代码可预写 host:port 跳过确认，故旧文件
+     * 一律不采信、不迁移，直接删除，用户需重新确认一次。
+     */
     private val ftpPlaintextStore = FtpPlaintextConfirmationStore(
-        File(containerInstaller.hulicodeDir, "ftp-plaintext-confirmed")
+        File(HostPrivateDir.fromBoundDir(containerInstaller.hulicodeDir), "ftp-plaintext-confirmed")
+            .also {
+                runCatching {
+                    val legacy = File(containerInstaller.hulicodeDir, "ftp-plaintext-confirmed")
+                    if (legacy.exists() || java.nio.file.Files.isSymbolicLink(legacy.toPath())) {
+                        legacy.delete()
+                    }
+                    val legacyTmp = File(containerInstaller.hulicodeDir, "ftp-plaintext-confirmed.tmp")
+                    if (legacyTmp.exists() || java.nio.file.Files.isSymbolicLink(legacyTmp.toPath())) {
+                        legacyTmp.delete()
+                    }
+                }
+            }
     )
 
     private fun ftpClientFor(host: String, port: Int): FtpSyncClient =
         FtpSyncClient(allowPlaintextLan = ftpPlaintextStore.isConfirmed(host, port))
 
-    /** 保存用户对局域网 FTP 明文连接的明确确认，之后同 host:port 直接放行。 */
+    /** 保存用户对局域网 FTP 明文连接的明确确认（有效期内同 host:port 放行）。 */
     fun confirmFtpPlaintext(host: String, port: Int) {
         ftpPlaintextStore.confirm(host, port)
+    }
+
+    /** 撤销局域网 FTP 明文确认；之后同 host:port 需重新确认。 */
+    fun revokeFtpPlaintext(host: String, port: Int) {
+        ftpPlaintextStore.revoke(host, port)
     }
 
     private val activeEngines = ConcurrentHashMap<String, SyncEngine>()
@@ -182,6 +205,13 @@ class RemoteRepository @Inject constructor(
         val passphrase = if (auth is RemoteAuth.PrivateKey) auth.passphrase else null
         // 编辑（updateConnection 复用本方法）时保留原创建时间与排序位置，避免刷新列表顺序
         val existing = dao.getConnectionById(conn.id)
+        // FTP 连接改址/改端口/改协议时撤销旧明文确认，避免旧确认被新目标复用。
+        if (existing != null && existing.protocol == RemoteProtocol.FTP &&
+            (existing.host != conn.host || existing.port != conn.port ||
+                conn.protocol != RemoteProtocol.FTP)
+        ) {
+            ftpPlaintextStore.revoke(existing.host, existing.port)
+        }
         val entity = RemoteConnectionEntity(
             id = conn.id,
             name = conn.name,
@@ -224,6 +254,10 @@ class RemoteRepository @Inject constructor(
             // 关联挂载在 DB 里会级联删除，但需先断开内存中的同步引擎；只断该连接下的挂载，
             // 不能遍历所有 activeEngines（那会连带断开其它连接，且在遍历时修改 map）。
             dao.getMountsByConnectionId(id).first().forEach { disconnectMount(it.id) }
+            // 删除 FTP 连接即撤销其明文确认（用户可撤销路径）。
+            if (entity.protocol == RemoteProtocol.FTP) {
+                ftpPlaintextStore.revoke(entity.host, entity.port)
+            }
             dao.deleteConnection(entity)
         }
     }

@@ -86,6 +86,7 @@ class GeminiAdapter @Inject constructor(
     override var maxNetworkRetries: Int = MAX_NETWORK_RETRIES
     override var gatewayStageRetries: Int? = null
     override var alreadyUsedRetries: Int = 0
+    override var alreadyUsedPostContentResends: Int = 0
     override var retryBackoff: RetryBackoff = DEFAULT_RETRY_BACKOFF
 
     /** 自定义请求头：占位符替换后写出，完全覆盖同名默认头。 */
@@ -174,7 +175,11 @@ class GeminiAdapter @Inject constructor(
         tools: List<AgentTool>,
         reasoningEffort: String?,
         fastMode: Boolean,
-        penaltyCorrectionTried: Boolean = false
+        penaltyCorrectionTried: Boolean = false,
+        // 本次调用已用重试次数（纠正重发 +1 后经参数传递）：不改写共享的
+        // alreadyUsedRetries 字段，避免并发请求读到被纠正抬高的值、或恢复
+        // 写回覆盖并发请求的计数。
+        usedRetries: Int = alreadyUsedRetries
     ): AIResponse {
         if (useResponseApi) {
             return completeViaInteractions(systemPrompt, messages, tools, reasoningEffort)
@@ -191,7 +196,7 @@ class GeminiAdapter @Inject constructor(
                 maxRetries = maxNetworkRetries,
                 backoff = retryBackoff,
                 gatewayStageRetries = gatewayStageRetries,
-                alreadyUsedRetries = alreadyUsedRetries,
+                alreadyUsedRetries = usedRetries,
                 onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
             ) {
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
@@ -209,18 +214,13 @@ class GeminiAdapter @Inject constructor(
             // 非流式惩罚参数纠正：学到后整组不下发重建请求再发一次，
             // 计入用户重试次数、填 0 不重发（已学习），与流式管线同口径。
             if (!penaltyCorrectionTried && enriched.isUnsupportedPenaltyError() &&
-                alreadyUsedRetries < maxNetworkRetries.coerceAtLeast(0)
+                usedRetries < maxNetworkRetries.coerceAtLeast(0)
             ) {
-                val previousUsed = alreadyUsedRetries
-                alreadyUsedRetries = previousUsed + 1
-                try {
-                    return completeRequest(
-                        systemPrompt, messages, tools, reasoningEffort, fastMode,
-                        penaltyCorrectionTried = true
-                    )
-                } finally {
-                    alreadyUsedRetries = previousUsed
-                }
+                return completeRequest(
+                    systemPrompt, messages, tools, reasoningEffort, fastMode,
+                    penaltyCorrectionTried = true,
+                    usedRetries = usedRetries + 1
+                )
             }
             throw enriched
         }
@@ -357,6 +357,8 @@ class GeminiAdapter @Inject constructor(
                 backoff = retryBackoff,
                 gatewayStageRetries = gatewayStageRetries,
                 alreadyUsedRetries = alreadyUsedRetries,
+                alreadyUsedPostContentResends = alreadyUsedPostContentResends,
+                onPostContentResend = { alreadyUsedPostContentResends++ },
                 onKeyFailure = { e, canRetry ->
                     val outcome = switchKeyOnFailure(e, triedKeys)
                     if (outcome != null && canRetry) {
@@ -702,6 +704,8 @@ class GeminiAdapter @Inject constructor(
                 backoff = retryBackoff,
                 gatewayStageRetries = gatewayStageRetries,
                 alreadyUsedRetries = alreadyUsedRetries,
+                alreadyUsedPostContentResends = alreadyUsedPostContentResends,
+                onPostContentResend = { alreadyUsedPostContentResends++ },
                 onKeyFailure = { e, canRetry ->
                     val outcome = switchKeyOnFailure(e, triedKeys)
                     if (outcome != null && canRetry) {

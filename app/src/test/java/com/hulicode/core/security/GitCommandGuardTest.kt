@@ -24,7 +24,8 @@ class GitCommandGuardTest {
             "http.cookieFile=/dev/null", "http.saveCookies=false",
             "core.worktree=", "interactive.diffFilter=cat",
             "pull.twohead=ort", "pull.octopus=octopus", "merge.default=ort",
-            "log.showSignature=false", "gpg.ssh.defaultKeyCommand=",
+            "log.showSignature=false", "log.diffMerges=off",
+            "log.follow=false", "gpg.ssh.defaultKeyCommand=",
             "gpg.program=gpg", "gpg.ssh.program=ssh-keygen"
         )) {
             assertTrue("missing $key in $cmd", key in cmd)
@@ -98,6 +99,8 @@ class GitCommandGuardTest {
             "credential.helper" to "/root/.hulicode/helper",
             "core.fsmonitor" to "false",
             "log.showSignature" to "false",
+            "log.diffMerges" to "off",
+            "log.follow" to "false",
             "gpg.program" to "gpg",
             "gpg.openpgp.program" to "gpg",
             "gpg.ssh.program" to "ssh-keygen",

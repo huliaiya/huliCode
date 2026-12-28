@@ -170,6 +170,21 @@ class InterjectionQueueTest {
     }
 
     @Test
+    fun `restore过期残留不复活且重复restore去重`() {
+        val queue = InterjectionQueue()
+        val now = System.currentTimeMillis()
+        queue.enqueue("s1", AgentInterjection(message = "旧插话", enqueuedAtMs = now - 16 * 60 * 1000L))
+        queue.enqueue("s1", AgentInterjection(message = "新插话", enqueuedAtMs = now))
+        val claimed = queue.claim("s1")
+        // 过期一条不放回并计入舍弃回报；未过期照常放回。
+        assertEquals(1, queue.restore("s1", claimed, nowMs = now))
+        assertEquals(listOf("新插话"), queue.peek("s1").map { it.message })
+        // 同批重复 restore 不产生副本。
+        assertEquals(0, queue.restore("s1", claimed, nowMs = now))
+        assertEquals(1, queue.pendingCount("s1"))
+    }
+
+    @Test
     fun `restore放不下时回报舍弃条数`() {
         val queue = InterjectionQueue()
         queue.enqueue("s1", AgentInterjection(message = "先到"))

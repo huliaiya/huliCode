@@ -183,6 +183,28 @@ class ProviderRequestConcurrencyLimiterTest {
     }
 
     @Test
+    fun removeLimit_retiresInFlightGateSoNewRequestsAreNotConstrainedByIt() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        limiter.updateLimit("provider-a", 1)
+        val releaseFirst = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                releaseFirst.await()
+            }
+        }
+        // 供应商删除后同 id 重建：新请求建新 gate，不被旧 gate 的在途
+        // 计数/旧上限约束（旧请求继续用旧 gate 到结束）。
+        limiter.removeLimit("provider-a")
+        var secondEntered = false
+        limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+            secondEntered = true
+        }
+        assertTrue(secondEntered)
+        releaseFirst.complete(Unit)
+        first.await()
+    }
+
+    @Test
     fun replaceAuthoritativeLimitsSyncsRestoredConfigAndAdmitsWaiters() = runTest {
         val limiter = ProviderRequestConcurrencyLimiter()
         limiter.updateLimit("provider-a", 1)

@@ -618,7 +618,7 @@ internal fun isPostContentResendable(
             is IOException -> genericIoDisconnect = true
         }
         val message = cause.message?.lowercase()
-        if (message != null && RESET_MESSAGES.any { message.contains(it) }) {
+        if (message != null && message.containsResetMessage()) {
             transportDisconnect = true
         }
         // 流空闲看门狗/首内容守卫掐断响应体时，阻塞读取常只抛 IOException("closed")。
@@ -776,15 +776,18 @@ fun isRateLimitError(t: Throwable): Boolean {
                 val status = current.code.streamStatusCode()
                 code in AUTH_PERMISSION_STREAM_CODES ||
                     code in NON_KEY_DETERMINISTIC_STREAM_CODES ||
+                    // 402 不豁免：无余额证据的 402 是确定性计费拒绝（单 Key 快速
+                    // 失败），不能靠限流文案变成限流退避（多 Key 耗尽重开与单 Key
+                    // 口径不一致）；带余额证据的 402 由 isBalanceOrQuotaError 先行分类。
                     (status != null && status in 400..499 && status != 408 &&
-                        status != 429 && status != 402 && status != 403)
+                        status != 429 && status != 403)
             }
             is EnrichedHttpException -> current.statusCode in 400..499 &&
                 current.statusCode != 408 && current.statusCode != 429 &&
-                current.statusCode != 402 && current.statusCode != 403
+                current.statusCode != 403
             is HttpException -> current.code() in 400..499 &&
                 current.code() != 408 && current.code() != 429 &&
-                current.code() != 402 && current.code() != 403
+                current.code() != 403
             else -> false
         }
         if (veto) return false
@@ -961,13 +964,18 @@ private val RESET_MESSAGES = listOf(
     "stream closed",
     "stream aborted",
     "stream interrupted",
-    "request aborted",
-    "eof"
+    "request aborted"
 )
+
+/** "eof" 只按整词命中：子串匹配会把 thereof 等无关文案误判成断流。 */
+private val EOF_WORD_REGEX = Regex("""\beof\b""")
+
+private fun String.containsResetMessage(): Boolean =
+    RESET_MESSAGES.any { contains(it) } || EOF_WORD_REGEX.containsMatchIn(this)
 
 private fun isConnectionReset(e: IOException): Boolean {
     val message = e.message?.lowercase() ?: return false
-    return RESET_MESSAGES.any { message.contains(it) }
+    return message.containsResetMessage()
 }
 
 /** 沿 cause 链（有界）查找流/连接重置文案，供包装异常归类与友好文案复用。 */
@@ -976,7 +984,7 @@ internal fun hasConnectionResetCause(t: Throwable): Boolean {
     var depth = 0
     while (current != null && depth < MAX_CAUSE_DEPTH) {
         val message = current.message?.lowercase()
-        if (message != null && RESET_MESSAGES.any { message.contains(it) }) return true
+        if (message != null && message.containsResetMessage()) return true
         current = current.cause
         depth++
     }
@@ -1216,6 +1224,11 @@ suspend fun <T> retryStaircase(
  *        不分阶段，网关错误也按 [maxRetries] 原样重试。阶段预算不减少总次数。
  * @param alreadyUsedRetries 本轮此前阶段已消耗的重试次数（原样重试 + 瘦身重发）：
  *        与 [maxRetries] 一起算剩余次数，退避序号与 UI 展示的第几次也从此续数。
+ * @param alreadyUsedPostContentResends 本轮此前阶段已消耗的已吐字断流重发次数：
+ *        已吐字限次按整轮计数，管线纠正/瘦身进入新阶段时不清零；与
+ *        [POST_CONTENT_RESEND_LIMIT] 比较，总次数仍受 [maxRetries] 封顶。
+ * @param onPostContentResend 每次实际发生已吐字重发时回调，供调用方把计数
+ *        记回整轮预算（阶段结束/抛错后仍保留）。
  * @param backoff 重试退避参数（首次等待与单次上限），同样来自「偏好设置 → 网络」。
  * @param jitterRandom 退避 jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
  */
@@ -1224,6 +1237,8 @@ suspend fun streamWithStaircaseRetry(
     backoff: RetryBackoff = DEFAULT_RETRY_BACKOFF,
     gatewayStageRetries: Int? = null,
     alreadyUsedRetries: Int = 0,
+    alreadyUsedPostContentResends: Int = 0,
+    onPostContentResend: () -> Unit = {},
     onKeyFailure: (suspend (Throwable, Boolean) -> Boolean)? = null,
     attemptOnce: suspend (onContent: () -> Unit) -> Unit,
     onRetry: (suspend (attempt: Int, maxRetries: Int, error: RetryErrorInfo) -> Unit)? = null,
@@ -1231,8 +1246,9 @@ suspend fun streamWithStaircaseRetry(
 ) {
     var attempt = 0
     // 已吐字断流重发单独计数：与用户总次数取小（见 POST_CONTENT_RESEND_LIMIT），
-    // 未吐字重试不占这个名额、仍完全按用户次数。
-    var postContentResends = 0
+    // 未吐字重试不占这个名额、仍完全按用户次数。计数从本轮此前阶段已用次数
+    // 续起，管线纠正/瘦身重发进入新阶段不清零（整轮最多限次）。
+    var postContentResends = alreadyUsedPostContentResends.coerceAtLeast(0)
     while (true) {
         var receivedContent = false
         try {
@@ -1274,7 +1290,10 @@ suspend fun streamWithStaircaseRetry(
             if (receivedContent && postContentResends >= POST_CONTENT_RESEND_LIMIT) throw e
             val effectiveMax = effectiveMaxRetries(e, maxRetries, gatewayStageRetries, alreadyUsedRetries)
             if (attempt >= effectiveMax) throw e
-            if (receivedContent) postContentResends++
+            if (receivedContent) {
+                postContentResends++
+                onPostContentResend()
+            }
             // 退避序号跨阶段续数：瘦身后不从头等，单次等待仍按退避上限封顶。
             val wait = retryDelayMillis(alreadyUsedRetries.coerceAtLeast(0) + attempt, e, backoff, jitterRandom)
             val totalMax = maxRetries.coerceAtLeast(0)

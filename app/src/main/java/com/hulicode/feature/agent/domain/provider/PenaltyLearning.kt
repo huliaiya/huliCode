@@ -8,9 +8,10 @@ import java.util.concurrent.ConcurrentHashMap
  * 此前惩罚参数纠正只活在单次 [com.hulicode.feature.agent.domain.workflow.LlmRequestPipeline]
  * 调用内：工具循环每一轮、每个新会话都要先撞一次 400 才关参数，非流式旁路
  * （压缩摘要、辅助判定、标题生成）更是没有纠正、直接失败。这里按
- * `providerId（为空时 baseUrl）:model` 进程内缓存，与 [ReasoningLearning] 同口径：
- * 同一模型换渠道可能接受惩罚参数，不能跨渠道误关；进程重启后重新学一次，
- * 不落盘（渠道侧修复后重启即可恢复，不会被永久钉死）。
+ * `providerId + baseUrl + model` 进程内缓存：同一供应商改地址、或同一
+ * Key 条目换中转 baseUrl 后，旧端点的学习不能带到新端点误关参数；
+ * 同一模型换渠道可能接受惩罚参数，不能跨渠道误关。进程重启后重新学
+ * 一次，不落盘（渠道侧修复后重启即可恢复，不会被永久钉死）。
  */
 object PenaltyLearning {
 
@@ -45,10 +46,24 @@ object PenaltyLearning {
     }
 
     private fun key(providerId: String, baseUrl: String, model: String): String? {
-        val owner = providerId.trim().ifBlank { baseUrl.trim().trimEnd('/') }
+        val owner = providerId.trim()
+        // baseUrl 归一：去尾斜杠、scheme/host 小写（路径大小写保留），
+        // 同一端点的等价写法命中同一条学习，不同端点互不污染。
+        val endpoint = normalizeBaseUrl(baseUrl)
         val name = model.trim()
-        if (owner.isBlank() || name.isBlank()) return null
-        return "$owner:$name"
+        if ((owner.isBlank() && endpoint.isBlank()) || name.isBlank()) return null
+        return "$owner\n$endpoint\n$name"
+    }
+
+    private fun normalizeBaseUrl(baseUrl: String): String {
+        val raw = baseUrl.trim().trimEnd('/')
+        val schemeEnd = raw.indexOf("://")
+        if (schemeEnd < 0) return raw
+        val rest = raw.substring(schemeEnd + 3)
+        val pathStart = rest.indexOf('/')
+        val host = if (pathStart < 0) rest else rest.substring(0, pathStart)
+        val path = if (pathStart < 0) "" else rest.substring(pathStart)
+        return raw.substring(0, schemeEnd).lowercase() + "://" + host.lowercase() + path
     }
 
     private const val MAX_ENTRIES = 256

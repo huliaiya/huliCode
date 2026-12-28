@@ -166,6 +166,9 @@ class AgentRunManager @Inject constructor(
     /** 各会话最近一次点「停止」的时刻：停止前插入的消息不复活已停运行，停止后新发的照常启动。 */
     private val stoppedAtMs = ConcurrentHashMap<String, Long>()
 
+    /** 主动取消（停止全部/删会话/清运行态）的会话：取消收尾不发「后台中断」通知。 */
+    private val intentionalCancelSessions = ConcurrentHashMap.newKeySet<String>()
+
     /** 各会话的待执行请求；准入与消费时机见 [processNextInQueue]。 */
     val queuedRequests: StateFlow<Map<String, List<QueuedRequest>>> = requestQueue.requests
 
@@ -1035,6 +1038,8 @@ class AgentRunManager @Inject constructor(
         // 回调/finally 按身份移除；这段真空期新请求照常入队，旧 job 退出时消费。
         val sessionJobSnapshot = synchronized(sessionJobs) {
             _cancellingSessions.update { it + sessionJobs.keys }
+            // 主动停止全部：取消收尾不发「后台中断」通知。
+            intentionalCancelSessions.addAll(sessionJobs.keys)
             sessionJobs.values.toList() to commandJobs.values.toList()
         }
         sessionJobSnapshot.first.forEach { it.cancel() }
@@ -1051,6 +1056,8 @@ class AgentRunManager @Inject constructor(
      * 超时仍未退出也返回（调用方照常删库，残留落盘由消息仓储的会话存在性兜底）。
      */
     suspend fun cancelSessionAndJoin(sessionId: String, timeoutMs: Long = 10_000L) {
+        // 删会话主动取消：不发「后台中断」通知。
+        intentionalCancelSessions.add(sessionId)
         requestQueue.clear(sessionId)
         agentNotificationCenter.clear(sessionId)
         interjectionQueue.clear(sessionId)
@@ -1090,6 +1097,8 @@ class AgentRunManager @Inject constructor(
     }
 
     fun clearSessionRuntimeState(sessionId: String) {
+        // 主动清运行态取消：不发「后台中断」通知。
+        intentionalCancelSessions.add(sessionId)
         clearContextUsage(sessionId)
         stream.clearSession(sessionId)
         subAgentEventBus.release(sessionId)
@@ -1445,6 +1454,13 @@ class AgentRunManager @Inject constructor(
                 }
             }
             runStatus = "cancelled"
+            // 后台被中断（非用户主动停止/删会话等主动取消）发通知；
+            // 正在前台看该会话时 RunNotifier 内部抑制，不打扰。
+            if (isOwnJob && stoppedAtMs[sessionId] == null &&
+                sessionId !in intentionalCancelSessions
+            ) {
+                runNotifier.notifyRunInterrupted(sessionId, modelRequest)
+            }
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "executeAgentRequestStream 失败: request=$request", e)
@@ -1531,6 +1547,7 @@ class AgentRunManager @Inject constructor(
             // 新轮登记即清掉上一次停止标记：本轮若被非用户路径取消，
             // 收尾不能凭旧标记补发插话复活。
             stoppedAtMs.remove(sessionId)
+            intentionalCancelSessions.remove(sessionId)
             _rewindContextUsages.update { it - sessionId }
             stream.startRun(sessionId, runToken)
             // 登记时同步保活（不等 job 体内异步解析），结束配对释放；

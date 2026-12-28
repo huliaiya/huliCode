@@ -66,6 +66,9 @@ class InterjectionQueue @Inject constructor() {
     /** clearAll 的全局丢弃水位，与会话水位取较大者。 */
     private var discardThroughSeqAll = 0L
 
+    /** 已按过期舍弃过的 restore seq（有界）：同批重复 restore 不重复计数/告知。 */
+    private val expiredRestoreSeqs = LinkedHashSet<Long>()
+
     /**
      * 入队一条插话并回报是否接受。序号在锁内生成：与停止丢弃水位同锁串行，
      * 停止前开始入队但锁外生成序号的插话不会拿到水位之后的新序号复活已停运行。
@@ -122,6 +125,10 @@ class InterjectionQueue @Inject constructor() {
         const val MAX_PER_SESSION = 64
         const val MAX_TOTAL_CHARS = 2_000_000L
         const val MAX_IMAGES_PER_SESSION = 32
+
+        /** restore 可接受的最大插话年龄：超此视为过期残留不复活。 */
+        const val MAX_RESTORE_AGE_MS = 15 * 60 * 1000L
+        const val MAX_EXPIRED_RESTORE_SEQS = 1024
     }
 
     private fun watermarkLocked(sessionId: String): Long =
@@ -175,19 +182,46 @@ class InterjectionQueue @Inject constructor() {
 
     /**
      * 补发启动失败时把认领的插话按原序放回队首；已越过丢弃水位的（停止/回滚后）不放回。
-     * 放回时同样受条数/字符/图片上限约束（期间可能已有新插话入队）：放不下的
-     * 从队尾（最新）开始舍弃并返回舍弃条数，调用方应告知用户，不静默丢。
-     * 返回实际舍弃的条数（水位过滤的不算，那是用户停止的主动丢弃）。
+     * 已过期的（入队超过 [MAX_RESTORE_AGE_MS]，如补发启动长时间被拒后
+     * 才放回）同样不放回：过期残留会在无关的后续轮次被当作新插话注入，
+     * 上下文早已对不上。已在队列中或本批重复的 seq 去重，重复 restore
+     * 不产生副本。放回时同样受条数/字符/图片上限约束（期间可能已有新
+     * 插话入队）：放不下的从队尾（最新）开始舍弃并返回舍弃条数，
+     * 调用方应告知用户，不静默丢。
+     * 返回实际舍弃的条数（过期计入；水位过滤与去重不算，前者是用户
+     * 停止的主动丢弃，后者原条目仍在队列）。
      */
-    fun restore(sessionId: String, items: List<AgentInterjection>): Int {
+    fun restore(
+        sessionId: String,
+        items: List<AgentInterjection>,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int {
         if (items.isEmpty()) return 0
         synchronized(lock) {
             val watermark = watermarkLocked(sessionId)
-            val live = items.filter { it.seq > watermark }
-            if (live.isEmpty()) return 0
+            val queuedSeqs = queue[sessionId]?.map { it.seq }?.toHashSet() ?: hashSetOf()
+            var expired = 0
+            val seen = HashSet<Long>()
+            val live = items.filter { item ->
+                when {
+                    item.seq <= watermark || item.seq <= 0L -> false
+                    item.seq in queuedSeqs || item.seq in expiredRestoreSeqs ||
+                        !seen.add(item.seq) -> false
+                    nowMs - item.enqueuedAtMs > MAX_RESTORE_AGE_MS -> {
+                        expired++
+                        expiredRestoreSeqs.add(item.seq)
+                        while (expiredRestoreSeqs.size > MAX_EXPIRED_RESTORE_SEQS) {
+                            expiredRestoreSeqs.remove(expiredRestoreSeqs.first())
+                        }
+                        false
+                    }
+                    else -> true
+                }
+            }
+            if (live.isEmpty()) return expired
             val list = queue.getOrPut(sessionId) { mutableListOf() }
             list.addAll(0, live)
-            var dropped = 0
+            var dropped = expired
             while (list.size > MAX_PER_SESSION ||
                 list.sumOf { itemSizeChars(it) } > MAX_TOTAL_CHARS ||
                 list.sumOf { it.inputImages.size } > MAX_IMAGES_PER_SESSION

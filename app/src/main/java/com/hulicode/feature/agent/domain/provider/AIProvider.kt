@@ -304,6 +304,16 @@ interface AIProvider {
         set(value) {}
 
     /**
+     * 本轮此前阶段已消耗的「已吐字断流重发」次数，由工作流写入并在阶段结束时
+     * 读回：已吐字限次（POST_CONTENT_RESEND_LIMIT）按整轮计数，管线纠正/瘦身
+     * 重发进入新阶段时不清零，避免每阶段各拿一份限次重复计费。总次数仍受
+     * [maxNetworkRetries] 封顶。默认 0。
+     */
+    var alreadyUsedPostContentResends: Int
+        get() = 0
+        set(value) {}
+
+    /**
      * 网络重试的指数退避参数（毫秒）：首次重试的等待与单次等待上限，调用前由工作流按「偏好设置 → 网络」写入。
      * 默认首次 1 秒、逐次翻倍、单次最长 10 秒。
      */

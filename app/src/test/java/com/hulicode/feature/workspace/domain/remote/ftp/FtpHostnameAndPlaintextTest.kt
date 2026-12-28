@@ -41,6 +41,14 @@ class FtpHostnameAndPlaintextTest {
         assertTrue(ftpsHostnameMatches("nas.local", emptyList(), emptyList(), "nas.local"))
         assertFalse(ftpsHostnameMatches("nas.local", listOf("other.local"), emptyList(), "nas.local"))
         assertFalse(ftpsHostnameMatches("nas.local", emptyList(), emptyList(), null))
+        // CN 回退收窄：通配 CN 不认；有 iPAddress SAN 时 CN 不算数。
+        assertFalse(ftpsHostnameMatches("nas.local", emptyList(), emptyList(), "*.local"))
+        assertFalse(
+            ftpsHostnameMatches("nas.local", emptyList(), listOf("192.168.1.10"), "nas.local")
+        )
+        // 过宽通配 SAN 不认，正常两段后缀通配仍认。
+        assertFalse(ftpsHostnameMatches("nas.local", listOf("*.local"), emptyList(), null))
+        assertTrue(ftpsHostnameMatches("nas.home.local", listOf("*.home.local"), emptyList(), null))
     }
 
     @Test
@@ -56,5 +64,63 @@ class FtpHostnameAndPlaintextTest {
         assertTrue(FtpPlaintextConfirmationStore(file).isConfirmed("192.168.1.10", 21))
         store.confirm("192.168.1.10", 21)
         assertEquals(1, file.readLines().filter { it.isNotBlank() }.size)
+    }
+
+    @Test
+    fun plaintextConfirmation_expiresAndRevokes() {
+        val file = File(tmp.root, "ftp-plaintext-confirmed")
+        var now = 1_000_000L
+        val store = FtpPlaintextConfirmationStore(file, ttlMs = 10_000L, nowMs = { now })
+        assertTrue(store.confirm("192.168.1.10", 21))
+        assertTrue(store.isConfirmed("192.168.1.10", 21))
+        now += 10_001L
+        // 到期自动失效，需重新确认。
+        assertFalse(store.isConfirmed("192.168.1.10", 21))
+        assertTrue(store.confirm("192.168.1.10", 21))
+        assertTrue(store.isConfirmed("192.168.1.10", 21))
+        assertTrue(store.revoke("192.168.1.10", 21))
+        assertFalse(store.isConfirmed("192.168.1.10", 21))
+    }
+
+    @Test
+    fun plaintextConfirmation_sanitizesKeyAndCapsEntries() {
+        val file = File(tmp.root, "ftp-plaintext-confirmed")
+        val store = FtpPlaintextConfirmationStore(file, maxEntries = 2)
+        // 注入形态（换行伪造第二条、空白、路径分隔符、坏端口）一律拒绝且不落盘。
+        assertFalse(store.confirm("192.168.1.10\n192.168.1.11:21", 21))
+        assertFalse(store.confirm("evil host", 21))
+        assertFalse(store.confirm("../etc", 21))
+        assertFalse(store.confirm("192.168.1.10", 0))
+        assertFalse(store.confirm("192.168.1.10", 70000))
+        assertFalse(file.exists())
+        assertTrue(store.confirm("192.168.1.10", 21))
+        assertTrue(store.confirm("192.168.1.11", 21))
+        assertTrue(store.confirm("192.168.1.12", 21))
+        // 上限 2：最早到期的被淘汰，新确认保留。
+        assertEquals(2, store.confirmedKeys().size)
+        assertTrue(store.isConfirmed("192.168.1.12", 21))
+    }
+
+    @Test
+    fun plaintextConfirmation_legacyAndTamperedLinesIgnored() {
+        val file = File(tmp.root, "ftp-plaintext-confirmed")
+        // 无到期时间的旧格式行与篡改注入行不采信。
+        file.writeText(
+            "192.168.1.10:21\n" +
+                "evil host:21\t9999999999999\n" +
+                "192.168.1.11:21\tnot-a-number\n"
+        )
+        val store = FtpPlaintextConfirmationStore(file)
+        assertFalse(store.isConfirmed("192.168.1.10", 21))
+        assertFalse(store.isConfirmed("192.168.1.11", 21))
+    }
+
+    @Test
+    fun plaintextConfirmation_writeFailureDoesNotCrash() {
+        // 父路径是普通文件时 mkdirs/写文件必失败：返回 false 不抛异常。
+        val blocker = tmp.newFile("blocker")
+        val store = FtpPlaintextConfirmationStore(File(blocker, "ftp-plaintext-confirmed"))
+        assertFalse(store.confirm("192.168.1.10", 21))
+        assertFalse(store.isConfirmed("192.168.1.10", 21))
     }
 }

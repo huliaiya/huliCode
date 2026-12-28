@@ -157,6 +157,31 @@ class SessionRepoAutoBinderTest {
     }
 
     @Test
+    fun `初始提交预检 fail-closed`() {
+        // 干净扫描（退出码 0、未截断、无危险键）才放行初始提交。
+        assertTrue(
+            RepoAutoBindScan.isConfigScanClean(
+                0, false, "local\tremote.origin.url=https://github.com/a/b.git\n"
+            )
+        )
+        // 危险键、非零退出、超时（退出码 null）、输出截断一律不干净。
+        org.junit.Assert.assertFalse(
+            RepoAutoBindScan.isConfigScanClean(
+                0, false, "local\tfilter.evil.clean=evil %f\n"
+            )
+        )
+        org.junit.Assert.assertFalse(
+            RepoAutoBindScan.isConfigScanClean(1, false, "")
+        )
+        org.junit.Assert.assertFalse(
+            RepoAutoBindScan.isConfigScanClean(null, false, "")
+        )
+        org.junit.Assert.assertFalse(
+            RepoAutoBindScan.isConfigScanClean(0, true, "")
+        )
+    }
+
+    @Test
     fun `pending 过期与跨会话归因收紧`() {
         assertTrue(RepoAutoBindScan.isPendingExpired(0L, 31L * 60 * 1000, 30L * 60 * 1000))
         org.junit.Assert.assertFalse(

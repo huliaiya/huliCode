@@ -22,6 +22,17 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 errors = []
 
 
+def safe_port(parsed, what):
+    """parsed.port 对异常端口（:99999/:abc）抛 ValueError；转成错误清单
+    条目而不是 traceback 崩掉整个校验。返回端口或 None（异常时记 -1
+    哨兵，调用方按非默认端口报错）。"""
+    try:
+        return parsed.port
+    except ValueError:
+        errors.append(f"{what}: 端口非法")
+        return -1
+
+
 def https_host(url, allowed, what):
     if not isinstance(url, str) or len(url) > 2048:
         errors.append(f"{what}: URL 缺失或过长")
@@ -31,8 +42,9 @@ def https_host(url, allowed, what):
         errors.append(f"{what}: 须为 https 且主机在白名单 {sorted(allowed)}，实际 {url!r}")
     if parsed.username or parsed.password:
         errors.append(f"{what}: URL 不得带凭据")
-    if parsed.port not in (None, 443):
-        errors.append(f"{what}: 端口须为默认 443，实际 {parsed.port}")
+    port = safe_port(parsed, what)
+    if port not in (None, 443, -1):
+        errors.append(f"{what}: 端口须为默认 443，实际 {port}")
     if parsed.fragment:
         errors.append(f"{what}: URL 不得带 fragment")
     return parsed
@@ -63,14 +75,18 @@ def check_sponsor_url(url, what, image=False):
         or parsed.password
         or parsed.query
         or parsed.fragment
-        or parsed.port not in (None, 443)
+        or safe_port(parsed, what) not in (None, 443)
     ):
         errors.append(f"{what}: 不符合赞助链接白名单（主机/路径/端口），实际 {url!r}")
 
 
 def check_sponsors(path):
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        errors.append(f"{os.path.relpath(path, ROOT)}: 读取/解析失败: {e}")
+        return
     rel = os.path.relpath(path, ROOT)
     methods = data.get("methods") if isinstance(data, dict) else None
     if not isinstance(methods, list) or len(methods) > 20:

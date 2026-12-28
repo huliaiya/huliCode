@@ -87,6 +87,12 @@ object GitCommandGuard {
         // log.showSignature=true 会让 log/show 调用 gpg 程序验签；
         // 程序本身下方钉回系统工具，这里再关开关双保险。
         add("log.showSignature" to "false")
+        // log.diffMerges=on/first-parent 会让无 diff 选项的 log 对
+        // 合并提交自动生成 diff（触发 textconv/external diff）；
+        // log.follow=true 让带 pathspec 的 log 走重命名检测。
+        // 两者都钉关，仓库 config 不能把纯元数据 log 变成 diff 形态。
+        add("log.diffMerges" to "off")
+        add("log.follow" to "false")
         // credential.helper 是多值累积键：空值重置清掉 system/global/local
         // 已累积的全部 helper（含仓库预置的 `!evil`），之后只挂自己的。
         add("credential.helper" to "")
@@ -154,6 +160,11 @@ object GitCommandGuard {
         add("protocol.ext.allow" to "never")
         add("protocol.fd.allow" to "never")
         add("log.showSignature" to "false")
+        // 仓库 config 的 log.diffMerges/log.follow 能把自动放行的
+        // 纯元数据 log 变成 diff 形态触发 textconv，钉关（与
+        // configOverrides 同口径）。
+        add("log.diffMerges" to "off")
+        add("log.follow" to "false")
         add("gpg.program" to "gpg")
         add("gpg.openpgp.program" to "gpg")
         add("gpg.ssh.program" to "ssh-keygen")

@@ -683,15 +683,17 @@ export default {
       );
       const legacy = allowLegacyExchange(env);
       const configValid = invalidNumericEnvVars(env).length === 0;
-      const ok =
+      const configured =
         Boolean(env.GITEE_CLIENT_ID && env.GITEE_CLIENT_SECRET) &&
         configValid &&
         (!d1Required || backend === "d1") &&
         // 配了 Turnstile secret 却没配清单：代换全 503，不算就绪。
         (!turnstile || turnstileLists);
-      // warnings 不改变 ok（legacy 过渡期可能是有意开启），但
-      // 部署验收必须逐项清零：legacy 应为 false、rate_backend
-      // 应为 d1。App 未支持传 Turnstile token 前勿配 secret。
+      // warnings 与 ok 挂钩：任一 warning 非空 ok=false（503），
+      // 验收/监控只看 ok/ready 即可，不必再逐项看 warnings——此前
+      // legacy 开启/D1 未绑时 ok 仍为 true，验收易误判全绿。
+      // legacy 过渡期有意开启时 health 会报 503，属预期告警，
+      // 代换口本身不受影响；过渡结束改回 false 即恢复。
       const warnings = [
         ...(legacy ? ["legacy_exchange_allowed"] : []),
         ...(backend !== "d1" ? ["d1_not_bound"] : []),
@@ -700,8 +702,12 @@ export default {
         ...(turnstile ? ["turnstile_enabled_app_must_send_token"] : []),
         ...(!configValid ? ["invalid_numeric_env"] : []),
       ];
+      const ok = configured && warnings.length === 0;
       return json(ok ? 200 : 503, {
         ok,
+        // ready 与 ok 同口径（配置齐全且 warnings 清零），供验收脚本
+        // 显式判定，避免只看 200/ok 漏掉 warning。
+        ready: ok,
         rate_backend: backend,
         d1_bound: backend === "d1",
         d1_required: d1Required,

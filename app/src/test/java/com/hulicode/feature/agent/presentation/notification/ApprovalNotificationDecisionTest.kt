@@ -8,7 +8,10 @@ class ApprovalNotificationDecisionTest {
 
     @Test
     fun shortBodyAllowsAction() {
-        val d = approvalNotificationDecision(requiresInAppConfirmation = false, bodyChars = 100)
+        val d = approvalNotificationDecision(
+            requiresInAppConfirmation = false,
+            body = "会话 · Bash\nls -la"
+        )
         assertFalse(d.truncated)
         assertFalse(d.foldedTooLong)
         assertTrue(d.allowActionVisible)
@@ -17,21 +20,29 @@ class ApprovalNotificationDecisionTest {
     @Test
     fun overFoldedBudgetDisablesAllowEvenWhenNotTruncated() {
         // 折叠态按钮未展开就可点：展开预算内（未截断）但超折叠预算
-        // 仍不挂放行按钮，防未展开盲批。
+        // 仍不挂放行按钮，防未展开盲批。45 个汉字宽度 90 > 88。
         val d = approvalNotificationDecision(
             requiresInAppConfirmation = false,
-            bodyChars = APPROVAL_NOTIFICATION_FOLDED_ALLOW_BUDGET_CHARS + 1
+            body = "说".repeat(45)
         )
         assertFalse(d.truncated)
         assertTrue(d.foldedTooLong)
         assertFalse(d.allowActionVisible)
+        // 旧 160 字口径下能放行的 100 字中文正文现在不放行。
+        assertFalse(
+            approvalNotificationDecision(false, "说".repeat(100)).allowActionVisible
+        )
+        // 行数超限同样不放行（每行都很短也一样，折叠态看不到尾行）。
+        assertFalse(
+            approvalNotificationDecision(false, "一\n二\n三\n四\n五").allowActionVisible
+        )
     }
 
     @Test
     fun overBudgetTruncatesAndDisablesAllow() {
         val d = approvalNotificationDecision(
             requiresInAppConfirmation = false,
-            bodyChars = APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS + 1
+            body = "x".repeat(APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS + 1)
         )
         assertTrue(d.truncated)
         assertTrue(d.foldedTooLong)
@@ -40,7 +51,7 @@ class ApprovalNotificationDecisionTest {
 
     @Test
     fun strongConfirmationDisablesAllowEvenWhenShort() {
-        val d = approvalNotificationDecision(requiresInAppConfirmation = true, bodyChars = 10)
+        val d = approvalNotificationDecision(requiresInAppConfirmation = true, body = "短")
         assertFalse(d.truncated)
         assertFalse(d.allowActionVisible)
     }

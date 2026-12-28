@@ -3519,6 +3519,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="backup_auto_backup_run_now">Run automatic backup now</string>
     <string name="backup_auto_backup_hint">Automatic backups exclude secrets; named by date, oldest files are removed beyond the keep limit</string>
     <string name="provider_preset_search">Search providers, models or tags</string>
+    <string name="provider_group_free">Free quota (no sign-up)</string>
     <string name="provider_group_domestic">Domestic</string>
     <string name="provider_group_international">International</string>
     <string name="provider_group_aggregator">Aggregators</string>
@@ -3527,6 +3528,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="agent_complete_notification_session_body">Session \"%1$s\" finished. Tap to view.</string>
     <string name="agent_failed_notification_title">Task interrupted</string>
     <string name="agent_failed_notification_body">Session \"%1$s\" was interrupted: %2$s</string>
+    <string name="agent_interrupted_notification_body">Session \"%1$s\" was interrupted in the background. Tap to view.</string>
     <string name="mcp_save_rejected">MCP config could not be parsed; save rejected, nothing changed</string>
     <string name="mcp_saved_not_connected">Saved without connecting: review it, then enable it manually (project servers also need Trust and connect)</string>
     <string name="tool_confirm_execute_title">Confirm tool execution</string>

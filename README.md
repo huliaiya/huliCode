@@ -51,7 +51,7 @@
 
 HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 Linux 开发环境装进手机：内置 Alpine Linux 容器与终端，AI Agent 能读写文件、执行 Shell 命令、运行构建工具，写代码、调试到构建都在手机本地完成；也可改用远程 SSH 服务器作为执行后端，把手机变成远程项目的移动工作站。
 
-上手无需任何准备：装上 App、在「设置 → AI 配置 → AI 供应商」配好模型即可直接开发，不用电脑，也不用自己搭建环境。HuliCode 不内置模型、不绑定供应商，支持 OpenAI / Anthropic / Gemini 三类协议与自定义供应商；可用 GitHub / 邮箱登录 Huli公益站账号免填 Key（每日 500 次 / 500 万 token，北京时间午夜重置），也可自行配置模型、密钥与端点。
+上手无需任何准备：装上 App、在「设置 → AI 配置 → AI 供应商」配好模型即可直接开发，不用电脑，也不用自己搭建环境。HuliCode 不内置模型、不绑定供应商，支持 OpenAI / Anthropic / Gemini 三类协议与自定义供应商；内置 Huli公益站免费预设，免注册、免登录、免填 Key（网关只暴露一个免费模型），也可自行配置模型、密钥与端点。
 
 ## 功能特性
 
@@ -71,8 +71,8 @@ HuliCode 是运行在 Android 上的通用 AI Coding Agent，把一套完整的 
 
 ### 模型与供应商
 
-- **模型无关** — 不内置模型、不绑定供应商；公益站账号登录免 Key，或自行配置模型、密钥与端点
-- **协议兼容** — 兼容 OpenAI / Anthropic / Gemini 三类协议，内置 Huli公益站预设（GitHub / 邮箱登录账号免填 Key，每日 500 次 / 500 万 token，可绑定合并两个登录方式；也可加入 QQ 群 992913382 获取 Key 手动添加，详见[免费供应商](https://huliaiya.github.io/huliCode/guide/free-providers)），也支持自定义供应商，模型列表与单价可自定义
+- **模型无关** — 不内置模型、不绑定供应商；公益站免费额度免注册免 Key，或自行配置模型、密钥与端点
+- **协议兼容** — 兼容 OpenAI / Anthropic / Gemini 三类协议，内置 Huli公益站预设（免注册、免登录、免填 Key，网关只暴露一个免费模型，详见[免费供应商](https://huliaiya.github.io/huliCode/guide/free-providers)），也支持自定义供应商，模型列表与单价可自定义
 - **多 Key 轮换** — 同一供应商可配多个 Key，按顺序或轮询自动轮换，思考强度可调
 
 ### 开发环境

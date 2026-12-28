@@ -238,6 +238,7 @@ class SyncEngine(
         // 简单递归下载实现（深度/条数/字节上限见 SyncLimits，超限抛错中止）
         suspend fun pull(remoteDir: String, localDir: File, depth: Int) {
             val files = syncClient.listFiles(remoteDir)
+            requireListingWithinCap(files.size, remoteDir)
             for (file in files) {
                 currentCoroutineContext().ensureActive()
                 if (!validName(file.name) || file.isSymlink) { FileLogger.w(TAG, "Sync: skip unsafe remote entry ${file.name}"); continue }
@@ -251,7 +252,8 @@ class SyncEngine(
                     if (!lFile.exists() && !lFile.mkdirs()) throw java.io.IOException("mkdir failed: $lFile")
                     pull(rPath, lFile, depth + 1)
                 } else {
-                    budget.chargeFile(file.size, rPath)
+                    // 声明大小只预检；实际额度封顶下载流，成功后按实际记账。
+                    val allowance = budget.downloadAllowance(file.size, rPath)
                     try {
                         // 冲突副本：本地文件与上次同步指纹不一致（同尺寸改写
                         // 也算，此前只比 size，同尺寸修改被远程直接覆盖丢失）
@@ -270,12 +272,15 @@ class SyncEngine(
                                 )
                             }
                         }
-                        syncClient.downloadFile(rPath, lFile.absolutePath)
+                        val actualBytes = syncClient.downloadFile(rPath, lFile.absolutePath, allowance)
+                        budget.chargeActualBytes(actualBytes, rPath)
                         fingerprints[relativeKey(lFile.absolutePath)] =
                             FileFingerprint(lFile.length(), lFile.lastModified(), sha256Of(lFile))
                         delay(FILE_SYNC_DELAY_MS)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        // 超限（报小吐大等）中止整次同步，绝不继续下载填盘。
+                        if (e is SyncLimitExceededException) throw e
                         FileLogger.e(TAG, "Download Error for $rPath: ${e.message}")
                         failures += rPath
                         if (e !is RemoteFileRejectedException) forceReconnect()
@@ -302,6 +307,7 @@ class SyncEngine(
         val budget = SyncBudget()
         suspend fun push(localDir: File, remoteDir: String, depth: Int) {
             val files = localDir.listFiles() ?: return
+            requireListingWithinCap(files.size, localDir.absolutePath)
             for (file in files) {
                 currentCoroutineContext().ensureActive()
                 if (Files.isSymbolicLink(file.toPath())) continue

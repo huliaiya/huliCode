@@ -142,6 +142,7 @@ internal fun ProviderPresetSheet(
                 }
 
                 val groups = listOf(
+                    ProviderGroup.FREE to R.string.provider_group_free,
                     ProviderGroup.DOMESTIC to R.string.provider_group_domestic,
                     ProviderGroup.INTERNATIONAL to R.string.provider_group_international,
                     ProviderGroup.LOCAL to R.string.provider_group_local,

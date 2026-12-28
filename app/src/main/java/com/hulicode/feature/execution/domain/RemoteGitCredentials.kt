@@ -138,16 +138,25 @@ internal class RemoteGitCredentials(
             emptyList()
         }
         val pairs = fixed + includeIf
+        // 不无条件覆盖用户已有的 GIT_CONFIG_*：服务器用户自己导出的
+        // 配置对（代理/署名等）保留，本前缀的键追加在其后（同键后者
+        // 胜出，安全钉死仍盖过用户同键）。已有 COUNT 须先消毒再进
+        // 算术展开：非纯数字/过长一律按 0 处理，防 bash 算术注入
+        // （如 a[$(cmd)]）与超大计数。临时变量用后 unset。
         return buildString {
+            append("__hulicode_git_config_base=0; ")
+            append("case \"\${GIT_CONFIG_COUNT:-}\" in ''|*[!0-9]*|?????*) ;; ")
+            append("*) __hulicode_git_config_base=\$GIT_CONFIG_COUNT;; esac; ")
             append("export GIT_PAGER=cat; ")
-            append("export GIT_CONFIG_COUNT=${pairs.size}; ")
+            append("export GIT_CONFIG_COUNT=\$((__hulicode_git_config_base + ${pairs.size})); ")
             pairs.forEachIndexed { index, (key, value) ->
-                append("export GIT_CONFIG_KEY_$index=")
+                append("export GIT_CONFIG_KEY_\$((__hulicode_git_config_base + $index))=")
                 append(shellQuote(key))
-                append("; export GIT_CONFIG_VALUE_$index=")
+                append("; export GIT_CONFIG_VALUE_\$((__hulicode_git_config_base + $index))=")
                 append(shellQuote(value))
                 append("; ")
             }
+            append("unset __hulicode_git_config_base; ")
         }
     }
 

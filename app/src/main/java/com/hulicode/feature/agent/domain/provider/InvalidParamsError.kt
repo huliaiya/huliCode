@@ -128,14 +128,18 @@ fun Throwable.badResponseUpstreamStatusCode(): Int? {
         match.groupValues[1].trim().trim('"', '\'', ',', ')', ']', '}')
             .toIntOrNull()?.takeIf { it in 400..599 }
     }.toList()
-    // 多个数字 param 时取第一个非 400 的：400 可能只是外层包装码回显，
-    // 真正的上游码（如 401）不能被它盖住。
-    paramCodes.firstOrNull { it != 400 }?.let { return it }
-    Regex("""bad response status code\s*(\d{3})\b""").find(text)
-        ?.groupValues?.get(1)?.toIntOrNull()
-        ?.takeIf { it in 400..599 }
-        ?.let { return it }
-    return paramCodes.firstOrNull()
+    // 400 可能只是外层包装码回显，不参与上游码判定；其余数字 param 必须
+    // 一致才分流。多个不同上游码（如回显的 param=401 与真正的 param=503
+    // 同现）属歧义：此前取第一个非 400 会误分流（误切 Key/误快速失败），
+    // 现在按上游码未知处理，走网关瞬时退避且仍受用户次数封顶。
+    val textualCodes = Regex("""bad response status code\s*(\d{3})\b""")
+        .findAll(text).mapNotNull {
+            it.groupValues[1].toIntOrNull()?.takeIf { code -> code in 400..599 }
+        }.toList()
+    val upstreamCodes = (paramCodes + textualCodes).filter { it != 400 }.distinct()
+    if (upstreamCodes.size > 1) return null
+    upstreamCodes.firstOrNull()?.let { return it }
+    return paramCodes.firstOrNull() ?: textualCodes.firstOrNull()
 }
 
 /** 是否确为 bad_response_status_code 的 400 包装形态（不看上游码分流）。 */
@@ -223,7 +227,9 @@ fun Throwable.isExplicitNonRetryable403Error(): Boolean {
     }
     if (!has403) return false
     val text = providerErrorText()
-    if (EXPLICIT_403_EVIDENCE.any { it in text }) return true
+    // 证据按词边界命中，不做裸子串：invalid_request_error_count 之类更长
+    // 标识符、或文案中嵌着证据词的复合词不能把普通 403 误杀成快速失败。
+    if (EXPLICIT_403_EVIDENCE_REGEX.containsMatchIn(text)) return true
     // param 指出具体参数（非纯数字上游码）即参数错。
     return PARAM_VALUE_REGEX.findAll(text).any { match ->
         val value = match.groupValues[1].trim().trim('"', '\'', ',', ')', ']', '}')
@@ -234,7 +240,7 @@ fun Throwable.isExplicitNonRetryable403Error(): Boolean {
 
 private const val MAX_EXPLICIT_403_DEPTH = 6
 
-/** 403 响应体里的确定性鉴权/参数证据（小写子串，文案已小写化）。 */
+/** 403 响应体里的确定性鉴权/参数证据（小写，文案已小写化；按词边界匹配）。 */
 private val EXPLICIT_403_EVIDENCE = listOf(
     "invalid_api_key",
     "invalid api key",
@@ -252,6 +258,11 @@ private val EXPLICIT_403_EVIDENCE = listOf(
     "cyber_policy",
     "context_window_exceeded",
     "context_length_exceeded"
+)
+
+private val EXPLICIT_403_EVIDENCE_REGEX = Regex(
+    EXPLICIT_403_EVIDENCE.joinToString("|") { Regex.escape(it) }
+        .let { "(?<![a-z0-9_])(?:$it)(?![a-z0-9_])" }
 )
 
 /** param 字段取值：JSON `"param":"x"` / `"param":""`、enrich 文案 `param=x` 都认。 */

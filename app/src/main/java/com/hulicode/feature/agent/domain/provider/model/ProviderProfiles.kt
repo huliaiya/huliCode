@@ -6,7 +6,7 @@ enum class ProviderThinkingStyle { NONE, ZHIPU_BODY, ARK_BODY, DASHSCOPE_BODY }
 data class ProviderModelPreset(val model: String, val label: String)
 
 /** 供应商预设分组，用于可搜索分组列表。 */
-enum class ProviderGroup { DOMESTIC, INTERNATIONAL, AGGREGATOR, LOCAL }
+enum class ProviderGroup { FREE, DOMESTIC, INTERNATIONAL, AGGREGATOR, LOCAL }
 
 data class ProviderProfile(
     val id: String,

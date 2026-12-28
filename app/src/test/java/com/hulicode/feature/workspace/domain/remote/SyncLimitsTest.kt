@@ -7,6 +7,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.nio.file.Files
@@ -58,6 +59,46 @@ class SyncLimitsTest {
         assertThrows(FileNotFoundException::class.java) { openLocalUpload(link) }
         assertThrows(FileNotFoundException::class.java) {
             openLocalUpload(File(tmp.root, "missing.txt"))
+        }
+    }
+
+    @Test
+    fun budget_downloadAllowanceAndActualAccounting() {
+        val budget = SyncBudget(maxEntries = 10, maxFileBytes = 10, maxTotalBytes = 15)
+        // 声明报小（1）只预检不记账，额度为单文件/总剩余取小。
+        assertEquals(10L, budget.downloadAllowance(1, "a"))
+        // 实际吐大到额度内按实际记账。
+        budget.chargeActualBytes(10, "a")
+        assertEquals(5L, budget.downloadAllowance(1, "b"))
+        assertThrows(SyncLimitExceededException::class.java) {
+            budget.chargeActualBytes(6, "b")
+        }
+        assertThrows(SyncLimitExceededException::class.java) {
+            SyncBudget(maxFileBytes = 10).downloadAllowance(11, "big")
+        }
+    }
+
+    @Test
+    fun boundedDownload_capsActualBytesAndDropsOverflow() {
+        val sink = ByteArrayOutputStream()
+        val stream = BoundedDownloadOutputStream(sink, maxBytes = 5, name = "f")
+        stream.write("abc".toByteArray())
+        assertThrows(SyncLimitExceededException::class.java) {
+            stream.write("def".toByteArray())
+        }
+        // 超限字节不落盘，已写计数不变。
+        assertEquals("abc", String(sink.toByteArray()))
+        assertEquals(3L, stream.bytesWritten)
+        val exact = BoundedDownloadOutputStream(ByteArrayOutputStream(), maxBytes = 3, name = "g")
+        exact.write("xyz".toByteArray())
+        assertEquals(3L, exact.bytesWritten)
+    }
+
+    @Test
+    fun listingCap_singleDirectoryBounded() {
+        requireListingWithinCap(SyncLimits.MAX_ENTRIES_PER_DIR, "/r")
+        assertThrows(SyncLimitExceededException::class.java) {
+            requireListingWithinCap(SyncLimits.MAX_ENTRIES_PER_DIR + 1, "/r")
         }
     }
 }

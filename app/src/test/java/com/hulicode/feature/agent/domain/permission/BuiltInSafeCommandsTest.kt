@@ -33,7 +33,8 @@ class BuiltInSafeCommandsTest {
         // 纯元数据 log 与不触发 config 命令键的子命令仍自动放行。
         assertTrue(safe("git log --oneline -5"))
         assertTrue(safe("git log --graph --decorate -10"))
-        assertTrue(safe("git log --name-only -3"))
+        assertTrue(safe("git log --since=2026-01-01 --author=alice -3"))
+        assertTrue(safe("git log -a --oneline -5"))
         assertTrue(safe("git rev-parse HEAD"))
         assertTrue(safe("git ls-files"))
         assertTrue(safe("git config --get user.name"))
@@ -55,6 +56,93 @@ class BuiltInSafeCommandsTest {
         assertFalse(safe("git log --numstat -3"))
         assertFalse(safe("git log --show-signature -1"))
         assertFalse(safe("git stash list --stat"))
+    }
+
+    @Test
+    fun gitLogImplicitDiffForms_areNotSafe() {
+        // 隐含 diff 形态走 diff 机器，可触发 textconv/external diff
+        // 等仓库 config 命令键，无审批不得自动放行。此前
+        // --remerge-diff/--compact-summary/--stat-width/--name-only
+        // 等不在拦截表内被放行。
+        for (command in listOf(
+            "git log --remerge-diff -3",
+            "git log --compact-summary -3",
+            "git log --stat-width=80 -3",
+            "git log --stat-name-width=20 -3",
+            "git log --stat-graph-width=10 -3",
+            "git log --stat-count=5 -3",
+            "git log --name-only -3",
+            "git log --name-status -3",
+            "git log --raw -3",
+            "git log --summary -3",
+            "git log --shortstat -3",
+            "git log --check -3",
+            "git log --dirstat -3",
+            "git log --dirstat-by-file -3",
+            "git log --cumulative -3",
+            "git log --cc -3",
+            "git log -c -3",
+            "git log -m -3",
+            "git log -mp -3",
+            "git log --diff-merges=on -3",
+            "git log --diff-merges=first-parent -3",
+            "git log --combined-all-paths -c -3",
+            "git log -Ssecret -3",
+            "git log -Gsecret -3",
+            "git log --pickaxe-regex -Ssecret -3",
+            "git log --pickaxe-all -Ssecret -3",
+            "git log -L1,5:src/Main.kt",
+            "git log --follow -- src/Main.kt",
+            "git log -M90% -3",
+            "git log -C -3",
+            "git log --find-renames -3",
+            "git log --diff-filter=M -3",
+            "git log --textconv -3",
+            "git log --ext-diff -3",
+            // 长选项缩写 git 照样执行，不能靠缩写绕过。
+            "git log --stat-w=80 -3",
+            "git log --compact -3",
+            "git log --remerge -3",
+            "git log --name-o -3",
+            "git log --textc -3",
+            "git log --ext-d -3",
+            "git log --show-sig -3",
+            "git stash list --name-only",
+            "git stash show",
+            "git describe --dirty",
+            "git describe --broken"
+        )) {
+            assertFalse(command, safe(command))
+        }
+        // 纯元数据 log 与否定形态仍自动放行；-- 后是 pathspec 不是选项。
+        assertTrue(safe("git log --oneline --graph -5"))
+        assertTrue(safe("git log --no-patch --oneline -5"))
+        assertTrue(safe("git log --no-textconv --oneline -5"))
+        assertTrue(safe("git log --oneline -- --stat"))
+        assertTrue(safe("git describe --tags"))
+        assertTrue(safe("git ls-tree --name-only HEAD"))
+    }
+
+    @Test
+    fun gitLogImplicitDiffForms_blockRememberedRules() {
+        // 记忆规则与内置白名单同口径：存量 Bash(git log) 记忆复用
+        // isGitConfigExecutableForm，-m/-S/-G 等形态同样拦截，
+        // textconv 不能借记忆规则无审批执行。
+        fun configExecutable(command: String): Boolean =
+            BuiltInSafeCommands.isGitConfigExecutableForm(
+                ShellCommandParser.analyze(command).segments.first()
+            )
+        for (command in listOf(
+            "git log -m", "git log -Ssecret", "git log -Gsecret",
+            "git log --remerge-diff", "git log --compact-summary",
+            "git log --stat-width=80", "git log --name-only",
+            "git log --textconv --stat", "git log --textc",
+            "git stash show", "git stash list -m"
+        )) {
+            assertTrue(command, configExecutable(command))
+        }
+        assertFalse(configExecutable("git log --oneline -5"))
+        assertFalse(configExecutable("git stash list"))
     }
 
     @Test

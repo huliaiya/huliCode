@@ -475,6 +475,9 @@ class LlmRequestPipeline @Inject constructor(
             val userMaxRetries = provider.maxNetworkRetries.coerceAtLeast(0)
             // 本轮已消耗的重试次数：重试层的原样重试（Retrying 事件）+ 瘦身重发。
             var retriesConsumed = 0
+            // 本轮已消耗的已吐字断流重发次数：限次按整轮计数，纠正/瘦身进入
+            // 新阶段时不清零（此前每阶段各拿一份限次，重复生成重复计费）。
+            var postContentResendsUsed = 0
             var retryPrefixText = ""
             var attemptContext = context
             // 首发前预瘦身：大体量先裁旧工具输出（2 级再激进裁剪 + 降思考），
@@ -528,6 +531,7 @@ class LlmRequestPipeline @Inject constructor(
                 null
             }
             provider.alreadyUsedRetries = retriesConsumed
+            provider.alreadyUsedPostContentResends = postContentResendsUsed
             try {
                 try {
                     provider.completeStream(
@@ -589,6 +593,10 @@ class LlmRequestPipeline @Inject constructor(
                     // （压缩摘要、下一轮调用都应从用户总次数重新算）。
                     provider.gatewayStageRetries = null
                     provider.alreadyUsedRetries = 0
+                    // 已吐字重发计数读回整轮预算再清 provider 字段：纠正/瘦身
+                    // 下一阶段从已用次数续起，不清零；清字段防污染复用的 provider。
+                    postContentResendsUsed = provider.alreadyUsedPostContentResends
+                    provider.alreadyUsedPostContentResends = 0
                 }
                 break
             } catch (interrupted: ReasoningLoopInterrupted) {

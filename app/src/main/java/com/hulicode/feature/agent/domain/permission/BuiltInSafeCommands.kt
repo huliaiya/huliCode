@@ -33,10 +33,12 @@ object BuiltInSafeCommands {
      * （filter.<driver>.clean 在 status 刷新索引时、diff.<driver>.textconv/
      * command 与 diff.external 在 diff/show --stat 时）无法用 env
      * GIT_CONFIG_* 逐个钉死，自动放行等于无审批执行仓库预置命令。
-     * log 只收非 diff 形态（--oneline/--graph 等元数据），--stat 等
-     * 产生 diff 的形态与 --show-signature 一律弹窗，见
-     * [isGitConfigExecutableForm]；单值执行键（log.showSignature/
-     * gpg.*.program 等）另由容器/远程 env 钉死。
+     * log 只收非 diff 形态（--oneline/--graph 等元数据）；一切隐含
+     * diff 的形态（--stat 家族/--compact-summary/--name-only/-m/-c/
+     * --remerge-diff/-S/-G pickaxe/-L 等）与 --show-signature 一律
+     * 弹窗，见 [isGitConfigExecutableForm]；单值执行键
+     * （log.showSignature/log.diffMerges/gpg.*.program 等）另由
+     * 容器/远程 env 钉死。
      */
     private val GIT_READ_ONLY_PREFIXES: List<String> = listOf(
         "git log",
@@ -83,12 +85,57 @@ object BuiltInSafeCommands {
         "--show-signature", "--textconv"
     )
 
-    /** git log 中会产生 diff（从而触发 textconv/filter/external diff
-     *  等仓库 config 命令键）的选项；带这些选项的 log 不自动放行。 */
+    /**
+     * git log/stash 中隐含 diff 的长选项全集：只要出现就走 diff 机器
+     * （算行数/内容比较/重命名检测），可触发仓库 config 的
+     * diff.<driver>.textconv/command 与 diff.external，无审批不得
+     * 执行。此前只列了 --stat 等少数几个，--remerge-diff/
+     * --compact-summary/--stat-width/--name-only/--dirstat 等形态
+     * 仍被自动放行（记忆规则同漏）。含：
+     * - 统计/名单类 diff 格式：--stat 家族（含 --stat-width 等
+     *   只改宽度的形态，git 对 log 单独给它也开启 stat 输出）、
+     *   --compact-summary/--shortstat/--numstat/--name-only/
+     *   --name-status/--raw/--summary/--check/--dirstat 家族/
+     *   --cumulative；
+     * - 补丁类：--patch 家族/--unified/--word-diff/--color-words/
+     *   --function-context/--inter-hunk-context/--binary/--text；
+     * - 合并 diff 类：--cc/-c/-m 的长形态 --diff-merges/
+     *   --remerge-diff/--combined-all-paths；
+     * - 内容搜索/重命名检测类：--pickaxe 家族（-S/-G 的长形态）、
+     *   --follow/--find-renames/--find-copies(-harder)/
+     *   --break-rewrites/--diff-filter。
+     * 匹配含 git 长选项缩写（--stat-w/--compact/--remerge/
+     * --textc 等无歧义缩写 git 照样执行）与同族变体
+     * （--dirstat-by-file），见 [isGitLogDiffToken]；--no-* 否定
+     * 形态（--no-patch/--no-textconv 等）是关 diff，不算。
+     */
     private val GIT_LOG_DIFF_TOKENS = setOf(
-        "--stat", "--shortstat", "--numstat", "--check", "--follow",
-        "--find-renames", "--find-copies", "--find-copies-harder",
-        "--break-rewrites", "--diff-filter", "--diff-merges"
+        "--stat", "--stat-width", "--stat-name-width",
+        "--stat-graph-width", "--stat-count", "--compact-summary",
+        "--shortstat", "--numstat", "--name-only", "--name-status",
+        "--raw", "--summary", "--check", "--dirstat",
+        "--dirstat-by-file", "--cumulative",
+        "--patch", "--patch-with-stat", "--patch-with-raw",
+        "--unified", "--word-diff", "--color-words",
+        "--function-context", "--inter-hunk-context", "--binary",
+        "--text", "--cc", "--combined-all-paths", "--remerge-diff",
+        "--diff-merges", "--follow", "--find-renames",
+        "--find-copies", "--find-copies-harder", "--break-rewrites",
+        "--diff-filter", "--pickaxe-regex", "--pickaxe-all"
+    )
+
+    /**
+     * git log/stash 中隐含 diff 的短选项字符：p/u/U/W 补丁、
+     * c 合并 diff、m 合并逐父 diff、S/G pickaxe 内容搜索、
+     * M/C/B 重命名/复制/改写检测、L 行级 log（输出补丁）。
+     * 组合形态（-mp/-Sfoo/-M90%/-U3）同样算。注意 log 的 -a 是
+     * --all（全部引用）不是 diff 的 --text，不在此列。
+     * 此前 -m/-S/-G 只在历史内容判定里，记忆规则复用的
+     * [isGitConfigExecutableForm] 不含它们，存量 `Bash(git log)`
+     * 记忆仍可无审批放行。
+     */
+    private val GIT_LOG_DIFF_SHORT_FLAGS = setOf(
+        'p', 'u', 'U', 'W', 'c', 'm', 'S', 'G', 'M', 'C', 'B', 'L'
     )
 
     /** 搜索读隐藏/被忽略文件的开关（rg/ack/grep 通用形态）。 */
@@ -182,12 +229,9 @@ object BuiltInSafeCommands {
             return false
         }
         if (program == "git") {
-            if (segmentTokens.any { t ->
-                    t in GIT_DANGEROUS_TOKENS || t.startsWith("--output=") ||
-                        t.startsWith("--open-files-in-pager=") ||
-                        GIT_DANGEROUS_TOKENS.any { d -> t.startsWith("$d=") }
-                }
-            ) {
+            // --output/--ext-diff/--textconv/--show-signature 等可写盘/
+            // 执行外部程序的选项（含 --textc/--ext-d 等长选项缩写）。
+            if (segmentTokens.any { isGitDangerousToken(it) }) {
                 return false
             }
             // status/diff/show 与 log 的 diff 形态可被仓库 config 通配族
@@ -208,7 +252,8 @@ object BuiltInSafeCommands {
         }
         // git 历史内容形态（diff 无参/show rev:path/log --patch-with-stat
         // 等）会整段输出历史文件内容（含曾提交又删除的密钥），不自动放行；
-        // 只有元数据形态（--stat/--name-only/--oneline 等）仍安全。
+        // log 的 diff 格式形态（--stat/--name-only 等）已由上方
+        // isGitConfigExecutableForm 拦截，只有纯元数据 log 仍安全。
         if (program == "git" && isGitHistoryContentForm(segmentTokens)) {
             return false
         }
@@ -251,48 +296,105 @@ object BuiltInSafeCommands {
         "--notes", "--no-notes", "--walk-reflogs"
     )
 
+    /**
+     * 长选项名是否命中 [blocked] 集合：精确命中、同族变体
+     * （--dirstat-by-file 之于 --dirstat）或 git 无歧义缩写
+     * （--stat-w/--compact/--remerge/--textc，git parse-options
+     * 照样执行）都算。--no-* 否定形态是关 diff/关执行，不算
+     * （--no-patch/--no-textconv/--no-renames）；与开启形态同现
+     * 时开启形态本身已被拦截，不依赖先后顺序判定。
+     */
+    private fun isBlockedLongOption(t: String, blocked: Set<String>): Boolean {
+        if (!t.startsWith("--") || t.length <= 2) return false
+        val name = t.substring(2).substringBefore('=')
+        if (name.isEmpty() || name.startsWith("no-")) return false
+        return blocked.any { option ->
+            val blockedName = option.removePrefix("--")
+            name == blockedName ||
+                name.startsWith("$blockedName-") ||
+                blockedName.startsWith(name)
+        }
+    }
+
+    /** 可写盘/执行外部程序的 git 选项（含长选项缩写）。 */
+    private fun isGitDangerousToken(t: String): Boolean =
+        isBlockedLongOption(t, GIT_DANGEROUS_TOKENS)
+
+    /**
+     * 短选项串里真正生效的 flag 字符：S/G/M/C/B/U/L/n/O 带值，
+     * 其后字符是值不是 flag（-Sfoo 只生效 S、-n5 只生效 n）；
+     * 数字是 -<n> 条数简写，不是 flag。
+     */
+    private fun gitShortFlagChars(t: String): Set<Char> {
+        if (!t.startsWith("-") || t.startsWith("--") || t.length <= 1) {
+            return emptySet()
+        }
+        val flags = linkedSetOf<Char>()
+        for (c in t.drop(1)) {
+            if (c.isDigit()) continue
+            flags += c
+            if (c in setOf('S', 'G', 'M', 'C', 'B', 'U', 'L', 'n', 'O')) break
+        }
+        return flags
+    }
+
+    /** 单个 token 是否为 log/stash 隐含 diff 形态（长/短选项）。 */
+    private fun isGitLogDiffToken(t: String): Boolean =
+        isBlockedLongOption(t, GIT_LOG_DIFF_TOKENS) ||
+            isGitDangerousToken(t) ||
+            gitShortFlagChars(t).any { it in GIT_LOG_DIFF_SHORT_FLAGS }
+
     /** 输出历史文件内容的 git 选项（补丁/词级 diff/上下文展开）。 */
     private fun isGitPatchToken(t: String): Boolean {
-        if (t in setOf(
-                "-p", "--patch", "--patch-with-stat", "--patch-with-raw",
-                "-u", "--unified", "--word-diff", "--color-words",
-                "--function-context", "--inter-hunk-context", "--binary",
-                "-W", "--cc", "-c", "--combined-all-paths", "--textconv",
-                "--ext-diff", "--no-textconv"
+        if (isBlockedLongOption(
+                t,
+                setOf(
+                    "--patch", "--patch-with-stat", "--patch-with-raw",
+                    "--unified", "--word-diff", "--color-words",
+                    "--function-context", "--inter-hunk-context",
+                    "--binary", "--cc", "--combined-all-paths",
+                    "--textconv", "--ext-diff"
+                )
             )
-        ) return t != "--no-textconv"
-        if (t.startsWith("--unified=") || t.startsWith("--word-diff=") ||
-            t.startsWith("--patch=") || t.startsWith("--inter-hunk-context=")
         ) return true
-        // 组合短 flag：-p/-u/-U<n>/-W 任一即补丁形态（如 -U3、-pu）。
-        return t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
-            t.drop(1).any { it == 'p' || it == 'u' || it == 'U' || it == 'W' }
+        // 组合短 flag：-p/-u/-U<n>/-W/-c/-L 任一即补丁形态（如 -U3、-pu）。
+        return gitShortFlagChars(t).any {
+            it == 'p' || it == 'u' || it == 'U' || it == 'W' ||
+                it == 'c' || it == 'L'
+        }
     }
 
     /**
      * 该 git 段是否可能被仓库 config 命令键触发执行（纯逻辑，供单测）：
      * status（filter clean/fsmonitor）、diff/show（textconv/diff driver/
-     * external diff）整类算；log 仅 diff 形态（--stat 等）与验签形态算，
-     * 纯元数据 log（--oneline/--graph/--name-only 等）不算——其单值
-     * 执行键已由 env 钉死。记忆规则放行前复用同一判定，存量
-     * `Bash(git status)` 记忆不再无审批执行。
+     * external diff）整类算；log/stash list 的一切隐含 diff 形态
+     * （--stat 家族/--compact-summary/--name-only/-m/-c/
+     * --remerge-diff/-S/-G/-L 等，含长选项缩写与组合短 flag）与
+     * 验签/写盘形态算，纯元数据 log（--oneline/--graph/--decorate）
+     * 不算——其单值执行键已由 env 钉死（log.showSignature/
+     * log.diffMerges/log.follow/gpg.*.program）。stash show 无参即
+     * 输出补丁，整类算；describe --dirty/--broken 要跑 diff-index
+     * 查工作树，同样算。记忆规则放行前复用同一判定，存量
+     * `Bash(git log)`/`Bash(git status)` 记忆不再无审批执行
+     * textconv 等仓库预置命令。
      */
     fun isGitConfigExecutableForm(segmentTokens: List<String>): Boolean {
         if (segmentTokens.firstOrNull()?.substringAfterLast('/') != "git") return false
         val sub = segmentTokens.getOrNull(1) ?: return false
         if (sub in setOf("status", "diff", "show")) return true
-        // stash list 接受 log 选项（--stat/-p 等同样走 diff 机器）。
-        if (sub != "log" && sub != "stash") return false
         val args = segmentTokens.drop(2)
-        return args.any { t ->
-            t in GIT_LOG_DIFF_TOKENS ||
-                GIT_LOG_DIFF_TOKENS.any { d -> t.startsWith("$d=") } ||
-                t in GIT_DANGEROUS_TOKENS ||
-                GIT_DANGEROUS_TOKENS.any { d -> t.startsWith("$d=") } ||
-                isGitPatchToken(t) ||
-                // -M/-C/-B 组合短 flag：重命名/复制检测走 diff 机器。
-                (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
-                    t.drop(1).any { it == 'M' || it == 'C' || it == 'B' })
+        // -- 之后是 pathspec，不是选项（git log -- --stat 是查该路径）。
+        val optionArgs = args.takeWhile { it != "--" }
+        return when (sub) {
+            // stash list 接受 log 选项，同样走 diff 机器；
+            // stash show 无参即补丁，整类拦截。
+            "log" -> optionArgs.any { isGitLogDiffToken(it) }
+            "stash" -> args.firstOrNull() == "show" ||
+                optionArgs.any { isGitLogDiffToken(it) }
+            "describe" -> optionArgs.any {
+                isBlockedLongOption(it, setOf("--dirty", "--broken"))
+            }
+            else -> false
         }
     }
 
@@ -319,12 +421,18 @@ object BuiltInSafeCommands {
                 t in GIT_METADATA_FLAGS || GIT_METADATA_FLAGS.any { f -> t.startsWith("$f=") }
             }
             "log" -> args.any { t ->
-                t == "-S" || t.startsWith("-S") && t.length > 2 && !t.startsWith("--") ||
-                    t == "-G" || t.startsWith("-G") && t.length > 2 && !t.startsWith("--") ||
-                    t.startsWith("--grep") || t.startsWith("--pickaxe") ||
+                // -S/-G pickaxe、-m 合并 diff、-L 行级 log 含组合形态
+                // （-mp/-Sfoo）；长形态含缩写（--diff-merges/--remerge）。
+                gitShortFlagChars(t).any {
+                    it == 'S' || it == 'G' || it == 'm' || it == 'L'
+                } ||
+                    isBlockedLongOption(
+                        t,
+                        setOf("--pickaxe-regex", "--pickaxe-all", "--diff-merges", "--remerge-diff")
+                    ) ||
+                    t.startsWith("--grep") ||
                     (t.contains("%b") || t.contains("%B")) ||
-                    t == "--show-notes" || t.startsWith("--show-notes=") ||
-                    t == "-m" || t == "--diff-merges" || t.startsWith("--diff-merges=")
+                    t == "--show-notes" || t.startsWith("--show-notes=")
             }
             "for-each-ref" -> args.any { t ->
                 t.contains("%(contents") || t.contains("%(body") || t.contains("%(subject")

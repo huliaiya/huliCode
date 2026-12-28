@@ -15,7 +15,7 @@ Tip: tapping "Download APK" on the [homepage](/en/) also opens GitHub Releases.
 
 ## 1. First Launch & Onboarding Guide
 
-Open HuliCode and you will land on Home (today's free quota and container/SSH status); tap Chat in the bottom bar for conversations. Grant storage permission on first use — otherwise the AI cannot access files on your phone.
+Open HuliCode and you will land on Home (container/SSH status); tap Chat in the bottom bar for conversations. Grant storage permission on first use — otherwise the AI cannot access files on your phone.
 
 On first launch, the app automatically starts an interactive spotlight onboarding guide, walking you through the complete flow: "Open sidebar → Enter Settings to configure a vendor and fetch models → Return home to select model → Send first message". In each step, you can tap the highlighted target or the "Next" button on the card to proceed, or tap "Skip" at any time. If you want to review the walkthrough later, you can restart it anytime via "Settings → Re-run onboarding".
 
@@ -72,4 +72,4 @@ Type in the input box and hit send. The mode button on the left of the input box
 ## Current navigation and no-key path
 
 - The app opens on Home; the bottom bar is Home / Chat / Files / Settings. Tapping Chat opens the chat picker first: search and open existing chats from all workspaces (pinned first, with running and current chats marked), or tap "New chat" to start one in the current workspace; inside a chat, tapping Chat in the bottom bar returns to the picker.
-- The Home quota card shows today's free model calls and tokens used/total/remaining, progress bars and reset time; signed out it prompts you to sign in, and on network hiccups it keeps the last cached quota instead of falsely reporting signed-out. The local container card shows the current container name and CPU/memory/load (refreshed about every 2 seconds; on devices that restrict system usage reads it falls back to app/container process usage instead of staying on "sampling"); with SSH it shows connected/connecting/failed/not-connected plus remote usage. Below it, "Recent sessions" lists the 3 most recently updated sessions in the current workspace; tap one to open it.
+- The sign-in entry at the top of Home currently shows "Not yet available"; the free model needs no sign-up or sign-in — add the "Huli公益站" preset under Settings, AI configuration, AI vendors to use it without a key. The local container card shows the current container name and CPU/memory/load (refreshed about every 2 seconds; on devices that restrict system usage reads it falls back to app/container process usage instead of staying on "sampling"); with SSH it shows connected/connecting/failed/not-connected plus remote usage. Below it, "Recent sessions" lists the 3 most recently updated sessions in the current workspace; tap one to open it.

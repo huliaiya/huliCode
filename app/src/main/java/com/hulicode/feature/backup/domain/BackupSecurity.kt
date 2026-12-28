@@ -958,37 +958,43 @@ object BackupSecurity {
      * 工作区相对路径是否为 `.git/hooks` 下文件（任意层级仓库）：
      * hooks 在 git 操作时自动执行，备份导出不带、还原不写，
      * 否则恶意备份/明文备份可借 hooks 在还原后执行任意命令。
+     * 子模块名可含斜杠（`libs/foo` 的 gitdir 是
+     * `.git/modules/libs/foo/`），此前只认 `modules/<单段名>/hooks`，
+     * 含斜杠子模块的 hooks 不认、原样还原。现按「modules/worktrees
+     * 之下任意层级出现 hooks 段」判定；子模块名恰含 hooks 段时
+     * 其 gitdir 文件会被误排除，属 fail-safe 方向。
      */
     fun isGitHooksPath(parts: List<String>): Boolean {
         val gitIndex = parts.indexOf(".git")
         if (gitIndex < 0) return false
         val rel = parts.drop(gitIndex + 1)
-        return rel.firstOrNull() == "hooks" ||
-            // 子模块（含嵌套子模块）与 worktree gitdir 下的 hooks。
-            rel.windowed(3).any {
-                (it[0] == "modules" || it[0] == "worktrees") && it[2] == "hooks"
-            }
+        if (rel.firstOrNull() == "hooks") return true
+        return rel.firstOrNull() in setOf("modules", "worktrees") &&
+            rel.drop(1).contains("hooks")
     }
 
     /**
      * 工作区相对路径是否为 git 配置文件：`.git/config`、
      * `.git/config.worktree`、子模块 `.git/modules/<name>/config`
-     * （含嵌套子模块）、worktree 专属
-     * `.git/worktrees/<name>/config.worktree`（及子模块下的 worktree）。
-     * 此前不认 worktree config，还原时其命令键不净化直接落盘。
+     * （含嵌套子模块与含斜杠的子模块名 `libs/foo`，此前按
+     * `modules/<单段名>` 成对匹配，含斜杠时不认、命令键不净化
+     * 直接落盘）、worktree 专属
+     * `.git/worktrees/<name>/config.worktree`（及子模块下的
+     * worktree）。`.gitmodules` 同为 git config 格式且含
+     * submodule url/update（ext:: 传输与 !命令），一并净化。
      */
     fun isGitConfigPath(parts: List<String>): Boolean {
         val name = parts.lastOrNull() ?: return false
+        if (name == ".gitmodules") return true
         if (name != "config" && name != "config.worktree") return false
         val gitIndex = parts.indexOf(".git")
         if (gitIndex < 0) return false
         val rel = parts.drop(gitIndex + 1).dropLast(1)
         return when {
             rel.isEmpty() -> true
-            // modules/<name>(/modules/<name>)* 任意层级子模块 gitdir。
-            rel.size % 2 == 0 && rel.filterIndexed { i, _ -> i % 2 == 0 }
-                .all { it == "modules" } -> true
-            // worktrees/<name>，或 modules/<name>/worktrees/<name>。
+            // modules 之下任意层级（含斜杠子模块名/嵌套子模块）gitdir。
+            rel.firstOrNull() == "modules" -> true
+            // worktrees/<name>（子模块下的 worktree 已由 modules 覆盖）。
             rel.size >= 2 && rel[rel.size - 2] == "worktrees" -> true
             else -> false
         }
@@ -996,9 +1002,10 @@ object BackupSecurity {
 
     /**
      * 指向工作区外的 git 指针文件：`.git` gitdir 指针、`.git/commondir`、
-     * `.git/worktrees/<name>/gitdir` 与 `commondir`、子模块 gitdir 下的
-     * `commondir`、对象库 alternates（可让 git 读外部对象库，含嵌套
-     * 子模块）。导出不带、还原不写。
+     * `.git/worktrees/<name>/gitdir` 与 `commondir`、子模块 gitdir
+     * （含含斜杠子模块名）下的 `commondir`/`gitdir`、对象库
+     * alternates（可让 git 读外部对象库，含嵌套子模块）。
+     * 导出不带、还原不写。
      */
     fun isGitDirPointerPath(parts: List<String>): Boolean {
         if (parts.lastOrNull() == ".git") return true
@@ -1007,26 +1014,27 @@ object BackupSecurity {
         val rel = parts.drop(gitIndex + 1)
         return rel.lastOrNull() == "commondir" ||
             rel.takeLast(3) == listOf("objects", "info", "alternates") ||
-            (rel.size == 3 && rel[0] == "worktrees" && rel[2] == "gitdir") ||
-            (rel.size >= 4 && rel[rel.size - 4] == "worktrees" &&
-                rel.lastOrNull() == "gitdir")
+            (rel.lastOrNull() == "gitdir" &&
+                rel.firstOrNull() in setOf("modules", "worktrees"))
     }
 
     /**
      * 工作区相对路径是否为 git 历史对象（任意层级仓库的 `.git/objects/` 下，
-     * 含 pack 与子模块 objects）：历史里可能有已删除文件中的密钥，
-     * loose 对象是 zlib 压缩、pack 是 delta 编码，逐字节内容扫描证明不了
-     * 无密钥。明文备份遇到 git 历史一律拒绝（要求设口令加密），
-     * 加密备份不受影响。
+     * 含 pack 与子模块 objects，子模块名可含斜杠）：历史里可能有
+     * 已删除文件中的密钥，loose 对象是 zlib 压缩、pack 是 delta
+     * 编码，逐字节内容扫描证明不了无密钥。明文备份遇到 git 历史
+     * 一律拒绝（要求设口令加密），加密备份不受影响。
      */
     fun isGitHistoryPath(parts: List<String>): Boolean {
         for (i in parts.indices) {
-            if (parts[i] == ".git" && parts.getOrNull(i + 1) == "objects" &&
-                parts.size > i + 2
-            ) return true
-            // 子模块 gitdir：.git/modules/<name>/objects/**
-            if (parts[i] == "modules" && parts.getOrNull(i + 2) == "objects" &&
-                parts.size > i + 3 && parts.getOrNull(i - 1) == ".git"
+            if (parts[i] != ".git") continue
+            val rel = parts.drop(i + 1)
+            if (rel.firstOrNull() == "objects" && rel.size > 1) return true
+            // 子模块 gitdir：.git/modules/<含斜杠名>/objects/**
+            if (rel.firstOrNull() == "modules" &&
+                rel.indices.any {
+                    rel[it] == "objects" && it > 1 && rel.size > it + 1
+                }
             ) return true
         }
         return false
@@ -1069,6 +1077,11 @@ object BackupSecurity {
      * uploadPack/receivePack、branch.*.mergeoptions、pull.twohead、
      * gpg.*.program/defaultKeyCommand、interactive.diffFilter、
      * submodule.*.update=!命令、log.showSignature 等）。
+     * 段头认废弃语法 `[remote.origin]`/`[filter.evil]`（段名取
+     * 首个点之前，此前整串当段名导致按段危险键与 filter 判定
+     * 全部落空）；值按 git 语义去引号后判定（`update="!evil"`
+     * 此前不以 ! 开头被保留）；`ext::`/`fd::` 等远程助手传输
+     * URL（`<scheme>::<command>`，fetch 时执行命令）整行丢弃。
      * 保留 remote/branch/user 等无害配置，仓库还原后仍可直接使用，
      * 只是远程地址不带凭据、需经凭据系统重新鉴权。
      * 被丢键的续行（行尾 `\`）一并丢弃，防续行残留拼成新键注入。
@@ -1086,7 +1099,11 @@ object BackupSecurity {
             "packobjectshook", "alternaterefscommand", "extraheader",
             "cookiefile", "mergeoptions", "twohead", "octopus", "vcs",
             "helper", "insteadof", "pushinsteadof", "showsignature",
-            "allowedSignersfile".lowercase()
+            "allowedSignersfile".lowercase(),
+            // filter clean/smudge/process 与 difftool/mergetool cmd：
+            // 正常段判定已覆盖，任意段再兜一层（filter 段的已知安全
+            // LFS 值在下方 when 中优先判定，不受影响）。
+            "clean", "smudge", "process", "cmd"
         )
         // 按段丢的危险键：同名无害键在其它段保留（如 submodule.path）。
         val sectionDangerousKeys: Map<String, Set<String>> = mapOf(
@@ -1107,7 +1124,7 @@ object BackupSecurity {
             "remote" to setOf("proxy", "promisor", "partialclonefilter"),
             "merge" to setOf("tool", "guitool", "default"),
             "diff" to setOf("external", "tool", "guitool"),
-            "submodule" to setOf("recurse"),
+            "submodule" to setOf("recurse", "fetchrecursesubmodules"),
             "fetch" to setOf("recursesubmodules"),
             "push" to setOf("recursesubmodules")
         )
@@ -1127,12 +1144,10 @@ object BackupSecurity {
                 droppingContinuation = line.endsWith("\\")
                 continue
             }
-            if (line.startsWith("[") && line.contains(']')) {
-                val header = line.substring(1, line.indexOf(']'))
-                section = header.substringBefore(' ').substringBefore('"')
-                    .trim().lowercase()
-                subsection = header.substringAfter('"', "")
-                    .substringBefore('"').lowercase()
+            val parsedHeader = parseGitConfigSectionHeader(line)
+            if (parsedHeader != null) {
+                section = parsedHeader.first
+                subsection = parsedHeader.second
                 // filter 段只可能留已知安全 LFS 值，表头延迟到首个保留键。
                 sectionDropped = section in droppedSections
                 sectionHeaderPending = if (sectionDropped) null else rawLine
@@ -1149,13 +1164,20 @@ object BackupSecurity {
             }
             val eq = line.indexOf('=')
             val key = (if (eq >= 0) line.substring(0, eq) else line).trim().lowercase()
-            val value = if (eq >= 0) line.substring(eq + 1).trim() else ""
+            // 值按 git 语义解析（去引号/注释/转义）后判定：
+            // update="!evil"、url="ext::..." 等引号形态不能绕过。
+            val value = if (eq >= 0) parseGitConfigValue(line.substring(eq + 1)) else ""
             val drop = when {
                 section == "filter" -> !isKnownSafeLfsFilter(subsection, key, value)
                 key in execKeys -> true
                 key in (sectionDangerousKeys[section] ?: emptySet()) -> true
                 // submodule.<name>.update = !<command> 还原后更新子模块即执行。
-                section == "submodule" && key == "update" && value.startsWith("!") -> true
+                section == "submodule" && key == "update" &&
+                    value.trimStart().startsWith("!") -> true
+                // ext::/fd::/<helper>:: 远程助手传输 URL：fetch/push/
+                // submodule update 时按命令执行，整行丢弃不保留。
+                (key == "url" || key == "pushurl") &&
+                    isRemoteHelperTransportUrl(value) -> true
                 else -> false
             }
             if (drop) {
@@ -1164,8 +1186,10 @@ object BackupSecurity {
             }
             emitHeaderIfPending()
             if (eq >= 0 && (key == "url" || key == "pushurl")) {
+                // 输出解析后的值再剥凭据：引号包裹的 URL 此前剥不掉
+                // userinfo 令牌（正则锚定行首 scheme）。
                 result.append(rawLine.substringBefore('=')).append("= ")
-                    .append(stripUrlSecrets(value)).append('\n')
+                    .append(stripUrlSecrets(value.trim())).append('\n')
                 continue
             }
             result.append(rawLine).append('\n')
@@ -1173,6 +1197,118 @@ object BackupSecurity {
         // 末段全部键被丢时不输出空表头；有保留键时表头已随首键输出。
         return result.toString()
     }
+
+    /**
+     * 解析 git config 段头，返回 (段名, 子段名)；非段头返回 null。
+     * 认三种形态：`[section]`、`[section "subsection"]`（子段可含
+     * 转义引号/反斜杠）与废弃语法 `[section.subsection]`（段名取
+     * 首个点之前、子段为其余部分，git 对两者都小写化；子段可含
+     * 点与斜杠，如 `[submodule.libs/foo]`）。段名一律小写。
+     */
+    private fun parseGitConfigSectionHeader(line: String): Pair<String, String>? {
+        if (!line.startsWith("[")) return null
+        var inQuote = false
+        var escaped = false
+        var closeIndex = -1
+        for (i in 1 until line.length) {
+            val c = line[i]
+            when {
+                escaped -> escaped = false
+                inQuote && c == '\\' -> escaped = true
+                c == '"' -> inQuote = !inQuote
+                c == ']' && !inQuote -> {
+                    closeIndex = i
+                    break
+                }
+            }
+        }
+        if (closeIndex < 0) return null
+        val inside = line.substring(1, closeIndex).trim()
+        val quoteIndex = inside.indexOf('"')
+        if (quoteIndex >= 0) {
+            val section = inside.substring(0, quoteIndex).trim()
+                .substringBefore(' ').substringBefore('\t').lowercase()
+            val quoted = StringBuilder()
+            var i = quoteIndex + 1
+            while (i < inside.length) {
+                val c = inside[i]
+                if (c == '\\' && i + 1 < inside.length) {
+                    quoted.append(inside[i + 1])
+                    i += 2
+                    continue
+                }
+                if (c == '"') break
+                quoted.append(c)
+                i++
+            }
+            return section to quoted.toString()
+        }
+        val dotIndex = inside.indexOf('.')
+        return if (dotIndex >= 0) {
+            inside.substring(0, dotIndex).trim().lowercase() to
+                inside.substring(dotIndex + 1).trim().lowercase()
+        } else {
+            inside.substringBefore(' ').substringBefore('\t')
+                .trim().lowercase() to ""
+        }
+    }
+
+    /**
+     * 按 git config 语义解析值：去引号（引号内外片段拼接）、
+     * 处理 \\n/\\t/\\b/\\\\/\\" 转义、引号外 ; 与 # 起注释、
+     * 引号外首尾空白剥离。判定危险值（!命令、ext:: URL）与
+     * 输出净化 URL 都用解析结果，引号形态不能绕过。
+     */
+    private fun parseGitConfigValue(raw: String): String {
+        val out = StringBuilder()
+        var inQuote = false
+        var pendingSpaces = 0
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            when {
+                c == '\\' && i + 1 < raw.length -> {
+                    if (out.isNotEmpty() && pendingSpaces > 0) {
+                        repeat(pendingSpaces) { out.append(' ') }
+                    }
+                    pendingSpaces = 0
+                    when (raw[i + 1]) {
+                        'n' -> out.append('\n')
+                        't' -> out.append('\t')
+                        'b' -> out.append('\b')
+                        else -> out.append(raw[i + 1])
+                    }
+                    i += 2
+                }
+                c == '"' -> {
+                    inQuote = !inQuote
+                    i++
+                }
+                !inQuote && (c == ';' || c == '#') -> return out.toString()
+                !inQuote && (c == ' ' || c == '\t') -> {
+                    pendingSpaces++
+                    i++
+                }
+                else -> {
+                    if (out.isNotEmpty() && pendingSpaces > 0) {
+                        repeat(pendingSpaces) { out.append(' ') }
+                    }
+                    pendingSpaces = 0
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * 远程助手传输 URL：`<scheme>::<address>`（ext::sh -c ...、
+     * fd::、任意自定义 helper）fetch/push 时执行命令，不是普通
+     * 地址。普通 `scheme://` 与 scp 形态 `git@host:path` 不算。
+     */
+    private fun isRemoteHelperTransportUrl(value: String): Boolean =
+        Regex("^[A-Za-z][A-Za-z0-9+.-]*::").containsMatchIn(value.trim())
 
     /** git-lfs 标准 filter 值（与 GitCommandGuard 同一口径）净化时保留。 */
     private fun isKnownSafeLfsFilter(subsection: String, key: String, value: String): Boolean {

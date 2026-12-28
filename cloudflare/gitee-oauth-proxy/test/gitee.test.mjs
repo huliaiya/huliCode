@@ -406,6 +406,10 @@ test("P1-3/P3: health warnings, legacy flag, https entry rejected", async (t) =>
   assert.equal(health.json.legacy_exchange_allowed, true);
   assert.ok(health.json.warnings.includes("legacy_exchange_allowed"));
   assert.ok(health.json.warnings.includes("d1_not_bound"));
+  // warnings 非空时 ok/ready 必须为 false 且 503，验收只看 ok 不误判。
+  assert.equal(health.status, 503);
+  assert.equal(health.json.ok, false);
+  assert.equal(health.json.ready, false);
 
   const turnstile = makeHarness(t, {
     REQUIRE_D1_RATE_LIMIT: "false",

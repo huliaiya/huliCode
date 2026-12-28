@@ -250,6 +250,35 @@ class InvalidParamsErrorTest {
     }
 
     @Test
+    fun bad_response_multipleConflictingParams_doNotMisroute() {
+        // 回显 param=401 与真正 param=503 同现：歧义不分流，按上游码未知
+        // 走网关瞬时退避，不误切 Key 也不误快速失败。
+        val body = """{"error":{"message":"openai_error","code":"bad_response_status_code","param":"401","upstream":{"param":"503"}}}"""
+        val error = httpErrorWithBody(400, body)
+        assertNull(error.badResponseUpstreamStatusCode())
+        assertTrue(error.isBadResponseStatusCodeError())
+        assertFalse(error.isKeySwitchFailure())
+        assertFalse(isDeterministicClientError(error))
+        // 一致的重复 param 仍正常分流。
+        val consistent = httpErrorWithBody(
+            400,
+            """{"error":{"message":"openai_error","code":"bad_response_status_code","param":"401","upstream":{"param":"401"}}}"""
+        )
+        assertEquals(401, consistent.badResponseUpstreamStatusCode())
+    }
+
+    @Test
+    fun explicit_403_evidence_requiresWordBoundary() {
+        // 更长标识符里嵌着证据词不算明确鉴权/参数错，普通 403 退避口径保留。
+        val error = httpErrorWithBody(
+            403,
+            """{"error":{"message":"Forbidden","code":"invalid_request_error_count_exceeded"}}"""
+        )
+        assertFalse(error.isExplicitNonRetryable403Error())
+        assertTrue(error.isForbidden403Error())
+    }
+
+    @Test
     fun explicit_403_auth_or_param_error_is_not_retried_but_plain_403_is() {
         // 响应体明确鉴权错：切完 Key 快速失败，不按普通 403 退避重试。
         val invalidKey = httpErrorWithBody(
@@ -296,6 +325,10 @@ class InvalidParamsErrorTest {
             assertTrue(PenaltyLearning.shouldDisable("p1", "https://a.example", "m1"))
             assertFalse(PenaltyLearning.shouldDisable("p1", "https://a.example", "m2"))
             assertFalse(PenaltyLearning.shouldDisable("p2", "https://b.example", "m1"))
+            // 同一供应商换 baseUrl（改地址/换中转）不继承旧端点学习；
+            // 同一端点等价写法（尾斜杠/host 大小写）仍命中。
+            assertFalse(PenaltyLearning.shouldDisable("p1", "https://other.example", "m1"))
+            assertTrue(PenaltyLearning.shouldDisable("p1", "https://A.example/", "m1"))
             // 无关错误不学习。
             assertFalse(
                 PenaltyLearning.observe(
