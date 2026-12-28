@@ -10,7 +10,9 @@ import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.ToolStreamEvent
+import com.hulicode.feature.agent.domain.session.SessionRepoAutoBinder
 import com.hulicode.feature.execution.domain.TerminalSessionProvider
+import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -72,7 +74,9 @@ internal fun filterOutputLines(output: String, regex: Regex): List<String> =
  */
 class TerminalSessionTool @Inject constructor(
     private val sessionManager: TerminalSessionProvider,
-    private val outputCursor: TerminalOutputCursor
+    private val outputCursor: TerminalOutputCursor,
+    private val repoAutoBinder: SessionRepoAutoBinder,
+    private val workspaceRepository: WorkspaceRepository
 ) : AgentTool(), StreamingAgentTool {
     private companion object {
         const val TAG = "TerminalSessionTool"
@@ -288,23 +292,51 @@ class TerminalSessionTool @Inject constructor(
         }
     }
 
-    override suspend fun execute(args: Map<String, JsonElement>): ToolResult = execute(args, null)
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult = execute(args, null, "")
 
-    /** 非流式兜底路径也带上发起会话 id，与 [executeStream] 保持一致（后台命令通知能回投到源会话）。 */
+    /** 非流式兜底路径也带上发起会话与工作区，与 [executeStream] 保持一致（后台命令通知能回投到源会话，克隆能自动绑定）。 */
     override suspend fun executeWithContext(
         args: Map<String, JsonElement>,
         context: com.hulicode.feature.agent.domain.model.AgentContext
-    ): ToolResult = execute(args, context.sessionId)
+    ): ToolResult = execute(args, context.sessionId, context.projectRoot)
 
-    private suspend fun execute(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult =
+    private suspend fun execute(
+        args: Map<String, JsonElement>,
+        sourceSessionId: String?,
+        projectRoot: String
+    ): ToolResult =
         when (actionOf(args)) {
-            "start" -> start(args, sourceSessionId)
-            "send" -> send(args)
+            "start" -> start(args, sourceSessionId, projectRoot)
+            "send" -> send(args, sourceSessionId, projectRoot)
             "key" -> sendKey(args)
-            "read" -> read(args)
-            "close" -> close(args)
+            "read" -> read(args, sourceSessionId)
+            "close" -> close(args, sourceSessionId)
             else -> ToolResult.Error("缺少或非法的 action 参数（应为 start/send/key/read/close）")
         }
+
+    /** 克隆自动绑定的扫描根：会话工作区优先，为空时回退当前工作区。 */
+    private fun scanRoot(projectRoot: String): String =
+        projectRoot.ifBlank { runCatching { workspaceRepository.currentPath() }.getOrDefault("") }
+
+    /** git 类命令执行前快照已有仓库；非 git 命令返回 null 表示无需检测。 */
+    private suspend fun snapshotBefore(command: String?, projectRoot: String): Pair<String, Set<String>>? {
+        if (command.isNullOrBlank() || !repoAutoBinder.mightChangeRepo(command)) return null
+        val root = scanRoot(projectRoot)
+        return root to repoAutoBinder.snapshotRepos(root)
+    }
+
+    /** 登记并立即检测一次 terminal 克隆；未完成时 pending 留待后续 read/close 再检测。 */
+    private suspend fun checkCloneBinding(
+        sessionId: String?,
+        snapshot: Pair<String, Set<String>>?,
+        tabId: String,
+        finished: Boolean
+    ) {
+        if (snapshot == null || sessionId.isNullOrBlank()) return
+        repoAutoBinder.registerPending(sessionId, snapshot.first, snapshot.second, tabId)
+        runCatching { repoAutoBinder.checkPending(sessionId, tabId, finished) }
+            .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
+    }
 
     /**
      * 事件流路径下，让 start/send 像 Bash 一样把等待窗口内的新输出实时推给 UI。
@@ -316,8 +348,10 @@ class TerminalSessionTool @Inject constructor(
     ): Flow<ToolStreamEvent> = flow {
         when (actionOf(args)) {
             "start" -> streamStart(args, context)
-            "send" -> streamSend(args)
-            else -> emit(ToolStreamEvent.Completed(execute(args)))
+            "send" -> streamSend(args, context)
+            else -> emit(
+                ToolStreamEvent.Completed(execute(args, context.sessionId, context.projectRoot))
+            )
         }
     }
 
@@ -332,6 +366,7 @@ class TerminalSessionTool @Inject constructor(
         }
         val title = args["title"]?.asPlainString()
         val notify = args["notify"]?.asPlainString()?.toBooleanStrictOrNull() ?: false
+        val snapshot = snapshotBefore(command, context.projectRoot)
         val tabId = try {
             withContext(Dispatchers.Main) { sessionManager.startBackgroundCommand(command, title, notify, context.sessionId) }
         } catch (e: CancellationException) {
@@ -345,10 +380,17 @@ class TerminalSessionTool @Inject constructor(
         FileLogger.i(TAG, "后台命令已启动 tab=$tabId(流式捕获): $command")
         captureOutputFor(tabId, initialOutput = "")
         val result = withContext(Dispatchers.Main) { capturedFullResult(tabId, actionLabel = "start") }
+        val running = withContext(Dispatchers.Main) {
+            sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
+        }
+        checkCloneBinding(context.sessionId, snapshot, tabId, finished = !running)
         emit(ToolStreamEvent.Completed(result))
     }
 
-    private suspend fun kotlinx.coroutines.flow.FlowCollector<ToolStreamEvent>.streamSend(args: Map<String, JsonElement>) {
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<ToolStreamEvent>.streamSend(
+        args: Map<String, JsonElement>,
+        context: com.hulicode.feature.agent.domain.model.AgentContext
+    ) {
         val tabId = args["tab_id"]?.asPlainString()
         if (tabId.isNullOrBlank()) {
             emit(ToolStreamEvent.Completed(ToolResult.Error("send 操作缺少必需参数：tab_id")))
@@ -360,6 +402,7 @@ class TerminalSessionTool @Inject constructor(
             return
         }
         val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
+        val snapshot = if (submit) snapshotBefore(input, context.projectRoot) else null
 
         val before = withContext(Dispatchers.Main) {
             if (sessionManager.listTabs().none { it.id == tabId }) null else sessionManager.getTabOutput(tabId)
@@ -378,6 +421,10 @@ class TerminalSessionTool @Inject constructor(
 
         captureOutputFor(tabId, initialOutput = before)
         val result = withContext(Dispatchers.Main) { capturedDeltaResult(tabId, actionLabel = "send") }
+        val running = withContext(Dispatchers.Main) {
+            sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
+        }
+        checkCloneBinding(context.sessionId, snapshot, tabId, finished = !running)
         emit(ToolStreamEvent.Completed(result))
     }
 
@@ -411,41 +458,55 @@ class TerminalSessionTool @Inject constructor(
      *
      * TerminalSessionManager 内部需主线程，故整段切到 Main。
      */
-    private suspend fun start(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult = withContext(Dispatchers.Main) {
+    private suspend fun start(
+        args: Map<String, JsonElement>,
+        sourceSessionId: String?,
+        projectRoot: String
+    ): ToolResult {
         val command = args["command"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("start 操作缺少必需参数：command")
-        val title = args["title"]?.asPlainString()
-        val notify = args["notify"]?.asPlainString()?.toBooleanStrictOrNull() ?: false
-        try {
-            val tabId = sessionManager.startBackgroundCommand(command, title, notify, sourceSessionId)
-            FileLogger.i(TAG, "后台命令已启动 tab=$tabId: $command")
+            ?: return ToolResult.Error("start 操作缺少必需参数：command")
+        val snapshot = snapshotBefore(command, projectRoot)
+        var tabId: String? = null
+        var running = false
+        val result = withContext(Dispatchers.Main) {
+            val title = args["title"]?.asPlainString()
+            val notify = args["notify"]?.asPlainString()?.toBooleanStrictOrNull() ?: false
+            try {
+                val id = sessionManager.startBackgroundCommand(command, title, notify, sourceSessionId)
+                tabId = id
+                FileLogger.i(TAG, "后台命令已启动 tab=$id: $command")
 
-            // 轮询捕获初始输出：命令退出则提前结束，否则最多等满 START_CAPTURE_MS。
-            var elapsed = 0L
-            while (elapsed < START_CAPTURE_MS) {
-                delay(START_POLL_INTERVAL_MS)
-                elapsed += START_POLL_INTERVAL_MS
-                val running = sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
-                if (!running) break
-            }
+                // 轮询捕获初始输出：命令退出则提前结束，否则最多等满 START_CAPTURE_MS。
+                var elapsed = 0L
+                while (elapsed < START_CAPTURE_MS) {
+                    delay(START_POLL_INTERVAL_MS)
+                    elapsed += START_POLL_INTERVAL_MS
+                    val stillRunning = sessionManager.listTabs().firstOrNull { it.id == id }?.running ?: false
+                    if (!stillRunning) break
+                }
 
-            val running = sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
-            val output = sessionManager.getTabOutput(tabId) ?: ""
-            outputCursor.mark(tabId, output)
-            FileLogger.v(TAG, "start 捕获 tab=$tabId running=$running 输出 ${output.length} 字符")
-            ToolResult.Success(
-                JsonObject(
-                    mapOf(
-                        "tab_id" to JsonPrimitive(tabId),
-                        "running" to JsonPrimitive(running),
-                        "output" to JsonPrimitive(output)
+                running = sessionManager.listTabs().firstOrNull { it.id == id }?.running ?: false
+                val output = sessionManager.getTabOutput(id) ?: ""
+                outputCursor.mark(id, output)
+                FileLogger.v(TAG, "start 捕获 tab=$id running=$running 输出 ${output.length} 字符")
+                ToolResult.Success(
+                    JsonObject(
+                        mapOf(
+                            "tab_id" to JsonPrimitive(id),
+                            "running" to JsonPrimitive(running),
+                            "output" to JsonPrimitive(output)
+                        )
                     )
                 )
-            )
-        } catch (e: Exception) {
-            FileLogger.e(TAG, "启动后台命令失败: $command", e)
-            ToolResult.Error("启动后台命令失败：${e.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.e(TAG, "启动后台命令失败: $command", e)
+                ToolResult.Error("启动后台命令失败：${e.message}")
+            }
         }
+        tabId?.let { checkCloneBinding(sourceSessionId, snapshot, it, finished = !running) }
+        return result
     }
 
     /**
@@ -455,32 +516,45 @@ class TerminalSessionTool @Inject constructor(
      * 才能看到即时结果。output 只含本次发送后新增的部分，不回放整段 transcript。
      * 交互 shell 没有可靠的“命令结束”信号，因此这里固定等待 [START_CAPTURE_MS]。
      */
-    private suspend fun send(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
+    private suspend fun send(
+        args: Map<String, JsonElement>,
+        sourceSessionId: String?,
+        projectRoot: String
+    ): ToolResult {
         val tabId = args["tab_id"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("send 操作缺少必需参数：tab_id")
+            ?: return ToolResult.Error("send 操作缺少必需参数：tab_id")
         val input = args["input"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("send 操作缺少必需参数：input")
+            ?: return ToolResult.Error("send 操作缺少必需参数：input")
         val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
-        if (sessionManager.listTabs().none { it.id == tabId }) {
-            return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
-        }
-        val ok = sessionManager.sendInput(tabId, input, appendNewline = submit)
-        if (ok) {
-            FileLogger.i(TAG, "向 $tabId 发送输入: $input")
-            var elapsed = 0L
-            while (elapsed < START_CAPTURE_MS) {
-                delay(START_POLL_INTERVAL_MS)
-                elapsed += START_POLL_INTERVAL_MS
+        val snapshot = if (submit) snapshotBefore(input, projectRoot) else null
+        var sent = false
+        var running = false
+        val result = withContext(Dispatchers.Main) {
+            if (sessionManager.listTabs().none { it.id == tabId }) {
+                return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
             }
-            capturedDeltaResult(tabId, actionLabel = "send")
-        } else {
-            val exists = sessionManager.listTabs().any { it.id == tabId }
-            if (exists) {
-                ToolResult.Error("终端 $tabId 已结束，无法发送命令，如需执行新命令请用 start 新建终端", "TERMINAL_NOT_ACTIVE")
+            val ok = sessionManager.sendInput(tabId, input, appendNewline = submit)
+            if (ok) {
+                sent = true
+                FileLogger.i(TAG, "向 $tabId 发送输入: $input")
+                var elapsed = 0L
+                while (elapsed < START_CAPTURE_MS) {
+                    delay(START_POLL_INTERVAL_MS)
+                    elapsed += START_POLL_INTERVAL_MS
+                }
+                running = sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
+                capturedDeltaResult(tabId, actionLabel = "send")
             } else {
-                ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+                val exists = sessionManager.listTabs().any { it.id == tabId }
+                if (exists) {
+                    ToolResult.Error("终端 $tabId 已结束，无法发送命令，如需执行新命令请用 start 新建终端", "TERMINAL_NOT_ACTIVE")
+                } else {
+                    ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+                }
             }
         }
+        if (sent) checkCloneBinding(sourceSessionId, snapshot, tabId, finished = !running)
+        return result
     }
 
     /** 向指定终端发送预定义快捷键/控制字符。TerminalSessionManager 需主线程。 */
@@ -522,8 +596,26 @@ class TerminalSessionTool @Inject constructor(
         }
     }
 
-    /** 读取终端输出；省略 tab_id 则列出所有标签。默认只返回自上次返回之后的新增内容。TerminalSessionManager 需主线程。 */
-    private suspend fun read(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
+    /**
+     * 读取终端输出；省略 tab_id 则列出所有标签。默认只返回自上次返回之后的新增内容。
+     * 读完顺带检测该标签登记的克隆自动绑定（克隆超过 start/send 捕获窗口时靠这里补绑）。
+     */
+    private suspend fun read(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult {
+        val result = readInternal(args)
+        val tabId = args["tab_id"]?.asPlainString()?.takeIf { it.isNotBlank() }
+        val running = if (tabId == null) {
+            true
+        } else {
+            withContext(Dispatchers.Main) {
+                sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
+            }
+        }
+        runCatching { repoAutoBinder.checkPending(sourceSessionId, tabId, finished = !running) }
+            .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
+        return result
+    }
+
+    private suspend fun readInternal(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
         val tabId = args["tab_id"]?.asPlainString()
         if (tabId.isNullOrBlank()) {
             val list = sessionManager.listTabs()
@@ -592,7 +684,17 @@ class TerminalSessionTool @Inject constructor(
      * 关闭终端标签，支持 `tab_ids` 数组一次关闭多个（与 `tab_id` 合并去重）。
      * 单个标签的返回文案保持不变；批量时逐个关闭并汇报未找到的 id。TerminalSessionManager 需主线程。
      */
-    private suspend fun close(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
+    private suspend fun close(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult {
+        // 关闭前做最后一次克隆自动绑定检测并清除登记，避免 pending 残留误绑日后新仓库。
+        val ids = (parseTabIds(args["tab_ids"]) + parseTabIds(args["tab_id"])).distinct()
+        for (id in ids) {
+            runCatching { repoAutoBinder.checkPending(sourceSessionId, id, finished = true) }
+                .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
+        }
+        return closeInternal(args)
+    }
+
+    private suspend fun closeInternal(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
         val ids = (parseTabIds(args["tab_ids"]) + parseTabIds(args["tab_id"])).distinct()
         if (ids.isEmpty()) {
             return@withContext ToolResult.Error("close 操作缺少必需参数：tab_ids 或 tab_id", "MISSING_TAB_ID")

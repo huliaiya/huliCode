@@ -107,11 +107,49 @@ class GitRepository @Inject constructor(
         return candidates.filter { isGitRepo(it) }
     }
 
-    /** 指定路径是否处于 git 工作树内（用于仓库发现与手动指定校验）。 */
+    /**
+     * 指定路径是否处于 git 工作树内（用于仓库发现与手动指定校验）。
+     *
+     * 两种路径口径都要能验：工作区内的宿主路径靠「把该目录绑为工作区」执行
+     * （宿主绝对路径在容器内不存在，不能塞进命令参数）；AI 克隆到 `/tmp`、家目录等
+     * 工作区外的容器/远程绝对路径则靠 `git -C <path>`（把 /tmp 绑为工作区会因宿主
+     * 无此目录而失败）。按路径形态决定先试哪种，任一成功即为仓库。
+     */
     suspend fun isGitRepo(path: String): Boolean {
-        return runCatching {
-            engine.runCommandSyncUnbounded("git rev-parse --is-inside-work-tree", path).output.trim() == "true"
+        val clean = path.trim().trimEnd('/')
+        if (clean.isBlank()) return false
+        val workspace = workspaceRepository.currentPath().trimEnd('/')
+        val outsideWorkspace = workspace.isBlank() ||
+            (clean != workspace && !clean.startsWith("$workspace/"))
+        val dashCFirst = outsideWorkspace && workspace.isNotBlank() &&
+            (executionModeHolder.capabilities().isRemoteEnvironment ||
+                clean == "/tmp" || clean.startsWith("/tmp/") ||
+                clean.startsWith("/root/") || clean.startsWith("/home/"))
+        suspend fun probeDashC(): Boolean = runCatching {
+            engine.runCommandSyncUnbounded(
+                "git -C ${shellQuote(clean)} rev-parse --is-inside-work-tree --git-dir", workspace
+            ).output.let { out ->
+                val lines = out.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+                val gitDir = lines.getOrNull(1)
+                lines.firstOrNull() == "true" && gitDir != null && when {
+                    gitDir == ".git" -> true
+                    "/.git/worktrees/" in gitDir || "/.git/modules/" in gitDir -> true
+                    gitDir.endsWith("/.git") ->
+                        gitDir.removeSuffix("/.git").substringAfterLast('/') ==
+                            clean.substringAfterLast('/')
+                    else -> false
+                }
+            }
         }.getOrElse { false }
+        suspend fun probeBinding(): Boolean = runCatching {
+            engine.runCommandSyncUnbounded("git rev-parse --is-inside-work-tree", clean)
+                .output.trim() == "true"
+        }.getOrElse { false }
+        return if (dashCFirst) {
+            probeDashC() || probeBinding()
+        } else {
+            probeBinding() || (workspace.isNotBlank() && probeDashC())
+        }
     }
 
     /**
@@ -143,6 +181,36 @@ class GitRepository @Inject constructor(
         vararg args: String
     ): String = gitCheckedWithTimeout(CommandEngine.DEFAULT_TIMEOUT_MS, *args)
 
+    /** 工作区外仓库的执行方式缓存：[dashCRepoPath] 探测过后记住用 `git -C` 还是绑定目录。 */
+    @Volatile
+    private var dashCRepoPath: String? = null
+
+    @Volatile
+    private var dashCMode: Boolean = false
+
+    /**
+     * 解析 git 命令的执行目录与可选 `-C` 路径。仓库在工作区内时把仓库目录绑为工作区执行；
+     * 仓库在工作区外（AI 克隆到 `/tmp`、家目录，或远程其它目录）时在工作区目录下用
+     * `git -C <仓库路径>`，否则把容器路径绑为工作区会因宿主无此目录而全部失败。
+     * 手动绑定了其它宿主工作区时 `-C` 探测失败，自动回退绑定方式。结果按仓库路径缓存。
+     */
+    private suspend fun resolveGitInvocation(): Pair<String, String?> {
+        val repo = repoCwd()
+        val workspace = workspaceRepository.currentPath().trimEnd('/')
+        if (workspace.isBlank() || repo == workspace || repo.startsWith("$workspace/")) {
+            return repo to null
+        }
+        if (dashCRepoPath == repo) return if (dashCMode) workspace to repo else repo to null
+        val probe = runCatching {
+            engine.runCommandSyncUnbounded(
+                "git -C ${shellQuote(repo)} rev-parse --is-inside-work-tree", workspace, 10_000
+            ).output.trim() == "true"
+        }.getOrElse { false }
+        dashCRepoPath = repo
+        dashCMode = probe
+        return if (probe) workspace to repo else repo to null
+    }
+
     private suspend fun gitCheckedWithTimeout(
         timeoutMs: Long,
         vararg args: String,
@@ -150,7 +218,8 @@ class GitRepository @Inject constructor(
     ): String {
         // 用不限幅执行：diff 内容/文件内容可能远超 AI 工具链路的 4 万字符限幅，
         // 截断占位符会混入 diff 数据流被 UI 渲染成伪 diff 行。
-        val result = engine.runCommandSyncUnbounded(buildGitCommand(args), cwdOverride ?: repoCwd(), timeoutMs)
+        val (cwd, dashC) = if (cwdOverride != null) cwdOverride to null else resolveGitInvocation()
+        val result = engine.runCommandSyncUnbounded(buildGitCommand(args, dashC), cwd, timeoutMs)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         if (result.exitCode == 0) return result.output
         throw GitCommandFailureException(result.output.ifBlank { "git 退出码 ${result.exitCode}" })
@@ -158,14 +227,17 @@ class GitRepository @Inject constructor(
 
     /** 拼命令并跑（不判退出码），[git] 与 [gitChecked] 复用。 */
     private suspend fun gitRaw(args: Array<out String>): String {
-        val result = engine.runCommandSyncUnbounded(buildGitCommand(args), repoCwd())
+        val (cwd, dashC) = resolveGitInvocation()
+        val result = engine.runCommandSyncUnbounded(buildGitCommand(args, dashC), cwd)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         return result.output
     }
 
-    /** 拼成交给 `/bin/sh -c` 的单条命令字符串，逐参数 [shellQuote] 转义。 */
-    private fun buildGitCommand(args: Array<out String>): String = buildString {
-        append("git -c core.quotepath=false -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never -c protocol.fd.allow=never")
+    /** 拼成交给 `/bin/sh -c` 的单条命令字符串，逐参数 [shellQuote] 转义。[dashC] 非空时加 `git -C <路径>`。 */
+    private fun buildGitCommand(args: Array<out String>, dashC: String? = null): String = buildString {
+        append("git")
+        if (!dashC.isNullOrBlank()) append(" -C ").append(shellQuote(dashC))
+        append(" -c core.quotepath=false -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never -c protocol.fd.allow=never")
         args.forEach { append(' '); append(shellQuote(it)) }
     }
 
@@ -181,10 +253,20 @@ class GitRepository @Inject constructor(
         engine.runCommandSyncUnbounded("mkdir -p ${shellQuote(path)}", base)
     }
 
-    /** 执行一条自定义目录下的只读 git 命令（仓库探测用）。 */
+    /**
+     * 执行一条自定义目录下的只读 git 命令（仓库探测用）。先把目录绑为工作区执行；
+     * 无输出时再用 `git -C <目录>` 在当前工作区下重试（`/tmp` 等容器路径只能走后者）。
+     */
     suspend fun runGitRead(cwd: String, vararg args: String): String {
-        val cmd = buildGitCommand(args)
-        return runCatching { engine.runCommandSyncUnbounded(cmd, cwd).output }.getOrDefault("")
+        val out = runCatching {
+            engine.runCommandSyncUnbounded(buildGitCommand(args), cwd).output
+        }.getOrDefault("")
+        if (out.isNotBlank()) return out
+        val workspace = workspaceRepository.currentPath().trimEnd('/')
+        if (workspace.isBlank() || cwd.trimEnd('/') == workspace) return out
+        return runCatching {
+            engine.runCommandSyncUnbounded(buildGitCommand(args, cwd.trimEnd('/')), workspace).output
+        }.getOrDefault(out)
     }
 
     private fun validateGitUrl(raw: String): String {
@@ -245,18 +327,20 @@ class GitRepository @Inject constructor(
         return result.map { it.key to it.value }
     }
 
-    /** 扫描 [root] 下深度受限的 git 仓库根目录（供空状态选择已有仓库）。 */
+    /**
+     * 扫描 [root] 下深度受限的 git 仓库根目录（供空状态选择已有仓库）。
+     * 必须用相对路径 `find .`：本地容器把 [root] 绑到 `/root/workspace`，命令参数里的
+     * 宿主绝对路径在容器内不存在，直接 `find <宿主路径>` 永远扫不到。相对结果映射回 [root]。
+     */
     suspend fun scanRepos(root: String, maxDepth: Int = 3): List<String> {
         val clean = root.trimEnd('/')
         if (clean.isBlank()) return emptyList()
-        val cmd = "find ${shellQuote(clean)} -maxdepth $maxDepth -name .git -type d 2>/dev/null"
+        val cmd = "find . -maxdepth $maxDepth " +
+            "\\( -name node_modules -o -name .gradle -o -name .next -o -name .cache " +
+            "-o -name .npm -o -name .hulicode \\) -prune " +
+            "-o -name .git -print -prune 2>/dev/null"
         val out = runCatching { engine.runCommandSyncUnbounded(cmd, clean, 20_000).output }.getOrDefault("")
-        return out.lineSequence()
-            .map { it.trim().removeSuffix("\r").removeSuffix("/.git") }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
-            .toList()
+        return parseScanReposOutput(out, clean)
     }
 
     /** 列出指定目录的一层直接子目录（仓库选择弹窗）。 */
@@ -1105,4 +1189,24 @@ internal fun unquoteGitPath(raw: String): String {
         }
     }
     return sb.toString()
+}
+
+/** 解析 `find . -name .git` 相对输出为以 [root] 为前缀的仓库路径（纯逻辑，供单测）。 */
+internal fun parseScanReposOutput(output: String, root: String): List<String> {
+    val clean = root.trimEnd('/')
+    return output.lineSequence()
+        .map { it.trim().removeSuffix("\r") }
+        .filter { it.endsWith("/.git") || it == "./.git" }
+        .map { line ->
+            val dir = line.removeSuffix("/.git")
+            when {
+                dir == "." || dir.isBlank() -> clean
+                dir.startsWith("./") -> "$clean/${dir.removePrefix("./")}"
+                else -> dir
+            }
+        }
+        .filter { it.isNotBlank() }
+        .distinct()
+        .sorted()
+        .toList()
 }

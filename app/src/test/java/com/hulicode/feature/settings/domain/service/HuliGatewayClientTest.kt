@@ -378,6 +378,12 @@ class HuliGatewayClientTest {
         )
         assertFalse(old.isNewAccount)
         assertEquals("", old.bindSuggestion)
+        // 两边都绑时网关返回 bind_suggestion:null，解析不得抛错。
+        val bothBound = HuliGatewayClient.parseSession(
+            "{\"token\":\"tok\",\"account\":{\"id\":\"a\",\"provider\":\"github\"}," +
+                "\"is_new_account\":false,\"bind_suggestion\":null,\"bind_hint\":null}"
+        )
+        assertEquals("", bothBound.bindSuggestion)
     }
 
     @Test

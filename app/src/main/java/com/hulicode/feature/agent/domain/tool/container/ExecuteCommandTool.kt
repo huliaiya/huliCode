@@ -99,22 +99,45 @@ class ExecuteCommandTool @Inject constructor(
         )
     }
 
-    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult =
+        execute(args, sessionId = null, projectRoot = "")
+
+    /** 非流式路径同样做克隆自动绑定，不能只有流式路径绑、非流式漏绑。 */
+    override suspend fun executeWithContext(
+        args: Map<String, JsonElement>,
+        context: com.hulicode.feature.agent.domain.model.AgentContext
+    ): ToolResult = execute(args, sessionId = context.sessionId, projectRoot = context.projectRoot)
+
+    private suspend fun execute(
+        args: Map<String, JsonElement>,
+        sessionId: String?,
+        projectRoot: String
+    ): ToolResult {
         val command = args["command"]?.jsonPrimitive?.contentOrNull
             ?: return ToolResult.Error("缺少必需参数：command")
 
+        val workdir = runCatching { workspaceRepository.currentPath() }.getOrDefault("")
+        val scanRoot = projectRoot.ifBlank { workdir }
+        val gitCommand = repoAutoBinder.mightChangeRepo(command)
+        val reposBefore = if (gitCommand) repoAutoBinder.snapshotRepos(scanRoot) else emptySet()
         return try {
             // 在当前工作区目录内执行，与文件工具保持同一根目录
-            val workdir = workspaceRepository.currentPath()
             val timeoutMs = resolveTimeoutMs(args)
             FileLogger.d(TAG, "execute_command (timeout=${timeoutMs}ms): $command")
             val output = commandEngine.runCommandSync(command, workdir, timeoutMs)
             FileLogger.v(TAG, "execute_command 完成，输出 ${output.length} 字符")
+            if (gitCommand) runCatching {
+                repoAutoBinder.afterCommand(sessionId, scanRoot, reposBefore)
+            }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             ToolResult.Success(JsonPrimitive(output))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "execute_command 失败: $command", e)
+            // 命令异常/超时时克隆可能已经落盘，仍检测一次再回报失败。
+            if (gitCommand) runCatching {
+                repoAutoBinder.afterCommand(sessionId, scanRoot, reposBefore)
+            }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             ToolResult.Error("执行命令失败: ${e.message}")
         }
     }
@@ -136,11 +159,12 @@ class ExecuteCommandTool @Inject constructor(
 
         // 限幅累积：喂回模型的最终结果只保留开头+结尾，避免超大输出撑爆上下文。
         val accumulated = BoundedOutput()
-        val scanRoot = context.projectRoot
+        val workdir = runCatching { workspaceRepository.currentPath() }.getOrDefault("")
+        // projectRoot 为空时回退命令实际工作目录，否则扫描根为空、克隆永远检测不到。
+        val scanRoot = context.projectRoot.ifBlank { workdir }
         val gitCommand = repoAutoBinder.mightChangeRepo(command)
         val reposBefore = if (gitCommand) repoAutoBinder.snapshotRepos(scanRoot) else emptySet()
         try {
-            val workdir = workspaceRepository.currentPath()
             val timeoutMs = resolveTimeoutMs(args)
             FileLogger.d(TAG, "execute_command(流式, timeout=${timeoutMs}ms): $command")
             commandEngine.runCommandStream(command, workdir, timeoutMs).collect { event ->
@@ -164,6 +188,10 @@ class ExecuteCommandTool @Inject constructor(
             // 兜底：底层 flow 异常终止时，已逐行 emit 给用户的 Progress 仍应作为最终结果保留，
             // 而不是被这里抛出的空 Error 覆盖掉（否则模型只看到“执行失败”，之前展示的输出全丢）。
             FileLogger.e(TAG, "execute_command(流式) 异常(已保留此前输出 ${accumulated.totalChars} 字符): $command", e)
+            // 流异常/超时时克隆可能已经落盘，仍检测一次自动绑定。
+            if (gitCommand) runCatching {
+                repoAutoBinder.afterCommand(context.sessionId, scanRoot, reposBefore)
+            }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             val saved = accumulated.build()
             val result = if (saved.isNotEmpty()) {
                 ToolResult.Success(JsonPrimitive(saved))

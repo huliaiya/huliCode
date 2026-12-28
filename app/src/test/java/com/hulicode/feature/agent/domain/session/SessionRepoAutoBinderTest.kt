@@ -1,0 +1,127 @@
+package com.hulicode.feature.agent.domain.session
+
+import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.execution.domain.CommandEngine
+import com.hulicode.feature.execution.domain.CommandResult
+import io.mockk.Runs
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.just
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * 克隆自动绑定回归：本地容器把宿主工作区绑到 /root/workspace，扫描必须用相对路径
+ * `find .` 并把结果映射回宿主路径；此前 `find <宿主路径>` 在容器内不存在，
+ * AI 在工作区克隆后永远检测不到，Git 页显示未绑定。
+ */
+class SessionRepoAutoBinderTest {
+
+    private val hostRoot = "/data/user/0/com.hulicode/files/projects/ws"
+
+    private fun session(id: String, repoPath: String? = null, parentId: String? = null) =
+        ChatSession(
+            id = id, title = "t", createdAt = 0, updatedAt = 0,
+            workspacePath = hostRoot, repoPath = repoPath, parentId = parentId
+        )
+
+    private fun binder(
+        engine: CommandEngine,
+        sessions: Map<String, ChatSession>,
+        sessionUseCase: SessionUseCase = mockk()
+    ): Pair<SessionRepoAutoBinder, SessionUseCase> {
+        coEvery { sessionUseCase.getSessionById(any()) } answers { sessions[firstArg()] }
+        coEvery { sessionUseCase.updateRepoBinding(any(), any(), any()) } just Runs
+        val messages = mockk<MessagePersistenceUseCase>(relaxed = true)
+        return SessionRepoAutoBinder(engine, sessionUseCase, messages) to sessionUseCase
+    }
+
+    /** engine mock：快照输出按队列返回；工作树校验恒 true；初始提交探测视为已有提交。 */
+    private fun engineWithSnapshots(vararg snapshots: String): CommandEngine {
+        val engine = mockk<CommandEngine>()
+        val queue = ArrayDeque(snapshots.toList())
+        coEvery { engine.runCommandSyncUnbounded(any(), any(), any()) } answers {
+            CommandResult(if (queue.size > 1) queue.removeFirst() else queue.firstOrNull().orEmpty(), 0)
+        }
+        coEvery { engine.runCommandSync(any(), any(), any()) } answers {
+            val cmd = firstArg<String>()
+            when {
+                "--verify HEAD" in cmd -> "abc123"
+                "--is-inside-work-tree" in cmd ->
+                    if ("/tmp/" in cmd) "true\n/tmp/repo/.git" else "true\n.git"
+                else -> ""
+            }
+        }
+        return engine
+    }
+
+    @Test
+    fun `工作区内克隆按相对扫描映射回宿主路径并绑定`() = runTest {
+        val engine = engineWithSnapshots("./old/.git\n", "./old/.git\n./newrepo/.git\n")
+        val (binder, useCase) = binder(engine, mapOf("s1" to session("s1")))
+        val before = binder.snapshotRepos(hostRoot)
+        assertEquals(setOf("$hostRoot/old"), before)
+        val outcome = binder.afterCommand("s1", hostRoot, before)
+        assertEquals(SessionRepoAutoBinder.Outcome.BOUND, outcome)
+        coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "$hostRoot/newrepo", false) }
+    }
+
+    @Test
+    fun `已绑有效仓库时不覆盖只提示切换`() = runTest {
+        val engine = engineWithSnapshots("./old/.git\n./newrepo/.git\n")
+        val (binder, useCase) = binder(
+            engine, mapOf("s1" to session("s1", repoPath = "$hostRoot/old"))
+        )
+        val outcome = binder.afterCommand("s1", hostRoot, setOf("$hostRoot/old"))
+        assertEquals(SessionRepoAutoBinder.Outcome.SWITCH_PROMPT, outcome)
+        coVerify(exactly = 0) { useCase.updateRepoBinding(any(), any(), any()) }
+    }
+
+    @Test
+    fun `克隆到 tmp 绑定容器绝对路径`() = runTest {
+        val engine = engineWithSnapshots("/tmp/repo/.git\n")
+        val (binder, useCase) = binder(engine, mapOf("s1" to session("s1")))
+        val outcome = binder.afterCommand("s1", hostRoot, emptySet())
+        assertEquals(SessionRepoAutoBinder.Outcome.BOUND, outcome)
+        coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "/tmp/repo", false) }
+    }
+
+    @Test
+    fun `子代理会话克隆绑定到根会话`() = runTest {
+        val engine = engineWithSnapshots("./newrepo/.git\n")
+        val (binder, useCase) = binder(
+            engine,
+            mapOf(
+                "s1" to session("s1"),
+                "s2" to session("s2", parentId = "s1")
+            )
+        )
+        val outcome = binder.afterCommand("s2", hostRoot, emptySet())
+        assertEquals(SessionRepoAutoBinder.Outcome.BOUND, outcome)
+        coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "$hostRoot/newrepo", false) }
+    }
+
+    @Test
+    fun `terminal pending 克隆未完成时保留 完成后再绑且只绑一次`() = runTest {
+        // 快照序列：checkPending 第一次无新仓库，第二次出现新仓库，第三次不应重复绑定。
+        val engine = engineWithSnapshots("./old/.git\n", "./old/.git\n./newrepo/.git\n")
+        val (binder, useCase) = binder(engine, mapOf("s1" to session("s1")))
+        binder.registerPending("s1", hostRoot, setOf("$hostRoot/old"), "term-1")
+        binder.checkPending("s1", "term-1", finished = false)
+        coVerify(exactly = 0) { useCase.updateRepoBinding(any(), any(), any()) }
+        binder.checkPending("s1", "term-1", finished = false)
+        coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "$hostRoot/newrepo", false) }
+        binder.checkPending("s1", "term-1", finished = true)
+        coVerify(exactly = 1) { useCase.updateRepoBinding(any(), any(), any()) }
+    }
+
+    @Test
+    fun `打开 Git 页兜底唯一仓库自动绑定`() = runTest {
+        val engine = engineWithSnapshots("./only/.git\n/tmp/other/.git\n")
+        val (binder, useCase) = binder(engine, mapOf("s1" to session("s1")))
+        assertEquals("$hostRoot/only", binder.bindExistingIfUnique("s1", hostRoot))
+        coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "$hostRoot/only", false) }
+    }
+}

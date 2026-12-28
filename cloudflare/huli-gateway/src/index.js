@@ -1870,6 +1870,10 @@ async function issueToken(env, account, options = {}) {
   const now = Date.now();
   const expiresAt = now + tokenTtlDays(env, adminSettings) * DAY_MS;
   const keepOthers = Math.max(0, maxActiveTokens(env, adminSettings) - 1);
+  // keepOthers 是已校验的整数（后台设置/ env 均经 parsePositiveInt 与
+  // 上限校验），直接内联：真实 D1 对 LIMIT 绑参会整句报错 500（后台
+  // 用户页 LIMIT/OFFSET 绑参同因），本地 SQLite 却正常，单测测不出；
+  // 两种登录最后都走这里签发令牌，绑参会让邮箱/GitHub 登录全挂。
   const revokeOld = env.DB.prepare(
     `UPDATE tokens SET revoked_at = ?
       WHERE account_id = ? AND revoked_at IS NULL
@@ -1877,9 +1881,9 @@ async function issueToken(env, account, options = {}) {
           SELECT id FROM tokens
            WHERE account_id = ? AND revoked_at IS NULL AND expires_at > ?
            ORDER BY created_at DESC
-           LIMIT ?
+           LIMIT ${keepOthers}
         )`,
-  ).bind(now, account.id, account.id, now, keepOthers);
+  ).bind(now, account.id, account.id, now);
   const insertNew = env.DB.prepare(
     `INSERT INTO tokens (id, account_id, token_hash, created_at, expires_at, revoked_at, last_used_at)
      VALUES (?, ?, ?, ?, ?, NULL, NULL)`,

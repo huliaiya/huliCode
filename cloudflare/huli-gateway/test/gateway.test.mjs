@@ -1748,3 +1748,9 @@ test("admin: extra settings token ttl/registration/email/upstream timeout", asyn
   const page = await h.call("GET", "/admin");
   assert.match(page.text, /手机上同样点左上角三条杠弹出抽屉/);
 });
+
+test("login: no LIMIT bind parameter (real D1 rejects it, local SQLite does not)", () => {
+  const src = fs.readFileSync(path.join(here, "..", "src", "index.js"), "utf8");
+  assert.ok(!/LIMIT\s+\?/.test(src), "LIMIT ? bind breaks login on real D1");
+  assert.ok(!/OFFSET\s+\?/.test(src), "OFFSET ? bind breaks on real D1");
+});

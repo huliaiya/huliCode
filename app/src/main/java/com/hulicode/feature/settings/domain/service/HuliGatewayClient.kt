@@ -999,17 +999,19 @@ class HuliGatewayClient(
             val obj = parseObject(body)
             val token = obj.stringOrEmpty("token")
             if (token.isBlank()) throw HuliGatewayException("gateway_login_no_token")
-            if (parseAccount(obj.getAsJsonObject("account")).id.isBlank()) throw HuliGatewayException("gateway_invalid_response")
-            val hint = obj.getAsJsonObject("bind_hint")
+            if (parseAccount(obj.objectOrNull("account")).id.isBlank()) throw HuliGatewayException("gateway_invalid_response")
+            val hint = obj.objectOrNull("bind_hint")
             return HuliGatewaySession(
                 token = token,
                 expiresAt = obj.stringOrEmpty("expires_at"),
-                account = parseAccount(obj.getAsJsonObject("account")),
+                account = parseAccount(obj.objectOrNull("account")),
                 bindHintEmail = hint?.stringOrEmpty("email").orEmpty(),
                 bindHintMessage = hint?.stringOrEmpty("message").orEmpty(),
                 isNewAccount = obj.booleanOrFalse("is_new_account"),
-                // bind_suggestion 为 {kind,message} 对象（kind=github/email）。
-                bindSuggestion = obj.getAsJsonObject("bind_suggestion")
+                // bind_suggestion 为 {kind,message} 对象（kind=github/email）；
+                // 两边都绑时网关返回 null，Gson getAsJsonObject 对 JsonNull
+                // 会抛 ClassCastException，必须走 objectOrNull。
+                bindSuggestion = obj.objectOrNull("bind_suggestion")
                     ?.stringOrEmpty("kind").orEmpty()
                     .ifBlank { obj.stringOrEmpty("bind_suggestion") }
             )
@@ -1376,6 +1378,12 @@ class HuliGatewayClient(
                 githubBound = githubBound,
                 emailBound = emailBound
             )
+        }
+
+        /** 子对象安全取法：缺失/JsonNull/非对象一律 null（getAsJsonObject 对 JsonNull 抛错）。 */
+        private fun JsonObject.objectOrNull(key: String): JsonObject? {
+            val element = get(key) ?: return null
+            return if (element.isJsonObject) element.asJsonObject else null
         }
 
         private fun JsonObject.stringOrEmpty(key: String): String {

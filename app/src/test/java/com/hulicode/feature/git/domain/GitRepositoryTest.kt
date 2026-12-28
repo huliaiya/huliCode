@@ -514,4 +514,72 @@ class GitRepositoryTest {
         assertTrue(e is GitCommandFailureException)
         assertEquals("git 退出码 1", e?.message)
     }
+
+    // ── 克隆自动绑定相关：相对扫描与工作区外（/tmp）仓库 ──
+
+    @Test
+    fun scanRepos_usesRelativeFindAndMapsBackToRoot() = runTest {
+        val engine = mockk<CommandEngine>()
+        val commands = mutableListOf<String>()
+        coEvery { engine.runCommandSyncUnbounded(any(), any(), any()) } answers {
+            commands += firstArg<String>()
+            CommandResult("./repo/.git\n./a/b/.git\n", 0)
+        }
+        val workspace = mockk<WorkspaceRepository>()
+        every { workspace.currentPath() } returns "/data/user/0/com.hulicode/files/projects/ws"
+        val repo = GitRepository(engine, workspace, ExecutionModeHolder())
+        val root = "/data/user/0/com.hulicode/files/projects/ws"
+        assertEquals(listOf("$root/a/b", "$root/repo"), repo.scanRepos(root, maxDepth = 4))
+        // 宿主绝对路径在容器内不存在，扫描命令里不能出现它，必须是相对 find .
+        assertTrue(commands.single().startsWith("find . "))
+        assertFalse(commands.single().contains(root))
+    }
+
+    @Test
+    fun parseScanReposOutput_mapsRelativePaths() {
+        assertEquals(
+            listOf("/data/ws", "/data/ws/repo"),
+            parseScanReposOutput("./.git\n./repo/.git\nnoise\n", "/data/ws")
+        )
+    }
+
+    @Test
+    fun isGitRepo_tmpRepo_validatesViaDashC() = runTest {
+        val engine = mockk<CommandEngine>()
+        val commands = mutableListOf<Pair<String, String?>>()
+        coEvery { engine.runCommandSyncUnbounded(any(), any(), any()) } answers {
+            commands += firstArg<String>() to secondArg<String?>()
+            CommandResult("true\n/tmp/repo/.git", 0)
+        }
+        val workspace = mockk<WorkspaceRepository>()
+        every { workspace.currentPath() } returns "/data/user/0/com.hulicode/files/projects/ws"
+        val repo = GitRepository(engine, workspace, ExecutionModeHolder())
+        assertTrue(repo.isGitRepo("/tmp/repo"))
+        assertTrue(commands.first().first.contains("git -C '/tmp/repo'"))
+    }
+
+    @Test
+    fun status_tmpBoundRepo_runsWithDashCFromWorkspace() = runTest {
+        val engine = mockk<CommandEngine>()
+        val calls = mutableListOf<Pair<String, String?>>()
+        coEvery { engine.runCommandSyncUnbounded(any(), any(), any()) } answers {
+            val cmd = firstArg<String>()
+            calls += cmd to secondArg<String?>()
+            when {
+                "MERGE_HEAD" in cmd -> CommandResult("", 0)
+                "rev-parse" in cmd -> CommandResult("true", 0)
+                "status" in cmd -> CommandResult("## main", 0)
+                else -> CommandResult("", 0)
+            }
+        }
+        val workspace = mockk<WorkspaceRepository>()
+        val ws = "/data/user/0/com.hulicode/files/projects/ws"
+        every { workspace.currentPath() } returns ws
+        val repo = GitRepository(engine, workspace, ExecutionModeHolder())
+        repo.setSessionRepoPath("/tmp/repo")
+        assertEquals("main", repo.status().branch)
+        val statusCall = calls.first { "status" in it.first }
+        assertTrue(statusCall.first.contains("git -C '/tmp/repo'"))
+        assertEquals(ws, statusCall.second)
+    }
 }

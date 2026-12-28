@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.session
 
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.shellQuote
+import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.model.REPO_BOUND_TOOL_NAME
 import com.hulicode.feature.execution.domain.CommandEngine
@@ -11,12 +12,19 @@ import javax.inject.Singleton
 /**
  * AI 工具执行后的会话仓库自动绑定。
  *
- * 检测方式：在包含 `git` 的命令执行前记录会话目录内已有的 `.git` 目录，执行后重新扫描，
+ * 检测方式：在包含 `git`（或 `gh`/`glab`）的命令执行前记录已有的 `.git`，执行后重新扫描，
  * 只把「新增」的 `.git` 所在目录绑定到当前会话——比解析 `git clone` 命令行更稳，能覆盖
  * `git init`、`git clone`、脚本封装等写法，也不会把工作区里原本就存在的其他仓库误绑过来。
  * 已经绑定了有效 git 仓库的会话不覆盖（避免抢用户手动选择），但会明确提示已创建新仓库、
  * 当前仍绑定旧仓库、可在 Git 页切换。绑定前校验目标确为 git 工作树，失败不假绑定并回报原因。
  * 空仓库（无提交且目录只有 .git）在已配置署名时自动写 README 并做初始提交。
+ *
+ * 路径口径（本类最容易踩的坑）：本地容器把宿主工作区目录绑定到容器内 `/root/workspace`，
+ * 命令的 cwd 靠绑定翻译，但命令参数里的宿主路径（如 `/data/user/0/.../files/projects/x`）
+ * 在容器内并不存在。因此扫描工作区必须用相对路径 `find .`（cwd 即工作区根），再把相对结果
+ * 映射回宿主根路径保存；`/tmp`、`~` 是容器/远程都真实存在的绝对路径，可直接扫。
+ * 校验仓库同理用 `git -C <相对或绝对路径>`，不能把宿主路径塞进命令参数。
+ * 远程 SSH 下工作区路径本身是远程真实路径，相对扫描同样成立。
  */
 @Singleton
 class SessionRepoAutoBinder @Inject constructor(
@@ -26,66 +34,127 @@ class SessionRepoAutoBinder @Inject constructor(
 ) {
     private companion object {
         const val TAG = "SessionRepoAutoBinder"
-        const val MAX_SCAN_DEPTH = 4
-        /** AI 常把仓库克隆到 /tmp（如 /tmp/poke-pages-git），一并扫描否则永不绑定。 */
-        val EXTRA_SCAN_ROOTS = listOf("/tmp" to 2)
-        val GIT_COMMAND = Regex("(^|[\\s;&|(`])git([\\s;&|)`]|$)")
     }
 
-    fun mightChangeRepo(command: String): Boolean = GIT_COMMAND.containsMatchIn(command)
+    /** 一次命令后检测的结果；terminal 的 pending 检测据此决定是否继续等待克隆完成。 */
+    enum class Outcome { BOUND, SWITCH_PROMPT, FAILED, NO_CHANGE }
 
-    /** 扫描 [root] 下深度受限的全部 git 仓库工作树根目录（`find -name .git`）。 */
+    /** terminal 里已发出、但克隆可能尚未完成的 git 命令，等待后续 read/close 时再检测。 */
+    private data class PendingCheck(
+        val sessionId: String,
+        val root: String,
+        val before: Set<String>,
+        val tabId: String
+    )
+
+    private val pendingLock = Any()
+    private val pendingChecks = mutableListOf<PendingCheck>()
+
+    fun mightChangeRepo(command: String): Boolean = RepoAutoBindScan.mightChangeRepo(command)
+
+    /**
+     * 扫描 [root]（会话工作区）及 `/tmp`、`~` 下深度受限的全部 git 仓库工作树根目录。
+     * 工作区内返回以 [root] 为前缀的路径（本地为宿主路径，与手动绑定口径一致），
+     * `/tmp`、`~` 下返回容器/远程绝对路径。
+     */
     suspend fun snapshotRepos(root: String): Set<String> {
         val cleanRoot = root.trimEnd('/')
-        if (cleanRoot.isBlank()) return emptySet()
-        val roots = listOf(cleanRoot to MAX_SCAN_DEPTH) + EXTRA_SCAN_ROOTS.filter { it.first != cleanRoot }
-        val cmd = roots.joinToString("; ") { (r, d) ->
-            "find ${shellQuote(r)} -maxdepth $d -name .git -type d 2>/dev/null"
+        val commands = mutableListOf<String>()
+        if (cleanRoot.isNotBlank()) {
+            commands += RepoAutoBindScan.findCommand(".", RepoAutoBindScan.WORKSPACE_MAX_DEPTH)
         }
-        val output = runCatching { commandEngine.runCommandSync(cmd, cleanRoot, 15_000) }.getOrDefault("")
-        return output.lineSequence()
-            .map { it.trim().removeSuffix("\r") }
-            .filter { it.isNotBlank() }
-            .map { it.removeSuffix("/.git").ifBlank { cleanRoot } }
-            .toSet()
+        if (cleanRoot != "/tmp") {
+            commands += RepoAutoBindScan.findCommand("/tmp", RepoAutoBindScan.TMP_MAX_DEPTH)
+        }
+        commands += RepoAutoBindScan.findCommand("~", RepoAutoBindScan.HOME_MAX_DEPTH)
+        val output = runCatching {
+            commandEngine.runCommandSyncUnbounded(
+                commands.joinToString("; "),
+                cleanRoot.ifBlank { null },
+                20_000
+            ).output
+        }.getOrDefault("")
+        return RepoAutoBindScan.parseSnapshotOutput(output, cleanRoot)
     }
 
     /** 命令执行后调用：发现新增的 `.git` 目录就绑定到当前会话，并在对话里写一条轻提示。 */
-    suspend fun afterCommand(sessionId: String?, root: String, before: Set<String>) {
-        if (sessionId.isNullOrBlank() || root.isBlank()) return
-        val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return
+    suspend fun afterCommand(sessionId: String?, root: String, before: Set<String>): Outcome {
+        if (sessionId.isNullOrBlank()) return Outcome.NO_CHANGE
+        // 子代理会话里克隆的仓库归到根会话，否则 Git 页（看根会话）仍显示未绑定。
+        val session = resolveRootSession(sessionId) ?: return Outcome.NO_CHANGE
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
-        // 优先会话目录内新增仓库，其次 /tmp 等额外扫描根（AI 克隆到 /tmp 也要绑定）。
         val cleanRoot = root.trimEnd('/')
-        val added = snapshotRepos(root).filter { it !in before && it != current }
-            .sortedWith(compareBy({ !(it == cleanRoot || it.startsWith("$cleanRoot/")) }, { it.length }))
-            .firstOrNull() ?: return
-        val currentValid = current != null && isGitWorkTree(current)
-        when (RepoAutoBindDecision.decide(current, currentValid, added)) {
-            RepoAutoBindDecision.Action.IGNORE -> return
+        val added = snapshotRepos(root)
+            .filter { it !in before && it != current }
+            .sortedWith(RepoAutoBindScan.candidateComparator(cleanRoot))
+        if (added.isEmpty()) return Outcome.NO_CHANGE
+        val currentValid = current != null && isGitWorkTree(current, cleanRoot)
+        when (RepoAutoBindDecision.decide(current, currentValid, added.first())) {
+            RepoAutoBindDecision.Action.IGNORE -> return Outcome.NO_CHANGE
             RepoAutoBindDecision.Action.SWITCH_PROMPT -> {
-                val newName = added.substringAfterLast('/').ifBlank { added }
+                val target = added.first()
+                val newName = target.substringAfterLast('/').ifBlank { target }
                 val oldName = current!!.substringAfterLast('/').ifBlank { current }
-                persistNote(sessionId, "已创建仓库 $newName，当前对话仍绑定 $oldName；如需切换请到 Git 页更换仓库")
-                FileLogger.i(TAG, "会话 $sessionId 已绑定 $current，新建仓库 $added 未自动覆盖")
-                return
+                persistNote(session.id, "已创建仓库 $newName，当前对话仍绑定 $oldName；如需切换请到 Git 页更换仓库")
+                FileLogger.i(TAG, "会话 ${session.id} 已绑定 $current，新建仓库 $target 未自动覆盖")
+                return Outcome.SWITCH_PROMPT
             }
             RepoAutoBindDecision.Action.BIND -> Unit
         }
-        if (!isGitWorkTree(added)) {
-            persistNote(sessionId, "仓库自动绑定失败：$added 不是有效的 Git 工作树，未绑定")
-            return
+        // 逐个候选校验：第一个可能是克隆失败的残缺目录，后面还有完整仓库时绑后面的。
+        val target = added.firstOrNull { isGitWorkTree(it, cleanRoot) }
+        if (target == null) {
+            persistNote(session.id, "仓库自动绑定失败：${added.first()} 不是有效的 Git 工作树，未绑定")
+            return Outcome.FAILED
         }
-        val owned = added.contains("/.hulicode-session-repos/") || added.contains(".hulicode-session-repos/${sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)}")
-        runCatching {
-            ensureInitialCommit(added)
-            sessionUseCase.updateRepoBinding(sessionId, added, ownedBySession = owned)
-            val name = added.substringAfterLast('/').ifBlank { added }
-            persistNote(sessionId, "已绑定仓库 $name")
-            FileLogger.i(TAG, "AI 工具在会话 $sessionId 中新建仓库并自动绑定: $added")
-        }.onFailure {
+        val owned = target.contains("/.hulicode-session-repos/")
+        return runCatching {
+            ensureInitialCommit(target, cleanRoot)
+            sessionUseCase.updateRepoBinding(session.id, target, ownedBySession = owned)
+            val name = target.substringAfterLast('/').ifBlank { target }
+            persistNote(session.id, "已绑定仓库 $name")
+            FileLogger.i(TAG, "AI 工具在会话 ${session.id} 中新建仓库并自动绑定: $target")
+            Outcome.BOUND
+        }.getOrElse {
             FileLogger.w(TAG, "AI 新建仓库自动绑定失败: ${it.message}", it)
-            persistNote(sessionId, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
+            persistNote(session.id, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
+            Outcome.FAILED
+        }
+    }
+
+    /**
+     * terminal 的 start/send 发出 git 命令后登记待检测项：克隆常超过工具的输出捕获窗口，
+     * 当场检测不到新增仓库时，靠后续 read/close 触发 [checkPending] 再绑。
+     */
+    fun registerPending(sessionId: String?, root: String, before: Set<String>, tabId: String) {
+        if (sessionId.isNullOrBlank() || tabId.isBlank()) return
+        synchronized(pendingLock) {
+            pendingChecks.removeAll { it.sessionId == sessionId && it.tabId == tabId }
+            pendingChecks += PendingCheck(sessionId, root, before, tabId)
+            // 防泄漏：只保留最近若干条，旧的未完成检测直接放弃（Git 页兜底仍在）。
+            while (pendingChecks.size > 16) pendingChecks.removeAt(0)
+        }
+    }
+
+    /**
+     * 检测该会话/标签登记的待绑定克隆。[finished] 为 true（标签已结束/关闭）时
+     * 无论是否发现新仓库都清除登记，避免日后无关的新仓库被误绑到这个会话。
+     */
+    suspend fun checkPending(sessionId: String?, tabId: String?, finished: Boolean) {
+        if (sessionId.isNullOrBlank()) return
+        val due = synchronized(pendingLock) {
+            pendingChecks.filter { it.sessionId == sessionId && (tabId == null || it.tabId == tabId) }
+        }
+        for (pending in due) {
+            val outcome = runCatching {
+                afterCommand(pending.sessionId, pending.root, pending.before)
+            }.getOrElse {
+                FileLogger.w(TAG, "terminal 克隆自动绑定检测失败: ${it.message}", it)
+                Outcome.FAILED
+            }
+            if (finished || outcome != Outcome.NO_CHANGE) {
+                synchronized(pendingLock) { pendingChecks.remove(pending) }
+            }
         }
     }
 
@@ -95,24 +164,36 @@ class SessionRepoAutoBinder @Inject constructor(
      */
     suspend fun bindExistingIfUnique(sessionId: String?, root: String): String? {
         if (sessionId.isNullOrBlank() || root.isBlank()) return null
-        val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return null
+        val session = resolveRootSession(sessionId) ?: return null
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
-        if (current != null && isGitWorkTree(current)) return current
         val cleanRoot = root.trimEnd('/')
+        if (current != null && isGitWorkTree(current, cleanRoot)) return current
         val inRoot = snapshotRepos(root).filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
         // 嵌套仓库（仓库内的子克隆）不单独计数，只看最外层。
         val candidates = inRoot.filter { c -> inRoot.none { other -> other != c && c.startsWith("$other/") } }
         val only = candidates.singleOrNull() ?: return null
-        if (!isGitWorkTree(only)) return null
+        if (!isGitWorkTree(only, cleanRoot)) return null
         val owned = only.contains("/.hulicode-session-repos/")
         return runCatching {
-            sessionUseCase.updateRepoBinding(sessionId, only, ownedBySession = owned)
-            persistNote(sessionId, "已绑定仓库 ${only.substringAfterLast('/').ifBlank { only }}")
-            FileLogger.i(TAG, "打开 Git 页自动绑定唯一仓库: session=$sessionId repo=$only")
+            sessionUseCase.updateRepoBinding(session.id, only, ownedBySession = owned)
+            persistNote(session.id, "已绑定仓库 ${only.substringAfterLast('/').ifBlank { only }}")
+            FileLogger.i(TAG, "打开 Git 页自动绑定唯一仓库: session=${session.id} repo=$only")
             only
         }.getOrNull()
     }
 
+    /** 沿 parentId 找到根会话（子代理克隆归根会话）；找不到/成环时回退原会话。 */
+    private suspend fun resolveRootSession(sessionId: String): ChatSession? {
+        var session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return null
+        val seen = mutableSetOf(session.id)
+        repeat(8) {
+            val parentId = session.parentId?.takeIf { it.isNotBlank() && it !in seen } ?: return session
+            val parent = runCatching { sessionUseCase.getSessionById(parentId) }.getOrNull() ?: return session
+            seen += parent.id
+            session = parent
+        }
+        return session
+    }
 
     private suspend fun persistNote(sessionId: String, content: String) {
         runCatching {
@@ -126,31 +207,60 @@ class SessionRepoAutoBinder @Inject constructor(
     }
 
     /** 空仓库初始化：无提交、目录只有 .git 且已配置署名时写 README 并初始提交；其余情况不动。 */
-    private suspend fun ensureInitialCommit(path: String) {
+    private suspend fun ensureInitialCommit(path: String, root: String) {
+        val dashC = RepoAutoBindScan.gitDashCPath(path, root)
+        val cwd = root.ifBlank { null }
         val hasCommit = runCatching {
-            commandEngine.runCommandSync("git rev-parse --verify HEAD", path, 10_000).trim().isNotBlank()
+            commandEngine.runCommandSync(
+                "git -C ${shellQuote(dashC)} rev-parse --verify HEAD", cwd, 10_000
+            ).trim().isNotBlank()
         }.getOrDefault(false)
         if (hasCommit) return
         val entries = runCatching {
-            commandEngine.runCommandSync("ls -A ${shellQuote(path)}", path, 10_000)
+            commandEngine.runCommandSync("ls -A ${shellQuote(dashC)}", cwd, 10_000)
                 .lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
         }.getOrDefault(emptyList())
         if (entries.any { it != ".git" }) return
         val identity = runCatching {
-            commandEngine.runCommandSync("git config user.name", path, 10_000).trim().isNotBlank() &&
-                commandEngine.runCommandSync("git config user.email", path, 10_000).trim().isNotBlank()
+            commandEngine.runCommandSync("git -C ${shellQuote(dashC)} config user.name", cwd, 10_000)
+                .trim().isNotBlank() &&
+                commandEngine.runCommandSync("git -C ${shellQuote(dashC)} config user.email", cwd, 10_000)
+                    .trim().isNotBlank()
         }.getOrDefault(false)
         if (!identity) return
         val name = path.substringAfterLast('/').ifBlank { "repo" }
         commandEngine.runCommandSync(
-            "printf '# %s\n' ${shellQuote(name)} > README.md && git add README.md && git commit -m 'Initial commit'",
-            path, 30_000
+            "printf '# %s\n' ${shellQuote(name)} > ${shellQuote("$dashC/README.md")} && " +
+                "git -C ${shellQuote(dashC)} add README.md && " +
+                "git -C ${shellQuote(dashC)} commit -m 'Initial commit'",
+            cwd, 30_000
         )
     }
 
-    private suspend fun isGitWorkTree(path: String): Boolean = runCatching {
-        commandEngine.runCommandSync("git rev-parse --is-inside-work-tree", path, 10_000).trim() == "true"
-    }.getOrElse { false }
+    /**
+     * [path] 是否为 git 工作树根。优先 `git -C <翻译后路径>`（工作区内用相对路径、
+     * `/tmp`/`~` 用绝对路径），失败再用「把 path 本身绑为工作区」的方式兜底
+     * （手动绑定了其他宿主工作区目录时，绝对宿主路径在容器内不存在，只能靠绑定）。
+     * 同时核对 `--git-dir` 不是父仓库的，避免残缺克隆目录借父仓库蒙混过关。
+     */
+    private suspend fun isGitWorkTree(path: String, root: String): Boolean {
+        val dashC = RepoAutoBindScan.gitDashCPath(path, root)
+        val viaDashC = runCatching {
+            commandEngine.runCommandSync(
+                "git -C ${shellQuote(dashC)} rev-parse --is-inside-work-tree --git-dir",
+                root.ifBlank { null }, 10_000
+            )
+        }.getOrDefault("")
+        val expectedName = path.trimEnd('/').substringAfterLast('/')
+        if (RepoAutoBindScan.isWorkTreeProbe(viaDashC, expectedName)) return true
+        if (dashC == path && root.isBlank()) return false
+        val viaBinding = runCatching {
+            commandEngine.runCommandSync(
+                "git rev-parse --is-inside-work-tree --git-dir", path, 10_000
+            )
+        }.getOrDefault("")
+        return RepoAutoBindScan.isWorkTreeProbe(viaBinding, expectedName)
+    }
 }
 
 /** 自动绑定决策（纯逻辑，供单测）：已绑有效仓库不覆盖、只提示切换；未绑/绑定失效则绑定新仓库。 */
@@ -161,5 +271,98 @@ internal object RepoAutoBindDecision {
         added.isBlank() || added == current -> Action.IGNORE
         !current.isNullOrBlank() && currentValid -> Action.SWITCH_PROMPT
         else -> Action.BIND
+    }
+}
+
+/** 扫描命令构造与输出解析（纯逻辑，供单测）。 */
+internal object RepoAutoBindScan {
+    /** 工作区内 `find .` 的最大深度：仓库目录最深在根下 4 层（`.git` 在第 5 层）。 */
+    const val WORKSPACE_MAX_DEPTH = 5
+    const val TMP_MAX_DEPTH = 3
+    const val HOME_MAX_DEPTH = 3
+
+    /**
+     * 命令是否可能新建仓库：`git`/`gh`/`glab` 作为独立词出现（含 `/usr/bin/git` 这类
+     * 路径限定写法、`gh repo clone`）。`legit`、`github` 之类不命中。
+     */
+    private val GIT_COMMAND =
+        Regex("""(^|[\s;&|(`])(?:[A-Za-z0-9_.\-/]*/)?(?:git|gh|glab)(?=[\s;&|)`]|$)""")
+
+    fun mightChangeRepo(command: String): Boolean = GIT_COMMAND.containsMatchIn(command)
+
+    /** 扫描 [start] 下 `.git`（目录或 worktree 的文件形式），剪掉依赖/缓存大目录与 `.git` 内部。 */
+    fun findCommand(start: String, maxDepth: Int): String =
+        "find $start -maxdepth $maxDepth " +
+            "\\( -name node_modules -o -name .gradle -o -name .next -o -name .cache " +
+            "-o -name .npm -o -name .hulicode \\) -prune " +
+            "-o -name .git -print -prune 2>/dev/null"
+
+    /**
+     * 解析 find 输出为仓库根路径集合：`./x/.git` 映射回 [root]/x（本地宿主路径口径），
+     * `/tmp/.../.git`、家目录绝对路径原样保留；非 `.git` 结尾的行（错误文本等）忽略。
+     */
+    fun parseSnapshotOutput(output: String, root: String): Set<String> {
+        val cleanRoot = root.trimEnd('/')
+        return output.lineSequence()
+            .map { it.trim().removeSuffix("\r") }
+            .filter { it.endsWith("/.git") || it == "./.git" }
+            .map { line ->
+                val dir = line.removeSuffix("/.git")
+                when {
+                    dir == "." || dir.isBlank() -> cleanRoot
+                    dir.startsWith("./") ->
+                        if (cleanRoot.isBlank()) dir.removePrefix("./") else "$cleanRoot/${dir.removePrefix("./")}"
+                    else -> dir
+                }
+            }
+            .filter { it.isNotBlank() }
+            .toSet()
+    }
+
+    /** 新增候选排序：工作区内优先，其次 `/tmp`，再其它（家目录等）；同组短路径优先。 */
+    fun candidateComparator(root: String): Comparator<String> = compareBy(
+        { path: String ->
+            when {
+                root.isNotBlank() && (path == root || path.startsWith("$root/")) -> 0
+                path == "/tmp" || path.startsWith("/tmp/") -> 1
+                else -> 2
+            }
+        },
+        { it.length }
+    )
+
+    /**
+     * 把仓库路径翻译成可塞进命令参数的 `git -C` 路径：工作区内用相对路径
+     * （本地宿主绝对路径在容器内不存在），工作区外（`/tmp`、家目录、远程路径）用绝对路径。
+     */
+    fun gitDashCPath(path: String, root: String): String {
+        val cleanPath = path.trimEnd('/')
+        val cleanRoot = root.trimEnd('/')
+        return when {
+            cleanRoot.isBlank() -> cleanPath
+            cleanPath == cleanRoot -> "."
+            cleanPath.startsWith("$cleanRoot/") -> cleanPath.removePrefix("$cleanRoot/")
+            else -> cleanPath
+        }
+    }
+
+    /**
+     * 解析 `git rev-parse --is-inside-work-tree --git-dir` 输出：须在工作树内，
+     * 且 git-dir 确实属于本目录——残缺克隆（空 `.git`）会借父仓库，git-dir 指向
+     * 父目录的 `.git`（相对 `../.git` 或父目录绝对路径），必须拒绝。
+     * [expectedName] 为仓库目录名，绝对 git-dir 的父目录名须与之相同；
+     * worktree / submodule 的 git-dir 在主仓库 `.git/worktrees|modules/` 下，单独放行。
+     */
+    fun isWorkTreeProbe(output: String, expectedName: String): Boolean {
+        val lines = output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        if (lines.firstOrNull() != "true") return false
+        val gitDir = lines.getOrNull(1) ?: return false
+        return when {
+            gitDir == ".git" -> true
+            "/.git/worktrees/" in gitDir || "/.git/modules/" in gitDir -> true
+            gitDir.endsWith("/.git") ->
+                gitDir.removeSuffix("/.git").substringAfterLast('/') == expectedName
+            else -> false
+        }
     }
 }
