@@ -11,6 +11,7 @@ If you only want the ready-made free service without self-hosting, see [Free Ven
 | [Self-host your own public station](/en/deploy/gateway) | The shortest path: clone, create the D1 database, replace settings, set secrets, deploy and self-check, wire it into the app |
 | [Email registration & sending setup](/en/deploy/email-registration) | Send email codes with Resend: sign up, verify a sending domain, create an API key, configure the gateway |
 | [GitHub sign-in setup](/en/deploy/github-login) | Create your own GitHub App, enable Device Flow, configure the Client ID and secret |
+| [Gitee one-tap authorization](/en/deploy/gitee-auth) | Your own Gitee app plus exchange Worker so users authorize Git credentials with zero setup |
 | [Admin console](/en/deploy/admin) | Operating the station: model allowlist and auto-sync, quotas, the open-registration switch, user management |
 
 ## You need
@@ -25,7 +26,8 @@ If you only want the ready-made free service without self-hosting, see [Free Ven
 1. Get the gateway running with [Self-host your own public station](/en/deploy/gateway);
 2. For email-code registration, set up Resend via [Email registration & sending setup](/en/deploy/email-registration);
 3. For GitHub sign-in, create your own GitHub App via [GitHub sign-in setup](/en/deploy/github-login);
-4. After deploying, open the gateway's `/admin` and tighten the model allowlist, quotas and open-registration switch per [Admin console](/en/deploy/admin) before letting users in.
+4. For zero-setup Gitee one-tap authorization, create your own Gitee app and exchange Worker per [Gitee one-tap authorization](/en/deploy/gitee-auth);
+5. After deploying, open the gateway's `/admin` and tighten the model allowlist, quotas and open-registration switch per [Admin console](/en/deploy/admin) before letting users in.
 
 See `cloudflare/huli-gateway/README.md` in the repo for the full variable and API reference.
 

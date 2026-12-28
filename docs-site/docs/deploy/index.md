@@ -11,6 +11,7 @@
 | [复刻部署自己的公益站](/deploy/gateway) | 克隆、建 D1 数据库、改配置、设置密钥、部署并自检、接进 App 的完整最短路径 |
 | [邮箱注册与发信配置](/deploy/email-registration) | 用 Resend 发邮箱验证码：注册 Resend、验证发信域名、创建 API Key、填配置 |
 | [GitHub 登录配置](/deploy/github-login) | 自建 GitHub App、开启 Device Flow、Client ID 与 Secret 配置 |
+| [Gitee 一键授权配置](/deploy/gitee-auth) | 自建 Gitee 应用与代换 Worker，让用户零填写一键授权 Git 凭据 |
 | [管理后台](/deploy/admin) | 运营者后台：模型白名单与自动同步、额度、开放注册开关、用户管理 |
 
 ## 准备
@@ -25,7 +26,8 @@
 1. 先按[复刻部署自己的公益站](/deploy/gateway)把网关跑起来；
 2. 要邮箱验证码注册，按[邮箱注册与发信配置](/deploy/email-registration)配 Resend；
 3. 要 GitHub 登录，按[GitHub 登录配置](/deploy/github-login)建自己的 GitHub App；
-4. 部署后打开网关的 `/admin`，按[管理后台](/deploy/admin)收紧模型白名单、额度与开放注册开关，再开放给用户。
+4. 要 Gitee 一键授权零填写，按[Gitee 一键授权配置](/deploy/gitee-auth)建自己的 Gitee 应用和代换 Worker；
+5. 部署后打开网关的 `/admin`，按[管理后台](/deploy/admin)收紧模型白名单、额度与开放注册开关，再开放给用户。
 
 完整变量与接口说明见仓库 `cloudflare/huli-gateway/README.md`。
 
