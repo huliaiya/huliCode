@@ -55,6 +55,7 @@ internal fun SettingsAgentsGroupBody(
                     onToggle = { name, enabled, scope -> viewModel.setMcpServerEnabled(name, enabled, scope) },
                     onEdit = {
                         editingMcp = it
+                        mcpPrefill = null
                         showMcpDialog = true
                     },
                     onDelete = { name, scope -> viewModel.deleteMcpServer(name, scope) },

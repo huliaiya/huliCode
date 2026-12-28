@@ -78,6 +78,8 @@ import com.hulicode.core.ui.ModelSearchField
 fun McpServerEditDialog(
     initial: McpServerConfig?,
     initialScope: McpScope? = null,
+    /** 预设预填（initial 非空但仍是新增）：标题与空工具提示按新增显示。 */
+    isPrefill: Boolean = false,
     tools: List<McpToolDescriptor> = emptyList(),
     authState: McpAuthUiState = McpAuthUiState(),
     needsAuth: Boolean = false,
@@ -199,7 +201,7 @@ fun McpServerEditDialog(
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     Text(
-                        text = if (initial == null) stringResource(R.string.mcp_add) else stringResource(R.string.mcp_edit),
+                        text = if (initial == null || isPrefill) stringResource(R.string.mcp_add) else stringResource(R.string.mcp_edit),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
@@ -417,7 +419,7 @@ fun McpServerEditDialog(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                                 )
                                 Text(
-                                    text = if (initial == null) stringResource(R.string.mcp_save_first_hint) else stringResource(R.string.mcp_no_tools_hint),
+                                    text = if (initial == null || isPrefill) stringResource(R.string.mcp_save_first_hint) else stringResource(R.string.mcp_no_tools_hint),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

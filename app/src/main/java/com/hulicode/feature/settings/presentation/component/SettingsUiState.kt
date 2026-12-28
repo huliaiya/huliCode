@@ -6,6 +6,7 @@ import com.hulicode.core.ui.ListSelectionState
 import com.hulicode.R
 import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.feature.agent.domain.mcp.McpScope
+import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpServerEntry
 import com.hulicode.feature.agent.domain.prompt.PromptFragment
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
@@ -88,6 +89,13 @@ internal class SettingsUiState(
         get() = editingMcpState.value
         set(value) {
             editingMcpState.value = value
+        }
+    /** 预设添加（如 GitHub 官方 MCP）的预填配置；与 editingMcp 区分，保存按新增处理。 */
+    private val mcpPrefillState: MutableState<McpServerConfig?> = mutableStateOf<McpServerConfig?>(null)
+    var mcpPrefill: McpServerConfig?
+        get() = mcpPrefillState.value
+        set(value) {
+            mcpPrefillState.value = value
         }
     private val showMcpAddSheetState: MutableState<Boolean> = mutableStateOf(false)
     var showMcpAddSheet: Boolean

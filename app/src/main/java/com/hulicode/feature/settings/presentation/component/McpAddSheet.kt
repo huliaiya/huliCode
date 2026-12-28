@@ -20,19 +20,21 @@ import com.hulicode.feature.agent.domain.mcp.McpScope
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Edit3
 import compose.icons.feathericons.FileText
+import compose.icons.feathericons.Github
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsRow
 
 /**
- * 「添加 MCP 服务器」底部弹层：顶部选作用域（全局 / 当前项目），下方两种添加方式——
- * 手动填写、粘贴标准 mcpServers JSON 批量导入。
+ * 「添加 MCP 服务器」底部弹层：顶部选作用域（全局 / 当前项目），下方添加方式——
+ * GitHub 官方预设、手动填写、粘贴标准 mcpServers JSON 批量导入。
  */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun McpAddSheet(
     scope: McpScope,
     onScopeChange: (McpScope) -> Unit,
+    onGitHubPreset: () -> Unit,
     onManual: () -> Unit,
     onImportJson: () -> Unit,
     onDismiss: () -> Unit
@@ -75,6 +77,13 @@ internal fun McpAddSheet(
             }
 
             SettingsGroup {
+                SettingsRow(
+                    icon = FeatherIcons.Github,
+                    title = stringResource(R.string.mcp_add_github_preset),
+                    subtitle = stringResource(R.string.mcp_add_github_preset_desc),
+                    onClick = onGitHubPreset
+                )
+                SettingsDivider()
                 SettingsRow(
                     icon = FeatherIcons.Edit3,
                     title = stringResource(R.string.mcp_add_manual),

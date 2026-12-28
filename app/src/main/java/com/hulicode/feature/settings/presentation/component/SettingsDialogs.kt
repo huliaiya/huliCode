@@ -37,6 +37,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.util.LogLevel
 import com.hulicode.R
+import com.hulicode.feature.agent.domain.mcp.McpPresets
 import com.hulicode.feature.agent.domain.mcp.McpServerStatus
 import com.hulicode.feature.settings.presentation.SettingsViewModel
 import com.hulicode.feature.settings.presentation.SkillImportState
@@ -89,9 +90,16 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                 McpAddSheet(
                     scope = mcpAddScope,
                     onScopeChange = { mcpAddScope = it },
+                    onGitHubPreset = {
+                        showMcpAddSheet = false
+                        editingMcp = null
+                        mcpPrefill = McpPresets.github
+                        showMcpDialog = true
+                    },
                     onManual = {
                         showMcpAddSheet = false
                         editingMcp = null
+                        mcpPrefill = null
                         showMcpDialog = true
                     },
                     onImportJson = {
@@ -122,8 +130,9 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
 
             if (showMcpDialog) {
                 McpServerEditDialog(
-                    initial = editingMcp?.server,
-                    initialScope = editingMcp?.scope,
+                    initial = editingMcp?.server ?: mcpPrefill,
+                    initialScope = editingMcp?.scope ?: mcpAddScope,
+                    isPrefill = editingMcp == null && mcpPrefill != null,
                     tools = viewModel.getMcpServerTools(editingMcp?.server?.name),
                     authState = mcpAuthState,
                     needsAuth = mcpStatuses.firstOrNull { it.name == editingMcp?.server?.name }
@@ -146,10 +155,12 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     onCancel = { viewModel.cancelMcpAuthorize(it) },
                     onDismiss = {
                         showMcpDialog = false
+                        mcpPrefill = null
                         viewModel.clearMcpAuthState()
                     },
                     onSave = { config, scope ->
                         viewModel.upsertMcpServer(editingMcp?.server?.name, editingMcp?.scope, config, scope)
+                        mcpPrefill = null
                         showMcpDialog = false
                     }
                 )

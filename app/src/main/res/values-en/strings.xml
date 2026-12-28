@@ -2018,6 +2018,8 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="mcp_add_manual_desc">Enter URL, headers, or launch command one by one</string>
     <string name="mcp_add_from_json">Paste config to import</string>
     <string name="mcp_add_from_json_desc">Paste JSON, a config prompt, a remote URL, or a local command; remote/local is auto-detected</string>
+    <string name="mcp_add_github_preset">GitHub official MCP</string>
+    <string name="mcp_add_github_preset_desc">Remote endpoint of github/github-mcp-server; URL prefilled with OAuth on, review then save</string>
     <string name="mcp_json_import_title">Paste config to import</string>
     <string name="mcp_json_import_hint">Paste a whole config/prompt, remote URL, or local command, e.g. {&quot;mcpServers&quot;:{&quot;demo&quot;:{&quot;url&quot;:&quot;https://...&quot;}}}</string>
     <string name="mcp_json_import_action">Import</string>

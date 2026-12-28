@@ -8,12 +8,18 @@ Entry: "Settings → MCP servers".
 
 1. Tap "+" at the top right to open "Add MCP server".
 2. Choose scope at the top: "Global" shared by all projects; "Project" only for the current workspace. New entries default to "Project"; editing keeps the original scope; same-named project servers override global ones.
-3. Choose how to add: "Fill manually" or "Paste config to import".
+3. Choose how to add: the "GitHub official MCP" preset, "Fill manually", or "Paste config to import".
 4. After saving, back in the list the status shows "Connecting…", "Connected" or "Connection failed"; connected servers also show tool counts.
 
 ::: tip Configuration lives on the phone
 Global config is shared by all projects and stored in the app's host-private directory (never bound into the container, so container processes cannot read it); env/header values are encrypted at rest with the system Keystore. Edit it in settings — do not look for the file inside the container. Global config and project trust records left in the container directory by older versions are migrated to the private directory on first launch and the old copies are deleted. Project-level config affects only the current workspace; for local workspaces it is `<workspace>/.hulicode/mcp.json`, committable to git with the project. **Project-level config is untrusted by default and never auto-connects**: opening a repository is not consent to run local commands or connect endpoints it declares. Untrusted entries show "Pending trust" in the list; open one, review the launch command/endpoint, and tap "Trust and connect" to activate; modifying the config invalidates trust automatically and requires re-confirmation. Entries you edit-save or import yourself in settings count as confirmed; merely enabling, batch-enabling, reconnecting or refreshing tools does not trust an entry — untrusted entries still need review and "Trust and connect". In remote SSH mode config is still managed on the phone, never written to the server; stdio servers run in the current container in local mode and in the "default container" in remote SSH mode.
 :::
+
+### GitHub Official MCP Preset
+
+The first item in the add sheet is a preset for GitHub's official [github/github-mcp-server](https://github.com/github/github-mcp-server) remote hosted endpoint. Tapping it opens a prefilled edit page: name `github`, address `https://api.githubcopilot.com/mcp/`, Streamable HTTP, with OAuth authentication already enabled; scope follows the choice at the top of the add sheet. Review, save, then finish browser authorization per "OAuth Login" below to connect; tools appear in the AI tool list as `mcp__github__*`.
+
+If OAuth authorization does not work, use a personal access token instead: turn off "OAuth authentication" in the edit page, add a custom header `Authorization` with value `Bearer <PAT>`, then save. The token's scopes decide which repositories and operations the MCP server can access, so create it with least privilege.
 
 ### Filling Manually
 
