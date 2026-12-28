@@ -796,6 +796,17 @@ private const val TYPEWRITER_RATE_WINDOW_MS = 500L
 /** 打字机渲染节流间隔（ms）：~40fps 高频平滑快照，彻底消除低速模型的顿挫感。 */
 private const val TYPEWRITER_RENDER_INTERVAL_MS = 24L
 
+/**
+ * 打字机渲染间隔随累积文本长度放宽：每次快照都要整串截断、整串重解析（思考分段 /
+ * Markdown），文本越长单帧越贵。短文本保持 24ms 平滑，长深度思考降到 50/100ms，
+ * 把主线程还给输入框与键盘动画；显示速率本身不变，只是快照步长变大。
+ */
+internal fun typewriterRenderIntervalMs(textLength: Int): Long = when {
+    textLength >= 12_000 -> 100L
+    textLength >= 3_000 -> 50L
+    else -> TYPEWRITER_RENDER_INTERVAL_MS
+}
+
 /** 按码点数量截断字符串，避免把 emoji 等代理对截成孤立的半个字符。 */
 private fun truncateToCodePoints(text: String, codePoints: Int): String {
     if (codePoints <= 0) return ""
@@ -1012,7 +1023,7 @@ internal fun rememberTypewriterStreamingText(
                 }
 
                 // 渲染节流：到间隔就快照当前显示进度；追平瞬间强制渲染完整文本
-                val intervalNanos = TYPEWRITER_RENDER_INTERVAL_MS * 1_000_000L
+                val intervalNanos = typewriterRenderIntervalMs(text.length) * 1_000_000L
                 if (frameNanos - lastRenderNanos >= intervalNanos || shownCodePoints >= codePoints) {
                     val snapshot = truncateToCodePoints(text, shownCodePoints.toInt())
                     if (snapshot != renderText) {
@@ -1202,9 +1213,11 @@ internal fun ReasoningBubble(
         }
         while (true) {
             elapsedMillis = (System.currentTimeMillis() - timerStartMillis).coerceAtLeast(0L)
-            timerSeenChars = latestText.length
-            timerSeenHead = streamHeadFingerprint(latestText)
-            delay(100)
+            val seenChars = latestText.length
+            if (timerSeenChars != seenChars) timerSeenChars = seenChars
+            val seenHead = streamHeadFingerprint(latestText)
+            if (timerSeenHead != seenHead) timerSeenHead = seenHead
+            delay(250)
         }
     }
     // 展开渲染用节流文本（流式思考时降低 md 解析频率）；preRendered 时外部已按打字机节奏给出渲染文本。

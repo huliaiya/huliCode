@@ -303,7 +303,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
 
     // 弹层/动作入口（分组名已通过各分区条目的 subtitle 参与匹配）
     items += SettingsSearchItem(title = stringResource(R.string.terminal_settings_title), subtitle = stringResource(R.string.settings_category_general), keywords = "终端 terminal", onClick = args.onOpenTerminalSettingsSheet)
-    items += SettingsSearchItem(title = stringResource(R.string.settings_background_image), subtitle = stringResource(R.string.settings_category_general), keywords = "背景 图片 background", onClick = args.onOpenBackgroundSheet)
+    items += SettingsSearchItem(title = stringResource(R.string.settings_background_image), subtitle = stringResource(R.string.settings_category_general), keywords = "背景 图片 透明度 background opacity", onClick = args.onOpenBackgroundSheet)
     items += SettingsSearchItem(title = stringResource(R.string.settings_language), subtitle = stringResource(R.string.settings_category_general), keywords = "语言 language", onClick = args.onOpenLanguageSheet)
     items += SettingsSearchItem(title = stringResource(R.string.settings_user_guide), subtitle = stringResource(R.string.settings_category_help), keywords = "使用 手册 文档 guide manual", onClick = args.onOpenManual)
     items += SettingsSearchItem(title = stringResource(R.string.settings_rerun_onboarding), subtitle = stringResource(R.string.settings_category_help), keywords = "引导 onboarding", onClick = args.onRerunOnboarding)
@@ -482,6 +482,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     entry(R.string.subagent_editor_mode, null, SettingsSection.SubAgents, "")
     entry(R.string.appearance_pack_title, R.string.appearance_pack_entry_desc, SettingsSection.Appearance, "主题包 个性化 theme pack")
     entry(R.string.theme_dynamic_color, R.string.theme_dynamic_color_desc, SettingsSection.Appearance, "动态取色 壁纸 配色 dynamic color wallpaper")
+    entry(R.string.settings_background_image_alpha, null, SettingsSection.Appearance, "背景 透明度 不透明度 background opacity alpha")
     entry(R.string.settings_token_stats_provider, null, SettingsSection.TokenStats, "")
     entry(R.string.settings_token_stats_model, null, SettingsSection.TokenStats, "")
     entry(R.string.settings_token_stats_trend, null, SettingsSection.TokenStats, "")

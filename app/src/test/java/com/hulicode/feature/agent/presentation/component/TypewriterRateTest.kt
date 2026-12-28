@@ -116,6 +116,17 @@ class TypewriterRateTest {
     }
 
     @Test
+    fun renderIntervalWidensWithTextLength() {
+        // 快照整串重解析的成本随累积长度增长：短文本保持高频平滑，长深度思考放宽间隔
+        assertEquals(24L, typewriterRenderIntervalMs(0))
+        assertEquals(24L, typewriterRenderIntervalMs(2_999))
+        assertEquals(50L, typewriterRenderIntervalMs(3_000))
+        assertEquals(50L, typewriterRenderIntervalMs(11_999))
+        assertEquals(100L, typewriterRenderIntervalMs(12_000))
+        assertEquals(100L, typewriterRenderIntervalMs(100_000))
+    }
+
+    @Test
     fun drainRateDegradesGracefully_withHugeBacklog() {
         // 极端情况（切页回来发现积压了几百字）也要能打完，且不慢于最低速率
         val seconds = drainFrames(240f) * FRAME_SEC

@@ -48,14 +48,14 @@ Install and enable a theme pack under "Settings → Plugins", then open "Setting
 
 "Current appearance preview" at the page bottom shows the active app palette, common home icons, terminal palette and editor palette (when a theme pack provides them). A visible background image also shows a thumbnail for checking mixes.
 
-With a theme-pack background, opacity is also adjustable under "Background image" on the settings home; this does not change the chat bottom bar's translucency.
+With a theme-pack background, opacity is also adjustable in the "Background image" group on the Appearance theme page or under "Background image" on the settings home; this does not change the chat bottom bar's translucency.
 
 ## Custom Background Image
 
 Set one global background image:
 
 - **Choose image**: pick from the system gallery as the app-wide background, overlaid on all page content (watermark effect, no touch interception). The terminal page stays pure black without background.
-- **Opacity**: the slider shows 0%–100%, mapped to an effective 0%–20% (100% on the slider equals 20% opacity) so text stays readable. Default 15%, live while dragging.
+- **Opacity**: drag the slider under Settings → Appearance theme → Background image, or in the "Background image" sheet on the settings home; searching settings for "opacity" also jumps there. The slider shows 0%–100%, mapped to an effective 0%–20% (100% on the slider equals 20% opacity) so text stays readable. Default slider position is 75% (15% effective opacity), live while dragging; the slider has no effect until a background image is set.
 - **Remove background**: restores the default solid background.
 
 The background file lives in the app's private directory and is **not exported with backups**; switching devices requires re-setting it.

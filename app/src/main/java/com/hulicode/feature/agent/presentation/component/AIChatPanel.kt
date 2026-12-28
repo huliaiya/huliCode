@@ -41,6 +41,7 @@ import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.core.ui.readableContentMaxWidth
 import com.hulicode.core.ui.rememberImageViewerState
 import com.hulicode.core.ui.rememberViewerDecodeSpec
+import com.hulicode.feature.agent.domain.model.AgentUIMessage
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.chatitem.ChatItemHost
 import com.hulicode.feature.execution.domain.ConnectionState
@@ -89,10 +90,19 @@ fun AIChatPanel(
     val scope = rememberCoroutineScope()
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
 
-    // 工具调用（分组头 / 单条工具行）的手动展开态快照：读一次 map 让组合订阅到它的变化，
-    // 同时给下面的 remember 一个可比较的 key。
-    val toolGroupOverrideSnapshot = chatExpansion.toolExpansionOverrides.toMap()
-    val turnOverrideSnapshot = chatExpansion.turnExpansionOverrides.toMap()
+    // 工具调用（分组头 / 单条工具行）的手动展开态快照：经 derivedStateOf 订阅，
+    // 只在展开态真的变化时才生成新 map。流式增量让整个面板每秒重组十几次，
+    // 若每次都 toMap() 造新实例，下游 remember key 与列表项实例比较全部失效，
+    // 可见的思考/工具行会被连带逐项重组（深度思考时点输入框弹键盘也跟着卡）。
+    val toolGroupOverrideSnapshot by remember(chatExpansion) {
+        derivedStateOf { chatExpansion.toolExpansionOverrides.toMap() }
+    }
+    val turnOverrideSnapshot by remember(chatExpansion) {
+        derivedStateOf { chatExpansion.turnExpansionOverrides.toMap() }
+    }
+    val reasoningOverrideSnapshot by remember(chatExpansion) {
+        derivedStateOf { chatExpansion.reasoningExpansionOverrides.toMap() }
+    }
     val items = rememberChatRenderItems(
         messages = state.session.messages.messages,
         messagesReady = state.session.messagesReady,
@@ -184,33 +194,65 @@ fun AIChatPanel(
     val attachmentOpener = rememberAttachmentOpener(viewModel = viewModel, scope = scope)
 
     // 各列表项共享的宿主状态：展开态、耗时/用量、工具运行态与显示投影都在这里取。
-    val chatItemHost = ChatItemHost(
-        viewModel = viewModel,
-        expansion = chatExpansion,
-        markdownCache = markdownCache,
-        taskDurations = meta.taskDurations,
-        turnUsages = meta.turnUsages,
-        reasoningDurations = chatExpansion.reasoningDurations,
-        reasoningExpansion = ReasoningExpansion(
-            autoExpand = state.session.autoExpandReasoning,
-            collapseWhenDone = state.session.autoCollapseReasoningDone,
-            overrides = chatExpansion.reasoningExpansionOverrides.toMap(),
-        ),
-        toolOverrides = toolGroupOverrideSnapshot,
-        runningTool = state.run.runningTool,
-        runningToolIds = runningToolIds,
-        actionableMessageIds = meta.actionableMessageIds,
-        activeSkillMessageIds = meta.activeSkillMessageIds,
-        entryDelays = meta.entryDelays,
-        chatDisplayActive = state.display.active,
-        displayExternalSession = state.run.activeExternalSession,
-        chatDisplays = state.display.displays,
-        currentSessionId = state.session.sessionId,
-        chatDisplayRevision = state.display.revision,
-        chatDisplayViewModel = state.display.viewModel,
-        onToolItemToggled = scrollFollow::onToolItemToggled,
-        onMessageMenu = { overlayState.messageForMenu = it },
-    )
+    // 宿主实例必须 remember 住：流式增量/打字机快照让面板每秒重组几十次，若每次新建
+    // 宿主，强跳过模式的实例比较（===）永远不相等，可见的思考/工具行逐项跟着重组，
+    // 深度思考快速吐字时主线程被占满，点输入框弹键盘都卡。字段真的变化时才换新实例。
+    val onToolItemToggled = remember(scrollFollow) { scrollFollow::onToolItemToggled }
+    val onMessageMenu = remember(overlayState) {
+        { message: AgentUIMessage -> overlayState.messageForMenu = message }
+    }
+    val chatItemHost = remember(
+        viewModel,
+        chatExpansion,
+        markdownCache,
+        meta.taskDurations,
+        meta.turnUsages,
+        state.session.autoExpandReasoning,
+        state.session.autoCollapseReasoningDone,
+        reasoningOverrideSnapshot,
+        toolGroupOverrideSnapshot,
+        state.run.runningTool,
+        runningToolIds,
+        meta.actionableMessageIds,
+        meta.activeSkillMessageIds,
+        meta.entryDelays,
+        state.display.active,
+        state.run.activeExternalSession,
+        state.display.displays,
+        state.session.sessionId,
+        state.display.revision,
+        state.display.viewModel,
+        onToolItemToggled,
+        onMessageMenu
+    ) {
+        ChatItemHost(
+            viewModel = viewModel,
+            expansion = chatExpansion,
+            markdownCache = markdownCache,
+            taskDurations = meta.taskDurations,
+            turnUsages = meta.turnUsages,
+            reasoningDurations = chatExpansion.reasoningDurations,
+            reasoningExpansion = ReasoningExpansion(
+                autoExpand = state.session.autoExpandReasoning,
+                collapseWhenDone = state.session.autoCollapseReasoningDone,
+                overrides = reasoningOverrideSnapshot,
+            ),
+            toolOverrides = toolGroupOverrideSnapshot,
+            runningTool = state.run.runningTool,
+            runningToolIds = runningToolIds,
+            actionableMessageIds = meta.actionableMessageIds,
+            activeSkillMessageIds = meta.activeSkillMessageIds,
+            entryDelays = meta.entryDelays,
+            chatDisplayActive = state.display.active,
+            displayExternalSession = state.run.activeExternalSession,
+            chatDisplays = state.display.displays,
+            currentSessionId = state.session.sessionId,
+            chatDisplayRevision = state.display.revision,
+            chatDisplayViewModel = state.display.viewModel,
+            onToolItemToggled = onToolItemToggled,
+            onMessageMenu = onMessageMenu,
+        )
+    }
 
     val navigation = rememberChatNavigation(
         anchors = state.session.navigationAnchors,

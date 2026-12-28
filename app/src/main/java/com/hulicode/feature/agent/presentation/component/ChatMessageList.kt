@@ -220,8 +220,16 @@ internal fun rememberChatMessageMeta(
 ): ChatMessageMetaState {
     // 工具卡片入场调度：只排本次浏览期间新追加到尾部的 TOOL 消息，逐个错开淡入。
     // 换会话时调度器重建，新会话的存量消息不入场。
-    val visible = rememberVisibleMessages(messages)
-    val activeSkills = remember(messages) {
+    // 下面几项派生都按「结构签名」缓存而非消息列表实例：流式增量每秒十几次换新列表，
+    // 但条数/首尾 id 不变时耗时、用量、可操作行与入场延迟都不会变（末轮的用量与操作行
+    // 本就等收工才挂，isBusy 翻转会触发重算）。长会话里逐增量全表扫描是主线程热点，
+    // 深度思考快速吐字时连键盘动画都跟着卡。
+    val firstMessageId = messages.firstOrNull()?.id
+    val lastMessageId = messages.lastOrNull()?.id
+    val visible = remember(messages.size, firstMessageId, lastMessageId, currentSessionId) {
+        messages.filterNot { it.role == MessageRole.TOOL && it.toolName == SkillEvent.MARKER }
+    }
+    val activeSkills = remember(messages.size, firstMessageId, lastMessageId, currentSessionId) {
         val events = messages.mapNotNull {
             if (it.toolName != SkillEvent.MARKER || it.role == MessageRole.ASSISTANT) null
             else SkillEvent(it.content, it.toolArgs, it.id)
@@ -229,18 +237,20 @@ internal fun rememberChatMessageMeta(
         SessionSkills.active(events).values.mapTo(mutableSetOf()) { it.id }
     }
     val entryScheduler = remember(currentSessionId) { MessageEntryScheduler() }
-    val entryDelays = remember(visible, entryScheduler) { entryScheduler.schedule(visible) }
+    val entryDelays = remember(visible.size, lastMessageId, entryScheduler) {
+        entryScheduler.schedule(visible)
+    }
     // 每轮任务的总耗时（用户发送 → 本轮 AI 收工）与 token 合计，都只挂在轮末助手气泡下方
-    val taskDurations = remember(messages, isBusy) {
+    val taskDurations = remember(messages.size, firstMessageId, lastMessageId, isBusy, currentSessionId) {
         computeTaskDurations(visible, lastTurnFinished = !isBusy)
     }
-    val turnUsages = remember(messages, isBusy) {
+    val turnUsages = remember(messages.size, firstMessageId, lastMessageId, isBusy, currentSessionId) {
         computeTurnUsage(visible, lastTurnFinished = !isBusy)
     }
     // 方案 A：每轮正常收尾的最终回复（包括历史所有轮次的回复）均挂操作行（复制/更多），
     // 彻底解决依赖内存集合导致重启 App 后历史消息丢失操作按钮的 Bug。
     // 仅在最新一轮正在生成（isBusy == true）时暂不挂出，避免生成中途按钮乱跳。
-    val actionableMessageIds = remember(messages, isBusy) {
+    val actionableMessageIds = remember(messages.size, firstMessageId, lastMessageId, isBusy, currentSessionId) {
         val (leading, turns) = splitChatTurns(visible)
         val ids = mutableSetOf<String>()
         leading.filter { it.rendersActionRow() }.forEach { ids += it.id }

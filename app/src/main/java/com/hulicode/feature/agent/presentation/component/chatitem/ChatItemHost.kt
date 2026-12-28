@@ -13,7 +13,8 @@ import com.hulicode.feature.agent.domain.model.ChatDisplayText
 
 /**
  * 渲染聊天列表项时共享的宿主状态：一次重组内各 item 需要的值都在这里取，避免逐层散参透传。
- * 每次重组新建，字段即当次组合的快照。
+ * 调用方以 remember 持有实例、字段变化才换新：强跳过模式按实例（===）比较，
+ * 每帧新建会让全部可见 item 跟着流式增量逐项重组。
  */
 internal class ChatItemHost(
     val viewModel: AIAgentViewModel,

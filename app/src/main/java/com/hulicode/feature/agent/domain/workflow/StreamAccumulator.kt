@@ -12,7 +12,9 @@ import com.hulicode.feature.agent.domain.provider.AIStreamChunk
  *
  * 节流：上游每个 chunk 都携带完整累积文本，逐条推送会让 ViewModel 端每秒重建几十次状态、
  * UI 端反复重启打字机协程。按时间窗口合并，窗口内只保留最新累积文本，到窗口边界才发送，
- * 把下游事件频率压到 ~16/s；打字机渲染本身有 100ms 节流，少发中间态无感知。
+ * 把下游事件频率压到 ~16/s。累积文本越长，每次整串推送与下游整串渲染越贵（长深度思考
+ * 尤其明显，点输入框弹键盘都跟着卡），超过 [LONG_STREAM_CHARS] 后窗口放宽到 120ms
+ * （~8/s）：打字机仍按自身速率平滑显示，少发中间态无感知，流结束仍由 [flush] 补齐尾部。
  */
 internal class StreamAccumulator(
     private val callStartElapsed: Long,
@@ -22,6 +24,15 @@ internal class StreamAccumulator(
 ) {
     private companion object {
         const val DELTA_THROTTLE_MS = 60L
+
+        /** 长文本节流窗口（ms）：整串推送成本随累积长度增长，窗口随之放宽。 */
+        const val DELTA_THROTTLE_LONG_MS = 120L
+
+        /** 累积超过该字符数后改用长文本窗口。 */
+        const val LONG_STREAM_CHARS = 12_000
+
+        fun throttleMs(accumulatedChars: Int): Long =
+            if (accumulatedChars >= LONG_STREAM_CHARS) DELTA_THROTTLE_LONG_MS else DELTA_THROTTLE_MS
     }
 
     /** 累积正文（节流推送与最终落库都用它）。 */
@@ -58,7 +69,7 @@ internal class StreamAccumulator(
                 text.append(chunk.text)
                 textDirty = true
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastTextSentAt >= DELTA_THROTTLE_MS) {
+                if (now - lastTextSentAt >= throttleMs(text.length)) {
                     flushText()
                     lastTextSentAt = now
                 }
@@ -69,7 +80,7 @@ internal class StreamAccumulator(
                 reasoning.append(chunk.text)
                 reasoningDirty = true
                 val now = SystemClock.elapsedRealtime()
-                if (now - lastReasoningSentAt >= DELTA_THROTTLE_MS) {
+                if (now - lastReasoningSentAt >= throttleMs(reasoning.length)) {
                     flushReasoning()
                     lastReasoningSentAt = now
                 }

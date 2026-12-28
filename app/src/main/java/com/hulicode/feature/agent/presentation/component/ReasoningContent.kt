@@ -11,7 +11,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -27,6 +31,8 @@ import com.hulicode.core.ui.CodeFontFamily
 import com.mikepenz.markdown.compose.extendedspans.ExtendedSpans
 import com.mikepenz.markdown.compose.extendedspans.RoundedCornerSpanPainter
 import com.mikepenz.markdown.compose.extendedspans.drawBehind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 思考区专用轻量渲染：只认行内代码、加粗与列表，其余一律按普通文本显示。
@@ -131,6 +137,38 @@ private fun splitReasoningText(text: String): List<String> {
     return parts
 }
 
+/** 思考文本超过该长度后分段解析改到后台线程：流式快照每帧整串重解析，长思考会占满主线程。 */
+private const val ASYNC_REASONING_PARSE_CHARS = 4_000
+
+/**
+ * 思考分段：短文本同步解析；长文本在后台解析、解析期间继续显示上一版（流式增长时
+ * 上一版是当前文本的前缀，只差尾部一截）。文本被整体替换（换消息/重试重置）时同步
+ * 解析新文本，避免短暂显示上一条思考。
+ */
+@Composable
+private fun rememberReasoningBlocks(text: String): List<ReasoningBlock> {
+    var parsedText by remember { mutableStateOf<String?>(null) }
+    var parsedBlocks by remember { mutableStateOf<List<ReasoningBlock>>(emptyList()) }
+    val previous = parsedText
+    val isExtension = previous != null && text.startsWith(previous)
+    val syncBlocks = remember(text, previous) {
+        if (previous == null || !isExtension || text.length < ASYNC_REASONING_PARSE_CHARS) {
+            parseReasoningBlocks(text)
+        } else null
+    }
+    LaunchedEffect(text) {
+        if (syncBlocks != null) {
+            parsedBlocks = syncBlocks
+            parsedText = text
+        } else {
+            val parsed = withContext(Dispatchers.Default) { parseReasoningBlocks(text) }
+            parsedBlocks = parsed
+            parsedText = text
+        }
+    }
+    return syncBlocks ?: parsedBlocks
+}
+
 /** 思考正文：全宽、左对齐、段落间距 8dp；行内代码/加粗用轻量内联样式，不撑行高。 */
 @Composable
 internal fun ReasoningContent(
@@ -139,7 +177,7 @@ internal fun ReasoningContent(
     modifier: Modifier = Modifier,
     listState: LazyListState,
 ) {
-    val blocks = remember(text) { parseReasoningBlocks(text) }
+    val blocks = rememberReasoningBlocks(text)
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val codeBackground = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f)
     val codeColor = MaterialTheme.colorScheme.onSurface
@@ -155,7 +193,10 @@ internal fun ReasoningContent(
         state = listState,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        itemsIndexed(blocks) { _, block ->
+        itemsIndexed(
+            blocks,
+            contentType = { _, block -> if (block is ReasoningBlock.ListItem) 1 else 0 }
+        ) { _, block ->
             when (block) {
                 is ReasoningBlock.Paragraph -> ReasoningLine(
                     text = block.text,

@@ -174,9 +174,10 @@ class StreamLoopDetector(
                 processRawChar(ch, rawIndex, deltaClean)
             }
 
-            val detection = pendingDetection ?: detectSimilarChunks(deltaClean.toString(), rawBeforeDelta)
+            val deltaNorm = deltaClean.toString()
+            val detection = pendingDetection ?: detectSimilarChunks(deltaNorm, rawBeforeDelta)
             pendingDetection = null
-            val novel = hasNovelInfo(deltaClean.toString(), beforeWindow)
+            val novel = hasNovelInfo(deltaNorm, beforeWindow)
             return StreamLoopUpdate(detection, novel)
         }
 
@@ -204,10 +205,17 @@ class StreamLoopDetector(
             pendingDetection = null
         }
 
+        /** 当前行去首部空白后是否以代码围栏开头；逐字扫描不分配字符串（本函数逐字调用）。 */
+        private fun lineStartsWithFence(): Boolean {
+            var i = 0
+            while (i < lineBuffer.length && lineBuffer[i].isWhitespace()) i++
+            return lineBuffer.length - i >= 3 &&
+                lineBuffer[i] == '`' && lineBuffer[i + 1] == '`' && lineBuffer[i + 2] == '`'
+        }
+
         private fun processRawChar(ch: Char, rawIndex: Long, deltaClean: StringBuilder) {
             if (ch == '\n') {
-                val fence = lineBuffer.trimStart().startsWith("```")
-                if (fence) inCodeBlock = !inCodeBlock
+                if (lineStartsWithFence()) inCodeBlock = !inCodeBlock
                 if (lineIncluded && !lineExcluded) finalizeClause()
                 lineBuffer.setLength(0)
                 lineExcluded = false
@@ -216,9 +224,12 @@ class StreamLoopDetector(
                 return
             }
             if (lineBuffer.length < 160) lineBuffer.append(ch)
-            val trimmed = lineBuffer.trimStart().toString()
 
+            // 行分类只在未定阶段需要整行前缀；定性后逐字 trimStart().toString() 是纯分配浪费，
+            // 深度思考快速吐字时每字一次、退到后台也照跑。已排除的行直接跳过，已纳入的行
+            // 只需复查围栏前缀。
             if (!lineIncluded && !lineExcluded) {
+                val trimmed = lineBuffer.trimStart().toString()
                 when {
                     trimmed.startsWith("```") -> {
                         lineIsFence = true
@@ -229,7 +240,7 @@ class StreamLoopDetector(
                     couldBeExcludedPrefix(trimmed) -> Unit
                     else -> lineIncluded = true
                 }
-            } else if (lineIncluded && trimmed.startsWith("```")) {
+            } else if (lineIncluded && lineStartsWithFence()) {
                 // 极端情况：行首曾判定为正文，后续才出现围栏前缀；整行按围栏处理。
                 lineIncluded = false
                 lineIsFence = true
@@ -278,8 +289,7 @@ class StreamLoopDetector(
             val phraseLen = config.phraseMinChars
             if (windowText.length < phraseLen) return
             val startLocal = windowText.length - phraseLen
-            val phrase = windowText.subSequence(startLocal, windowText.length).toString()
-            val hash = hashString(phrase)
+            val hash = hashChars(windowText, startLocal, phraseLen)
             val occurrence = Occurrence(
                 cleanStart = cleanBase + startLocal,
                 rawStart = windowRaw.elementAt(startLocal)
@@ -300,10 +310,14 @@ class StreamLoopDetector(
         private fun detectPeriodicPhrase() {
             val phraseLen = config.phraseMinChars
             if (windowText.length < phraseLen) return
-            val suffix = windowText.subSequence(windowText.length - phraseLen, windowText.length).toString()
+            val suffixStart = windowText.length - phraseLen
             // 文件路径、函数名、版本号等标识符天然重复，不按自然语言复读处理。
-            if (suffix.any { it.isDigit() || it == '_' || it == '/' || it == '.' || it == '`' }) return
-            val hash = hashString(suffix)
+            // 逐字判定不切子串：本函数每个新字都跑，切串分配是快速吐字时的主要浪费。
+            for (i in suffixStart until windowText.length) {
+                val c = windowText[i]
+                if (c.isDigit() || c == '_' || c == '/' || c == '.' || c == '`') return
+            }
+            val hash = hashChars(windowText, suffixStart, phraseLen)
             val deque = phraseOccurrences[hash] ?: return
             if (deque.size < config.phrasePeriodicCount) return
 
@@ -311,7 +325,7 @@ class StreamLoopDetector(
             val matches = deque.filter { occurrence ->
                 val local = (occurrence.cleanStart - minStart).toInt()
                 local >= 0 && local + phraseLen <= windowText.length &&
-                    windowText.subSequence(local, local + phraseLen).toString() == suffix
+                    charRangeEquals(windowText, local, suffixStart, phraseLen)
             }
             if (matches.size < config.phrasePeriodicCount) return
             val recent = matches.takeLast(config.phrasePeriodicCount)
@@ -321,7 +335,8 @@ class StreamLoopDetector(
             pendingDetection = LoopDetection(
                 channel = channel,
                 kind = KIND_PERIODIC_PHRASE,
-                excerpt = suffix.take(config.maxExcerptChars),
+                excerpt = windowText.subSequence(suffixStart, windowText.length)
+                    .toString().take(config.maxExcerptChars),
                 trimRawLength = trimRaw,
                 triggerRawLength = rawLength
             )
@@ -334,22 +349,30 @@ class StreamLoopDetector(
         private fun detectExactCycle() {
             val len = windowText.length
             if (len < 32) return
+            // 逐字直接比对窗口，不切子串：旧实现每进一个字最多切 57×4 个子串再逐个比较，
+            // 深度思考快速吐字时这是后台也照跑的纯分配热点。命中时才切一次摘录。
             for (unitLen in 8..64) {
                 val need = unitLen * 4
                 if (len < need) break
-                val unit = windowText.subSequence(len - unitLen, len).toString()
-                if (unit.any { it.isDigit() || it in "_/\\.`" }) continue
+                val unitStart = len - unitLen
+                var hasIdentifier = false
+                for (i in unitStart until len) {
+                    val c = windowText[i]
+                    if (c.isDigit() || c in "_/\\.`") { hasIdentifier = true; break }
+                }
+                if (hasIdentifier) continue
                 var ok = true
                 for (k in 1..3) {
                     val start = len - unitLen * (k + 1)
-                    if (windowText.subSequence(start, start + unitLen).toString() != unit) { ok = false; break }
+                    if (!charRangeEquals(windowText, start, unitStart, unitLen)) { ok = false; break }
                 }
                 if (!ok) continue
                 val trimLocal = len - unitLen * 3
                 pendingDetection = LoopDetection(
                     channel = channel,
                     kind = KIND_EXACT_CYCLE,
-                    excerpt = unit.take(config.maxExcerptChars),
+                    excerpt = windowText.subSequence(unitStart, len)
+                        .toString().take(config.maxExcerptChars),
                     trimRawLength = windowRaw.elementAt(trimLocal),
                     triggerRawLength = rawLength
                 )
@@ -454,10 +477,10 @@ class StreamLoopDetector(
             }
             val previousGrams = HashSet<Long>()
             for (i in 0..beforeWindow.length - 4) {
-                previousGrams.add(hashString(beforeWindow.substring(i, i + 4)))
+                previousGrams.add(hashChars(beforeWindow, i, 4))
             }
             for (i in 0..deltaNorm.length - 4) {
-                if (hashString(deltaNorm.substring(i, i + 4)) !in previousGrams) return true
+                if (hashChars(deltaNorm, i, 4) !in previousGrams) return true
             }
             return false
         }
@@ -505,23 +528,33 @@ private val TIMESTAMP_LINE_REGEX = Regex("""^\[?\d{1,2}:\d{2}(:\d{2})?|^\d{4}[-/
 private val LOG_LINE_REGEX = Regex("""(?i)^\[?(INFO|DEBUG|WARN|WARNING|ERROR|TRACE|VERBOSE|LOG)\b""")
 private val LOG_PREFIXES = listOf("info", "debug", "warn", "warning", "error", "trace", "verbose", "log")
 
-private fun hashString(text: String): Long {
+/** 对 [text] 的 [start, start+length) 区间算哈希，不切子串（逐字热路径用）。 */
+private fun hashChars(text: CharSequence, start: Int, length: Int): Long {
     var hash = 1125899906842597L
-    for (ch in text) hash = 31 * hash + ch.code
+    for (i in start until start + length) hash = 31 * hash + text[i].code
     return hash
+}
+
+/** [text] 内两段等长区间是否逐字相等，不切子串。 */
+private fun charRangeEquals(text: CharSequence, firstStart: Int, secondStart: Int, length: Int): Boolean {
+    for (i in 0 until length) {
+        if (text[firstStart + i] != text[secondStart + i]) return false
+    }
+    return true
 }
 
 private fun bigramDice(a: String, b: String): Double {
     if (a == b) return 1.0
     if (a.length < 2 || b.length < 2) return 0.0
-    val gramsA = HashMap<String, Int>()
+    // 二元组打包成 Int 键，不切子串。
+    val gramsA = HashMap<Int, Int>()
     for (i in 0 until a.length - 1) {
-        val gram = a.substring(i, i + 2)
+        val gram = (a[i].code shl 16) or a[i + 1].code
         gramsA[gram] = (gramsA[gram] ?: 0) + 1
     }
     var intersection = 0
     for (i in 0 until b.length - 1) {
-        val gram = b.substring(i, i + 2)
+        val gram = (b[i].code shl 16) or b[i + 1].code
         val count = gramsA[gram] ?: continue
         if (count > 0) {
             intersection++

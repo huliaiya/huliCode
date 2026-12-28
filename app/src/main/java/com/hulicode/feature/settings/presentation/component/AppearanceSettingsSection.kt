@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -17,12 +18,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
@@ -36,6 +45,7 @@ import com.hulicode.feature.settings.domain.model.AppThemeMode
 import android.net.Uri
 import com.hulicode.feature.settings.domain.model.FontMode
 import com.hulicode.feature.settings.domain.model.FontSettings
+import com.hulicode.feature.settings.data.repository.BackgroundSettingsRepository
 import com.hulicode.feature.settings.domain.model.NavBarStyle
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
@@ -63,11 +73,26 @@ internal fun AppearanceSettingsSection(
     onFontScaleChanged: (Float) -> Unit = {},
     onLineHeightScaleChanged: (Float) -> Unit = {},
     navBarStyle: NavBarStyle = NavBarStyle.DEFAULT,
-    onNavBarStyleSelected: (NavBarStyle) -> Unit = {}
+    onNavBarStyleSelected: (NavBarStyle) -> Unit = {},
+    backgroundAlpha: Float = BackgroundSettingsRepository.DEFAULT_ALPHA,
+    hasBackgroundImage: Boolean = false,
+    onBackgroundAlphaChanged: (Float) -> Unit = {}
 ) {
     val useDynamicColor = isDynamicColorSupported && dynamicColorEnabled
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val activePreset = AppThemePreset.findById(presetId)
+    // 背景透明度滑块由本地状态驱动（与背景图弹窗同一理由）：落盘有防抖、回读会带着整页
+    // 重组，直接绑外部值滑块跟不上手指。外部值被别处改动（弹窗/主题包）时再同步进来，
+    // 拖动自身的回读与滑块位置只差映射取整，不触发同步。
+    var backgroundSliderPercent by remember {
+        mutableFloatStateOf(BackgroundSettingsRepository.alphaToSlider(backgroundAlpha))
+    }
+    LaunchedEffect(backgroundAlpha) {
+        val externalPercent = BackgroundSettingsRepository.alphaToSlider(backgroundAlpha)
+        if (kotlin.math.abs(externalPercent - backgroundSliderPercent) > 1f) {
+            backgroundSliderPercent = externalPercent
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -166,6 +191,52 @@ internal fun AppearanceSettingsSection(
                         },
                         trailing = { if (selected) SelectedAppearanceOption() }
                     )
+                }
+            }
+
+            SettingsGroupHeader(stringResource(R.string.settings_background_image))
+            SettingsGroup {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg)
+                        .padding(top = Spacing.md, bottom = Spacing.sm)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_background_image_alpha),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${backgroundSliderPercent.toInt()}%",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Slider(
+                        value = backgroundSliderPercent,
+                        onValueChange = { percent ->
+                            backgroundSliderPercent = percent
+                            onBackgroundAlphaChanged(
+                                BackgroundSettingsRepository.sliderToAlpha(percent)
+                            )
+                        },
+                        valueRange = 0f..100f
+                    )
+                    if (!hasBackgroundImage) {
+                        Text(
+                            text = stringResource(R.string.settings_background_image_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = Spacing.sm)
+                        )
+                    }
                 }
             }
 
