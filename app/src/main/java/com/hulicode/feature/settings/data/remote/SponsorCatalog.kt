@@ -86,8 +86,15 @@ class SponsorCatalog @Inject constructor(
                     .build()
 
                 RepoDataFetcher.DEFAULT_CLIENT.newCall(request).execute().use { response ->
+                    // 主机钉扎：重定向后仍须是候选节点主机，陌生主机内容不采信。
+                    val expectedHost = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+                    if (expectedHost == null || response.request.url.host.lowercase() != expectedHost) {
+                        lastError = IllegalStateException("Redirected to unexpected host for $url")
+                        return@use
+                    }
                     if (response.isSuccessful) {
-                        val body = response.body?.string().orEmpty()
+                        // 有界读：镜像不可信，超大响应按节点失败降级，不整包读入。
+                        val body = RepoDataFetcher.readBodyBounded(response.body, MAX_SPONSOR_BYTES)
                         val parsed = parseSponsorCatalog(body)
                         if (parsed != null) return parsed to null
                         lastError = IllegalStateException("Invalid sponsors json from $url")
@@ -97,6 +104,8 @@ class SponsorCatalog @Inject constructor(
                         FileLogger.d(TAG, "赞助配置请求失败 url=$url code=${response.code}")
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 lastError = e
                 FileLogger.d(TAG, "赞助配置连接异常 url=$url: ${e.message}")
@@ -115,22 +124,26 @@ class SponsorCatalog @Inject constructor(
             .build()
         RepoDataFetcher.DEFAULT_CLIENT.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-            val body = response.body?.string().orEmpty()
+            if (response.request.url.host.lowercase() != "afdian.com") {
+                throw IOException("Redirected to unexpected host")
+            }
+            val body = RepoDataFetcher.readBodyBounded(response.body, MAX_SPONSOR_BYTES)
             val root = JSONObject(body)
             val ec = root.optInt("ec", -1)
             if (ec != 200) throw IOException(root.optString("em").ifBlank { "爱发电接口错误 $ec" })
             val list = root.optJSONObject("data")?.optJSONArray("list") ?: return emptyList()
             val result = mutableListOf<SponsorUser>()
-            for (i in 0 until list.length()) {
+            for (i in 0 until minOf(list.length(), MAX_SPONSOR_USERS)) {
                 val item = list.optJSONObject(i) ?: continue
-                val name = item.optString("name").trim()
-                val avatar = item.optString("avatar").trim().takeIf { it.isNotEmpty() }
+                val name = item.optString("name").filter { !it.isISOControl() }.trim().take(80)
+                val avatar = sanitizeSponsorUrl(item.optString("avatar"), image = true)
                 val userId = item.optString("user_id").trim()
+                    .takeIf { AFDIAN_USER_ID_PATTERN.matches(it) }
                 if (name.isEmpty() && avatar == null) continue
                 result += SponsorUser(
                     name = name.ifEmpty { "爱发电用户" },
                     avatar = avatar,
-                    url = userId.takeIf { it.isNotEmpty() }?.let { "https://afdian.com/u/$it" }
+                    url = userId?.let { "https://afdian.com/u/$it" }
                 )
             }
             return result.distinctBy { "${it.name}|${it.avatar.orEmpty()}" }
@@ -154,12 +167,60 @@ class SponsorCatalog @Inject constructor(
             )
         )
 
+        /** 赞助数据单文件上限：正常只有几 KB，1 MiB 足够且防镜像撑爆堆。 */
+        internal const val MAX_SPONSOR_BYTES = 1024L * 1024
+        private const val MAX_SPONSOR_METHODS = 20
+        private const val MAX_SPONSOR_USERS = 100
+        private val AFDIAN_USER_ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
+        private val SPONSOR_ID_PATTERN = Regex("^[a-z0-9][a-z0-9_-]*$")
+
+        /**
+         * 赞助链接/图片白名单（与 scripts/check-data-files.py 同口径）：只放行
+         * https + afdian.com（图片另放行 afdiancdn.com 子域），无 userinfo。
+         * 镜像投毒塞的钓鱼链接/追踪图片在这里被剥掉，不进 UI 点击与图片加载。
+         */
+        internal fun sanitizeSponsorUrl(raw: String?, image: Boolean = false): String? {
+            val value = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 2048 } ?: return null
+            val uri = runCatching { java.net.URI(value) }.getOrNull() ?: return null
+            val host = uri.host?.lowercase() ?: return null
+            val allowed = host == "afdian.com" ||
+                (image && (host == "afdiancdn.com" || host.endsWith(".afdiancdn.com")))
+            return value.takeIf { uri.scheme == "https" && allowed && uri.userInfo == null }
+        }
+
+        private fun sanitizeTextMap(map: Map<String, String>): Map<String, String> =
+            map.entries.take(8).associate { (k, v) ->
+                k.filter { !it.isISOControl() }.take(16) to
+                    v.filter { !it.isISOControl() }.trim().take(80)
+            }.filterValues { it.isNotEmpty() }
+
         internal fun parseSponsorCatalog(raw: String?): SponsorCatalogData? {
-            if (raw.isNullOrBlank()) return null
+            if (raw.isNullOrBlank() || raw.length > MAX_SPONSOR_BYTES) return null
             val parsed = runCatching { parserJson.decodeFromString<SponsorCatalogData>(raw) }.getOrNull()
                 ?: return null
-            val methods = parsed.methods.filter { it.id.isNotBlank() }
-            val users = parsed.users.filter { it.name.isNotBlank() }
+            val seenIds = mutableSetOf<String>()
+            val methods = parsed.methods.take(MAX_SPONSOR_METHODS).mapNotNull { method ->
+                val id = method.id.trim().lowercase()
+                if (!SPONSOR_ID_PATTERN.matches(id) || !seenIds.add(id)) return@mapNotNull null
+                method.copy(
+                    id = id,
+                    name = sanitizeTextMap(method.name),
+                    subtitle = sanitizeTextMap(method.subtitle),
+                    url = sanitizeSponsorUrl(method.url),
+                    qrImageUrl = sanitizeSponsorUrl(method.qrImageUrl, image = true),
+                    icon = method.icon?.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+                        ?.take(32)?.takeIf { it.isNotEmpty() }
+                )
+            }
+            val users = parsed.users.take(MAX_SPONSOR_USERS).mapNotNull { user ->
+                val name = user.name.filter { !it.isISOControl() }.trim().take(80)
+                if (name.isEmpty()) return@mapNotNull null
+                user.copy(
+                    name = name,
+                    avatar = sanitizeSponsorUrl(user.avatar, image = true),
+                    url = sanitizeSponsorUrl(user.url)
+                )
+            }
             if (methods.isEmpty() && users.isEmpty()) return null
             return SponsorCatalogData(
                 methods = methods.ifEmpty { DEFAULT_METHODS },

@@ -1,6 +1,8 @@
 package com.hulicode.feature.execution.domain
 
+import com.hulicode.core.security.SecureFileIo
 import java.io.File
+import java.nio.file.Files
 
 /**
  * 容器内静态 fake-proc：不再绑定宿主 /proc。
@@ -16,7 +18,12 @@ internal object FakeProc {
     fun ensure(rootfs: File) {
         val proc = File(rootfs, "proc")
         runCatching {
+            // rootfs 可被容器内进程预埋 symlink：proc/net 目录或固定名
+            // 文件是链接时先删链接重建，绝不跟随写到宿主其它文件。
+            if (Files.isSymbolicLink(proc.toPath())) proc.delete()
             proc.mkdirs()
+            val net = File(proc, "net")
+            if (Files.isSymbolicLink(net.toPath())) net.delete()
             val cores = Runtime.getRuntime().availableProcessors().coerceIn(1, 64)
             writeIfChanged(
                 File(proc, "cpuinfo"),
@@ -58,8 +65,15 @@ internal object FakeProc {
 
     private fun writeIfChanged(file: File, content: String) {
         runCatching {
-            if (!file.isFile || file.readText() != content) {
-                file.writeText(content)
+            if (Files.isSymbolicLink(file.toPath())) file.delete()
+            val current = if (file.isFile) {
+                runCatching { file.readText() }.getOrNull()
+            } else {
+                null
+            }
+            if (current != content) {
+                // 原子写：rename 替换链接本身，预埋 symlink 不会被跟随。
+                SecureFileIo.writeAtomically(file, content)
             }
         }
     }

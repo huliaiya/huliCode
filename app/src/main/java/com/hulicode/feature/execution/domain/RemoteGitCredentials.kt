@@ -118,9 +118,25 @@ internal class RemoteGitCredentials(
         if (selected.isEmpty()) return ""
         val home = connection.remoteHome?.trimEnd('/') ?: return ""
         val credentialFile = shellQuote("$home/.hulicode/gitconfig.credential")
+        // 环境层钉死不可信仓库命令键：credential.helper 先重置（清仓库预置
+        // helper）再经 includeIf 挂自己的；fsmonitor 关、ext/fd 永不放行。
+        val fixed = listOf(
+            "credential.helper" to "",
+            "core.fsmonitor" to "false",
+            "protocol.ext.allow" to "never",
+            "protocol.fd.allow" to "never"
+        )
         return buildString {
-            append("export GIT_CONFIG_COUNT=${selected.size}; ")
-            selected.forEachIndexed { index, wsRoot ->
+            append("export GIT_CONFIG_COUNT=${fixed.size + selected.size}; ")
+            fixed.forEachIndexed { index, (key, value) ->
+                append("export GIT_CONFIG_KEY_$index=")
+                append(shellQuote(key))
+                append("; export GIT_CONFIG_VALUE_$index=")
+                append(shellQuote(value))
+                append("; ")
+            }
+            selected.forEachIndexed { i, wsRoot ->
+                val index = fixed.size + i
                 append("export GIT_CONFIG_KEY_$index=")
                 append(shellQuote("includeIf.gitdir:$wsRoot/.path"))
                 append("; export GIT_CONFIG_VALUE_$index=")

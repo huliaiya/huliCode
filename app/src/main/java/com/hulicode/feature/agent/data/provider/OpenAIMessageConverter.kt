@@ -27,6 +27,24 @@ internal fun isOpenAIOfficialModel(model: String): Boolean {
  * 必须先取 / 后段再判定——带命名空间的 openai/gpt-4、openrouter/deepseek-* 以及
  * ollama/…、omni-* 等以 o 开头的非 o 系列模型都不能误判为 developer。
  */
+/**
+ * Chat 输出上限字段选择：按**端点主机**判定，不按模型名。
+ * 此前模型名像 gpt/o 系列就发 max_completion_tokens——第三方兼容端点
+ * （中转/自部署）常不认该字段，整轮 400；反之官方端点新模型不认 max_tokens。
+ * 官方主机一律 max_completion_tokens；Azure 仅官方家族模型名时用它
+ * （部署名任意、旧 api-version 只认 max_tokens）；其余端点用 max_tokens。
+ */
+internal fun usesMaxCompletionTokens(baseUrl: String, model: String): Boolean {
+    val host = runCatching { java.net.URI(baseUrl.trim()).host?.lowercase() }.getOrNull()
+        ?: return false
+    return when {
+        host == "api.openai.com" -> true
+        host.endsWith(".openai.azure.com") || host.endsWith(".cognitiveservices.azure.com") ->
+            isOpenAIOfficialModel(model)
+        else -> false
+    }
+}
+
 internal fun openAISystemRole(model: String): String {
     val id = model.trim().lowercase().substringAfterLast('/')
     return if (OPENAI_O_SERIES.containsMatchIn(id) || id.startsWith("gpt-5")) "developer" else "system"
@@ -155,6 +173,7 @@ internal fun convertToOpenAIMessages(
                 OpenAIChatMessage(
                     role = "tool",
                     content = content,
+                    name = message.toolName.takeIf { it.isNotBlank() },
                     tool_call_id = message.id
                 )
             }
@@ -165,11 +184,11 @@ internal fun convertToOpenAIMessages(
     // 避免上游 400。可能破坏配对的场景：
     // 1) 并发/异步工具结果乱序落位（如 askUserQuestion 阻塞等待期间其他工具结果插队），
     //    assistant(tool_calls) 与其响应被其他消息隔开 → 将匹配的 tool 响应吸附回紧跟其后；
-    // 2) 孤立 tool 消息（前驱 assistant 无 tool_calls，如上下文压缩导致配对断裂）→ 跳过，
-    //    否则 OpenAI 报 "Messages with role 'tool' must be a response to a preceding
-    //    message with 'tool_calls'"；
-    // 3) assistant 声明的 tool_calls 无对应响应（如用户拒绝导致部分调用未执行）→ 裁剪，
-    //    否则 OpenAI 报 "insufficient tool messages following tool_calls message"。
+    // 2) 孤立 tool 消息（前驱 assistant 无 tool_calls，如上下文压缩导致配对断裂）→
+    //    转用户文本保留结果（不静默丢弃），否则 OpenAI 报 "Messages with role 'tool'
+    //    must be a response to a preceding message with 'tool_calls'"；
+    // 3) assistant 声明的 tool_calls 无对应响应（如用户拒绝导致部分调用未执行）→
+    //    裁剪调用并在正文留注记，否则 OpenAI 报 "insufficient tool messages"。
     val cleaned = mutableListOf<OpenAIChatMessage>()
     val consumed = BooleanArray(raw.size)
     for (i in raw.indices) {
@@ -190,10 +209,27 @@ internal fun convertToOpenAIMessages(
             }
             val keptCalls = msg.tool_calls!!.filter { it.id !in remaining }
                 .distinctBy { it.id }
-            cleaned.add(if (keptCalls == msg.tool_calls) msg else msg.copy(tool_calls = keptCalls.ifEmpty { null }))
+            val droppedCalls = msg.tool_calls!!.filter { it.id in remaining }
+                .map { convertToToolCall(it) }
+            val note = unpairedToolCallNote(droppedCalls)
+            cleaned.add(
+                if (keptCalls == msg.tool_calls && note == null) msg else msg.copy(
+                    tool_calls = keptCalls.ifEmpty { null },
+                    content = listOfNotNull(
+                        (msg.content as? String)?.takeIf { it.isNotBlank() }, note
+                    ).joinToString("\n")
+                )
+            )
             cleaned.addAll(matchedTools)
         } else if (msg.role == "tool") {
-            consumed[i] = true // 孤立 tool 消息，跳过
+            consumed[i] = true
+            // 孤立结果转用户文本保留，不静默丢弃已执行工作的证据。
+            cleaned.add(
+                OpenAIChatMessage(
+                    role = "user",
+                    content = orphanToolResultText(msg.name.orEmpty(), msg.content.asTextContent())
+                )
+            )
         } else {
             cleaned.add(msg)
         }

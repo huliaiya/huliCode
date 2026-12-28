@@ -151,6 +151,17 @@ class ContainerSettingsStateHolder @Inject constructor(
     /** 远程 SSH 连接状态，供 UI 显示指示器。 */
     val connectionState: StateFlow<ConnectionState> = remoteSshConnection.connectionState
 
+    /**
+     * 当前激活本地容器是否已安装就绪（读 rootfs 标记文件，须在 IO 线程调用）。
+     * 首页状态点用它判定，不再无条件显示绿色「就绪」。
+     */
+    fun isActiveContainerInstalled(): Boolean {
+        val profile = runCatching { profiles.value }.getOrNull()
+            ?.firstOrNull { it.id == _activeProfileId.value }
+            ?: ContainerProfile.BUILTIN_ALPINE
+        return runCatching { containerInstaller.isInstalledFor(profile) }.getOrDefault(false)
+    }
+
     /** 顶栏连接失败时的「重连」：立即尝试一次，失败后保持 FAILED 供再次点击。 */
     fun reconnectSsh() {
         remoteSshConnection.clearHostKeyDismissal()

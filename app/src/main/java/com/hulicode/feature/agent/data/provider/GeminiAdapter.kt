@@ -728,6 +728,9 @@ class GeminiAdapter @Inject constructor(
                                         }
                                     }
                                 } catch (e: StreamApiException) {
+                                    // 同一事件内已声明工具/收到内容后才抛错时也要标记已吐内容，
+                                    // 否则重试层会整轮重发、重复展示与计费。
+                                    if (acc.receivedContent) onContent()
                                     throw e
                                 } catch (e: CancellationException) {
                                     throw e
@@ -1121,6 +1124,10 @@ class GeminiAdapter @Inject constructor(
                         }
                         addContent("model", parts)
                     }
+                    unpairedToolCallNote(
+                        message.toolCalls.distinctBy { it.id }
+                            .filter { call -> paired.none { it.first.id == call.id } }
+                    )?.let { note -> addContent("model", listOf(mapOf("text" to note))) }
                     if (paired.isNotEmpty()) {
                         // 同一 model 轮次的多个工具结果必须并进同一个 user content。
                         val parts = mutableListOf<Map<String, Any>>()
@@ -1148,7 +1155,16 @@ class GeminiAdapter @Inject constructor(
                         addContent("user", parts)
                     }
                 }
-                is AgentMessage.ToolResultMessage -> consumed[i] = true
+                is AgentMessage.ToolResultMessage -> {
+                    consumed[i] = true
+                    val modelText = message.modelResult
+                        ?: modelToolResultText(message.toolName, message.result)
+                        ?: message.result
+                    addContent(
+                        "user",
+                        listOf(mapOf("text" to orphanToolResultText(message.toolName, modelText)))
+                    )
+                }
             }
         }
         return result
@@ -1176,10 +1192,12 @@ class GeminiAdapter @Inject constructor(
  * Gemini 3.6 Flash 及更新版本（含 3.7 / 3.8、4.x）、TTS / 图像模型对该字段会直接 400，不能发送。
  */
 internal fun supportsGeminiRepetitionPenalty(model: String): Boolean {
-    val id = model.lowercase().substringAfterLast('/')
-    if (!id.startsWith("gemini-")) return false
-    if (id.contains("tts") || id.contains("image") || id.contains("nano-banana") || id.contains("audio")) return false
-    val match = Regex("""gemini-(\d+)(?:\.(\d+))?""").find(id) ?: return false
+    val id = model.trim().lowercase().substringAfterLast('/')
+    // 锚定版本段：gemini-foo-3.6 / xgemini-2.5 这类名字不能靠子串命中版本，
+    // tts/image/audio 也按连字符段判定，不误伤含这些字母的普通段。
+    val segments = id.split('-', ':', '.')
+    if (segments.any { it in setOf("tts", "image", "audio") } || id.contains("nano-banana")) return false
+    val match = Regex("""^gemini-(\d+)(?:\.(\d+))?(?=[-.:]|$)""").find(id) ?: return false
     val major = match.groupValues[1].toIntOrNull() ?: return false
     val minor = match.groupValues[2].toIntOrNull() ?: 0
     return when {

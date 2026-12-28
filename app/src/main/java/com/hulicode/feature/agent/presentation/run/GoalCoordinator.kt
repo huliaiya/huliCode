@@ -124,6 +124,18 @@ internal class GoalCoordinator(
         }
     }
 
+    /**
+     * 清掉某会话的全部 Goal 运行时残留（空转计数/Pro 重试计数与待执行 job/预算警告）。
+     * 目标完成（goalStatus 工具改状态）、受阻、耗尽、清除、换新目标、会话消失时都必须走这里，
+     * 否则旧计数会串到下一个目标（重试延迟被旧次数放大、预算警告不再发、空转提前受阻）。
+     */
+    private fun clearGoalRuntimeState(sessionId: String) {
+        cancelProRetry(sessionId)
+        goalProRetryCounts.remove(sessionId)
+        goalBudgetWarned.remove(sessionId)
+        goalEmptyTurnCounts.remove(sessionId)
+    }
+
     fun resetGoalEmptyTurns(sessionId: String) {
         goalEmptyTurnCounts.remove(sessionId)
     }
@@ -133,9 +145,18 @@ internal class GoalCoordinator(
     }
 
     suspend fun maybeQueueGoalContinuation(sessionId: String, isGoalTurn: Boolean, hadActivity: Boolean) {
-        val session = sessionUseCase.getSessionById(sessionId) ?: return
-        val goal = session.goal?.takeIf { it.isNotBlank() } ?: return
-        if (session.goalStatus != GoalStatus.ACTIVE) return
+        val session = sessionUseCase.getSessionById(sessionId) ?: run {
+            clearGoalRuntimeState(sessionId); return
+        }
+        val goal = session.goal?.takeIf { it.isNotBlank() } ?: run {
+            clearGoalRuntimeState(sessionId); return
+        }
+        if (session.goalStatus != GoalStatus.ACTIVE) {
+            // 已完成/暂停/受阻/耗尽：清残留（暂停保留计数供恢复时延续的语义已取消，
+            // 恢复后从干净状态续跑，避免旧空转计数让恢复后一轮就受阻）。
+            if (session.goalStatus != GoalStatus.PAUSED) clearGoalRuntimeState(sessionId)
+            return
+        }
         if (hasQueuedRequests(sessionId)) return
         val proMode = generalSettingsRepository.goalProMode()
         if (isGoalTurn) {
@@ -144,7 +165,7 @@ internal class GoalCoordinator(
             } else {
                 val n = (goalEmptyTurnCounts[sessionId] ?: 0) + 1
                 if (n >= MAX_GOAL_EMPTY_TURNS) {
-                    goalEmptyTurnCounts.remove(sessionId)
+                    clearGoalRuntimeState(sessionId)
                     sessionUseCase.updateGoalStatus(sessionId, GoalStatus.BLOCKED)
                     persistGoalNotice(
                         sessionId,
@@ -172,6 +193,7 @@ internal class GoalCoordinator(
             )
         }
         if (session.goalTurnCount >= maxTurns || usedTokens >= maxTokens) {
+            clearGoalRuntimeState(sessionId)
             sessionUseCase.updateGoalStatus(sessionId, GoalStatus.EXHAUSTED)
             persistGoalNotice(
                 sessionId,
@@ -190,12 +212,20 @@ internal class GoalCoordinator(
      */
     suspend fun maybeQueueGoalProRetry(sessionId: String, error: String?, reasonCode: String?) {
         if (!generalSettingsRepository.goalProMode()) return
-        val session = sessionUseCase.getSessionById(sessionId) ?: return
-        val goal = session.goal?.takeIf { it.isNotBlank() } ?: return
-        if (session.goalStatus != GoalStatus.ACTIVE) return
+        val session = sessionUseCase.getSessionById(sessionId) ?: run {
+            clearGoalRuntimeState(sessionId); return
+        }
+        val goal = session.goal?.takeIf { it.isNotBlank() } ?: run {
+            clearGoalRuntimeState(sessionId); return
+        }
+        if (session.goalStatus != GoalStatus.ACTIVE) {
+            if (session.goalStatus != GoalStatus.PAUSED) clearGoalRuntimeState(sessionId)
+            return
+        }
         if (hasQueuedRequests(sessionId)) return
         val errorText = error?.takeIf { it.isNotBlank() } ?: reasonCode.orEmpty()
         if (GoalProPolicy.isNonRetryable(errorText, reasonCode)) {
+            clearGoalRuntimeState(sessionId)
             sessionUseCase.updateGoalStatus(sessionId, GoalStatus.BLOCKED)
             persistGoalNotice(
                 sessionId,
@@ -209,6 +239,7 @@ internal class GoalCoordinator(
         val usedTokens = (session.totalInputTokens - session.goalStartInputTokens).coerceAtLeast(0) +
             (session.totalOutputTokens - session.goalStartOutputTokens).coerceAtLeast(0)
         if (session.goalTurnCount >= maxTurns || usedTokens >= maxTokens) {
+            clearGoalRuntimeState(sessionId)
             sessionUseCase.updateGoalStatus(sessionId, GoalStatus.EXHAUSTED)
             persistGoalNotice(
                 sessionId,
@@ -269,6 +300,10 @@ internal class GoalCoordinator(
             goalProRetryJobs.values.forEach { it.cancel() }
             goalProRetryJobs.clear()
         }
+        // 停全部时计数/警告/空转一并清，不留到下一次启动目标。
+        goalProRetryCounts.clear()
+        goalBudgetWarned.clear()
+        goalEmptyTurnCounts.clear()
     }
 
     private fun cancelProRetry(sessionId: String) {
@@ -301,10 +336,7 @@ internal class GoalCoordinator(
     ) {
         val goalText = text.trim().take(MAX_GOAL_CHARS)
         if (goalText.isEmpty()) return
-        cancelProRetry(sid)
-        goalProRetryCounts.remove(sid)
-        goalBudgetWarned.remove(sid)
-        resetGoalEmptyTurns(sid)
+        clearGoalRuntimeState(sid)
         val workspaceRef = observationEvents.captureWorkspaceRef()
         sessionUseCase.setGoal(sid, goalText, session.totalInputTokens, session.totalOutputTokens)
         if (session.mode == AgentMode.PLAN) {
@@ -320,16 +352,16 @@ internal class GoalCoordinator(
     }
 
     private suspend fun clearGoalInternal(sid: String) {
-        cancelProRetry(sid)
-        goalProRetryCounts.remove(sid)
-        goalBudgetWarned.remove(sid)
-        resetGoalEmptyTurns(sid)
+        clearGoalRuntimeState(sid)
         sessionUseCase.setGoal(sid, null, 0, 0)
         persistGoalNotice(sid, context.getString(R.string.goal_cleared_notice))
     }
 
     private suspend fun pauseGoal(sid: String) {
         cancelProRetry(sid)
+        // 暂停即清空转/预算警告残留，恢复后重新计；Pro 重试计数保留供状态摘要。
+        goalEmptyTurnCounts.remove(sid)
+        goalBudgetWarned.remove(sid)
         val session = sessionUseCase.getSessionById(sid) ?: return
         if (session.goal.isNullOrBlank()) {
             persistGoalNotice(sid, context.getString(R.string.goal_not_set_notice))
@@ -344,6 +376,8 @@ internal class GoalCoordinator(
         onStartTurn: (prompt: String, workspacePath: String) -> Unit
     ) {
         cancelProRetry(sid)
+        goalEmptyTurnCounts.remove(sid)
+        goalBudgetWarned.remove(sid)
         val session = sessionUseCase.getSessionById(sid) ?: return
         val goal = session.goal?.takeIf { it.isNotBlank() }
         if (goal == null) {

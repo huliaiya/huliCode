@@ -21,18 +21,17 @@ Gitee only offers the authorization-code flow, exchanging a code requires the Cl
    npx wrangler deploy
    ```
 
-4. Binding D1 for atomic rate limiting is recommended (the exchange endpoint is unauthenticated, rate limiting is the main defense):
+4. Binding D1 for atomic rate limiting is required (the exchange endpoint is unauthenticated and rate limiting is the main defense; `REQUIRE_D1_RATE_LIMIT="true"` by default, and without D1 the endpoint returns 503):
 
    ```bash
    npx wrangler d1 create hulicode-gitee-oauth
    # put the printed database_id into wrangler.toml and uncomment the [[d1_databases]] lines
    npx wrangler d1 execute hulicode-gitee-oauth --remote --file=./schema.sql
-   # set REQUIRE_D1_RATE_LIMIT = "true" in wrangler.toml, then redeploy
    npx wrangler deploy
    curl https://your-worker-url/health   # rate_backend should be "d1"
    ```
 
-   Keep `ALLOW_LEGACY_EXCHANGE = "false"` on a fresh deployment (it only exists to transition old app versions).
+   `ALLOW_LEGACY_EXCHANGE` defaults to `"false"` (legacy exchange without a local-secret intent is refused; enable it only temporarily during a coordinated rollout).
 5. Point the app at your own setup in `GitOAuth.kt` and rebuild:
    - `DEFAULT_GITEE_CLIENT_ID` → your app's Client ID;
    - `DEFAULT_GITEE_PROXY_URL` → your Worker URL. The proxy is only used when the Client ID matches the built-in default, so change both together.

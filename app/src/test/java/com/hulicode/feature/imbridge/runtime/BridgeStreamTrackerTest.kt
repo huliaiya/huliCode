@@ -88,4 +88,29 @@ class BridgeStreamTrackerTest {
         assertTrue(second.contains("，世界"))
         assertFalse(second.contains("思考一"))
     }
+
+    @Test
+    fun nonOwnerGetsNoReasoningOrToolArgs() {
+        val tracker = BridgeStreamTracker(includeReasoning = false, includeToolArgs = false)
+        val out = tracker.collect(
+            emptyList(),
+            AgentRunLiveSnapshot(
+                messageId = "assistant-1",
+                content = "结论",
+                reasoning = "内部思考细节",
+                runningTools = listOf(
+                    AgentRunLiveTool(
+                        messageId = "tool_1",
+                        toolName = "Bash",
+                        toolArgs = "{\"command\":\"cat secret.txt\"}"
+                    )
+                )
+            )
+        )
+        assertTrue(out != null)
+        assertFalse(out!!.contains("内部思考细节"))
+        assertFalse(out.contains("secret.txt"))
+        assertTrue(out.contains("结论"))
+        assertTrue(out.contains("Bash（执行中）"))
+    }
 }

@@ -812,21 +812,45 @@ class ContextCompactor @Inject constructor(
         }
         val altered = tail.filterIndexed { index, original -> result.getOrNull(index) != original }
             .toMutableList()
+        // 配对修剪（裁未配对调用/孤儿结果转文本）同样丢信息：被修剪消息的原文
+        // 必须并入 altered 进摘要材料，此前只记逐条截断，配对修剪丢弃不进摘要。
+        fun collectPairingAltered(before: List<AgentMessage>, after: List<AgentMessage>) {
+            val remaining = after.toMutableList()
+            for (message in before) {
+                if (!remaining.remove(message)) {
+                    tail.firstOrNull { it.id == message.id }?.let { altered.add(it) }
+                }
+            }
+        }
+        val beforePairing = result
         result = fixToolPairing(result)
+        collectPairingAltered(beforePairing, result)
         if (!dropOldest && room > 128 && result.size > 1 &&
             ContextTokenEstimator.estimate("", result, emptyList()) > room
         ) {
             // 摘要后瘦身不整条丢弃：按更小房间逐条再截一轮（仍不丢条目）。
-            result = sanitizeTail(result, (room * 0.6).toInt().coerceAtLeast(64), dropOldest = false)
+            // 递归轮的 altered 也要回收（映射回 tail 原文），不能丢弃。
+            val recursive = sanitizeTailWithAltered(
+                result, (room * 0.6).toInt().coerceAtLeast(64), dropOldest = false
+            )
+            recursive.second.forEach { changed ->
+                altered.add(tail.firstOrNull { it.id == changed.id } ?: changed)
+            }
+            result = recursive.first
         }
         // 仍超房间就从头丢，被丢原文经 altered 返回并入摘要材料；最后只剩一条时硬截断。
         while (dropOldest && result.size > 1 && ContextTokenEstimator.estimate("", result, emptyList()) > room) {
             val dropped = result.first()
             tail.firstOrNull { it.id == dropped.id }?.let { altered.add(it) }
-            result = fixToolPairing(result.drop(1))
+            val beforeDropPairing = result.drop(1)
+            result = fixToolPairing(beforeDropPairing)
+            // 丢弃首条后新产生的配对修剪（下一轮调用变孤儿等）原文同样进材料。
+            collectPairingAltered(beforeDropPairing, result)
         }
         if (result.size == 1 && ContextTokenEstimator.estimate("", result, emptyList()) > room) {
             val only = result.single()
+            // 单条硬截断的原文进材料（此前只截断不记录，摘要里没有这段）。
+            tail.firstOrNull { it.id == only.id }?.let { altered.add(it) }
             val cap = (room - 32).coerceAtLeast(32)
             result = listOf(
                 when (only) {
@@ -908,6 +932,10 @@ class ContextCompactor @Inject constructor(
                         )
                         else -> result.add(
                             message.copy(
+                                // 部分修剪也留说明：被裁调用名可见，不静默消失
+                                //（摘要后二次瘦身时 altered 已来不及进摘要，靠这条注记）。
+                                content = message.content +
+                                    "\n[工具调用 ${message.toolCalls.filterIndexed { i, _ -> i !in kept }.joinToString { it.name }} 的结果已进入压缩摘要]",
                                 toolCalls = message.toolCalls.filterIndexed { i, _ -> i in kept },
                                 thinkingBlocksJson = syncThinkingBlocksSnapshot(
                                     message.thinkingBlocksJson,

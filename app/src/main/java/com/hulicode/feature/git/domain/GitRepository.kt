@@ -1,5 +1,6 @@
 package com.hulicode.feature.git.domain
 
+import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.execution.domain.CommandEngine
@@ -127,7 +128,9 @@ class GitRepository @Inject constructor(
                 clean.startsWith("/root/") || clean.startsWith("/home/"))
         suspend fun probeDashC(): Boolean = runCatching {
             engine.runCommandSyncUnbounded(
-                "git -C ${shellQuote(clean)} rev-parse --is-inside-work-tree --git-dir", workspace
+                GitCommandGuard.command(
+                    listOf("rev-parse", "--is-inside-work-tree", "--git-dir"), dashC = clean
+                ), workspace
             ).output.let { out ->
                 val lines = out.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
                 val gitDir = lines.getOrNull(1)
@@ -142,7 +145,9 @@ class GitRepository @Inject constructor(
             }
         }.getOrElse { false }
         suspend fun probeBinding(): Boolean = runCatching {
-            engine.runCommandSyncUnbounded("git rev-parse --is-inside-work-tree", clean)
+            engine.runCommandSyncUnbounded(
+                GitCommandGuard.command(listOf("rev-parse", "--is-inside-work-tree")), clean
+            )
                 .output.trim() == "true"
         }.getOrElse { false }
         return if (dashCFirst) {
@@ -203,7 +208,8 @@ class GitRepository @Inject constructor(
         if (dashCRepoPath == repo) return if (dashCMode) workspace to repo else repo to null
         val probe = runCatching {
             engine.runCommandSyncUnbounded(
-                "git -C ${shellQuote(repo)} rev-parse --is-inside-work-tree", workspace, 10_000
+                GitCommandGuard.command(listOf("rev-parse", "--is-inside-work-tree"), dashC = repo),
+                workspace, 10_000
             ).output.trim() == "true"
         }.getOrElse { false }
         dashCRepoPath = repo
@@ -219,6 +225,7 @@ class GitRepository @Inject constructor(
         // 用不限幅执行：diff 内容/文件内容可能远超 AI 工具链路的 4 万字符限幅，
         // 截断占位符会混入 diff 数据流被 UI 渲染成伪 diff 行。
         val (cwd, dashC) = if (cwdOverride != null) cwdOverride to null else resolveGitInvocation()
+        ensureSafeRepoConfig(cwd, dashC, args)
         val result = engine.runCommandSyncUnbounded(buildGitCommand(args, dashC), cwd, timeoutMs)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         if (result.exitCode == 0) return result.output
@@ -228,17 +235,66 @@ class GitRepository @Inject constructor(
     /** 拼命令并跑（不判退出码），[git] 与 [gitChecked] 复用。 */
     private suspend fun gitRaw(args: Array<out String>): String {
         val (cwd, dashC) = resolveGitInvocation()
+        ensureSafeRepoConfig(cwd, dashC, args)
         val result = engine.runCommandSyncUnbounded(buildGitCommand(args, dashC), cwd)
         if (result.outputTruncated) throw GitOutputTooLargeException()
         return result.output
     }
 
-    /** 拼成交给 `/bin/sh -c` 的单条命令字符串，逐参数 [shellQuote] 转义。[dashC] 非空时加 `git -C <路径>`。 */
-    private fun buildGitCommand(args: Array<out String>, dashC: String? = null): String = buildString {
-        append("git")
-        if (!dashC.isNullOrBlank()) append(" -C ").append(shellQuote(dashC))
-        append(" -c core.quotepath=false -c core.fsmonitor=false -c core.hooksPath=/dev/null -c protocol.ext.allow=never -c protocol.fd.allow=never")
-        args.forEach { append(' '); append(shellQuote(it)) }
+    /**
+     * 拼成交给 `/bin/sh -c` 的单条命令字符串。统一经 [GitCommandGuard]：
+     * 仓库 `.git/config` 预置的 credential.helper/core.sshCommand/askPass/
+     * gitProxy/hooksPath/fsmonitor/ext/fd 等命令键全部被命令级 `-c`/环境
+     * 覆盖，打开不可信仓库 pull/push/checkout/merge 不执行预置命令。
+     * credential.helper 重置后只挂 App 自己的 helper（本地容器固定路径；
+     * 远程带 NO_PROMPT 读注入的凭据文件），凭据链行为不变。
+     */
+    private fun buildGitCommand(args: Array<out String>, dashC: String? = null): String {
+        val helper = if (executionModeHolder.capabilities().isRemoteEnvironment) {
+            "!HULICODE_CRED_NO_PROMPT=1 \"\$HOME/.hulicode/git-credential-hulicode\""
+        } else {
+            "/root/.hulicode/git-credential-hulicode"
+        }
+        return GitCommandGuard.command(args.toList(), dashC = dashC, credentialHelper = helper)
+    }
+
+    /** config 预检缓存：key=cwd|dashC，value=(过期时刻, 危险键列表)。 */
+    private val configScanCache =
+        java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<String>>>()
+
+    /**
+     * 通配族命令键预检（filter/merge/diff driver、credential.<url>.helper、
+     * url.insteadOf 等无法用单个 `-c` 覆盖的键，见 [GitCommandGuard]）：
+     * 执行前扫一遍 local/worktree config，命中即拒绝。clone/init/config/
+     * symbolic-ref 本身不触发 driver/helper，跳过（clone 的目标仓库尚未
+     * 落地，init 是新建）。结果缓存 30 秒，避免 status/log 连发时每条命令
+     * 都多跑一次 config 扫描；仓库 config 是静态文件，缓存窗口内被并发
+     * 改写的 TOCTOU 不在防护边界内（见 GitCommandGuard 残留说明）。
+     */
+    private suspend fun ensureSafeRepoConfig(cwd: String, dashC: String?, args: Array<out String>) {
+        val sub = args.firstOrNull() ?: return
+        if (sub in setOf("clone", "init", "config", "symbolic-ref")) return
+        val cacheKey = "$cwd|${dashC.orEmpty()}"
+        val now = System.currentTimeMillis()
+        val cached = configScanCache[cacheKey]
+        val dangerous = if (cached != null && cached.first > now) {
+            cached.second
+        } else {
+            val scan = runCatching {
+                engine.runCommandSyncUnbounded(
+                    GitCommandGuard.configScanCommand(dashC), cwd, 10_000
+                ).output
+            }.getOrDefault("")
+            GitCommandGuard.dangerousConfigKeys(scan).also {
+                configScanCache[cacheKey] = (now + 30_000L) to it
+            }
+        }
+        if (dangerous.isNotEmpty()) {
+            throw GitCommandFailureException(
+                "仓库 .git/config 含可执行命令的配置键（${dangerous.joinToString("、")}），" +
+                    "为防打开不可信仓库时执行预置命令，已拒绝执行。请检查并移除这些配置后重试。"
+            )
+        }
     }
 
     /** 当前工作区是否处于一个 git 工作树内。SSH 未连接等异常时返回 false 而非抛出，避免 UI 崩溃。 */
@@ -289,6 +345,25 @@ class GitRepository @Inject constructor(
     private fun validateRemoteName(raw: String): String {
         val v = raw.trim()
         if (!v.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}"))) throw GitCommandFailureException("非法远程名：$raw")
+        return v
+    }
+
+    /** stash 引用只认 `stash@{n}` 形态，防 index 参数注入 `--index` 等选项。 */
+    private fun validateStashRef(raw: String): String {
+        val v = raw.trim()
+        if (!v.matches(Regex("stash@\{\d{1,6}\}"))) throw GitCommandFailureException("非法储藏引用：$raw")
+        return v
+    }
+
+    /**
+     * 工作区相对 pathspec 校验：拒绝绝对路径、`..` 段与 pathspec magic
+     * （`:(exclude)`/`:/` 等可扩大作用范围），文件操作只作用于仓库内单文件。
+     */
+    private fun validatePathspec(raw: String): String {
+        val v = raw.trim()
+        if (v.isBlank() || v.startsWith("/") || v.startsWith(":") || v.startsWith("-") ||
+            v.split('/').any { it == ".." } || v.any { it.isISOControl() }
+        ) throw GitCommandFailureException("非法文件路径：$raw")
         return v
     }
 
@@ -441,8 +516,13 @@ class GitRepository @Inject constructor(
             runGitRead(path, "config", "user.email").trim().isNotBlank()
         if (!identity) return false
         val name = path.trimEnd('/').substringAfterLast('/').ifBlank { "repo" }
+        // 预置 .git/config 的 filter/hooks 等命令键在此同样拦截：
+        // add 会触发 clean filter、commit 会触发 hooks，必须先预检。
+        ensureSafeRepoConfig(path, null, arrayOf("commit"))
         val result = engine.runCommandSyncUnbounded(
-            "printf '# %s\n' ${shellQuote(name)} > README.md && git add README.md && git commit -m 'Initial commit'",
+            "printf '# %s\n' ${shellQuote(name)} > README.md && " +
+                buildGitCommand(arrayOf("add", "README.md")) + " && " +
+                buildGitCommand(arrayOf("commit", "-m", "Initial commit")),
             path
         )
         return result.exitCode == 0
@@ -672,7 +752,7 @@ class GitRepository @Inject constructor(
      * 返回空列表表示该提交无文件改动（如空提交）。
      */
     suspend fun commitFiles(hash: String): List<GitFileChange> {
-        val raw = git("diff-tree", "--no-commit-id", "-r", "--root", "--name-status", "--no-renames", hash)
+        val raw = git("diff-tree", "--no-commit-id", "-r", "--root", "--name-status", "--no-renames", "--no-textconv", validateRef(hash, "提交"))
         return withContext(Dispatchers.Default) {
             raw.lineSequence().mapNotNull { line ->
                 val l = line.removeSuffix("\r").trim()
@@ -687,8 +767,8 @@ class GitRepository @Inject constructor(
         }
     }
 
-    suspend fun stage(path: String) = gitChecked("add", "--", path)
-    suspend fun unstage(path: String) = gitChecked("reset", "HEAD", "--", path)
+    suspend fun stage(path: String) = gitChecked("add", "--", validatePathspec(path))
+    suspend fun unstage(path: String) = gitChecked("reset", "HEAD", "--", validatePathspec(path))
     suspend fun stageAll() = gitChecked("add", "-A")
     suspend fun unstageAll() = gitChecked("reset")
     suspend fun commit(message: String, amend: Boolean = false) =
@@ -700,9 +780,9 @@ class GitRepository @Inject constructor(
      * 优先获取暂存区差异（`git diff --cached`）；如果暂存区为空，则获取工作区差异（`git diff`）。
      */
     suspend fun diffForCommitMessage(): String {
-        val staged = gitRaw(arrayOf("diff", "--cached", "--no-color", "--no-ext-diff"))
+        val staged = gitRaw(arrayOf("diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv"))
         if (staged.isNotBlank() && !staged.startsWith("fatal:")) return staged
-        val worktree = gitRaw(arrayOf("diff", "--no-color", "--no-ext-diff"))
+        val worktree = gitRaw(arrayOf("diff", "--no-color", "--no-ext-diff", "--no-textconv"))
         return if (!worktree.startsWith("fatal:")) worktree else ""
     }
 
@@ -711,7 +791,7 @@ class GitRepository @Inject constructor(
      * 被删除的文件由此重新出现。用 `checkout` 而非 `restore`——后者需 git 2.23+，
      * 远程 SSH 模式下服务器 git 可能更老。
      */
-    suspend fun revertWorktree(path: String): String = gitChecked("checkout", "--", path)
+    suspend fun revertWorktree(path: String): String = gitChecked("checkout", "--", validatePathspec(path))
 
     /**
      * 回退单个文件的全部改动（已暂存 + 未暂存），还原到上次提交：先 `reset` 让索引回到 HEAD，
@@ -735,7 +815,7 @@ class GitRepository @Inject constructor(
      * 删除未跟踪的文件或目录（`git clean -f -d`）。`-d` 覆盖 status 折叠成一行的新目录；
      * 不带 `-x`，被 .gitignore 忽略的文件保持不动。这些文件从未进入版本库，删除后 git 无法恢复。
      */
-    suspend fun deleteUntracked(path: String): String = gitChecked("clean", "-f", "-d", "--", path)
+    suspend fun deleteUntracked(path: String): String = gitChecked("clean", "-f", "-d", "--", validatePathspec(path))
 
     /**
      * 某个未跟踪目录下的未跟踪文件清单。`git status` 默认把新目录折叠成 `dir/` 一行，
@@ -931,8 +1011,9 @@ class GitRepository @Inject constructor(
      * 遇到冲突或脏工作区时由 [gitChecked] 抛 [GitCommandFailureException]。
      */
     suspend fun mergeBranch(branch: String, noFf: Boolean = false): String {
-        return if (noFf) gitChecked("merge", "--no-ff", branch)
-        else gitChecked("merge", branch)
+        val safe = validateRef(branch)
+        return if (noFf) gitChecked("merge", "--no-ff", safe)
+        else gitChecked("merge", safe)
     }
 
     /**
@@ -974,19 +1055,19 @@ class GitRepository @Inject constructor(
      * 弹出指定储藏（应用并删除），默认为最近的一条 `stash@{0}`。
      */
     suspend fun stashPop(index: String = "stash@{0}"): String =
-        gitChecked("stash", "pop", index)
+        gitChecked("stash", "pop", validateStashRef(index))
 
     /**
      * 应用指定储藏（保留记录），默认为最近的一条 `stash@{0}`。
      */
     suspend fun stashApply(index: String = "stash@{0}"): String =
-        gitChecked("stash", "apply", index)
+        gitChecked("stash", "apply", validateStashRef(index))
 
     /**
      * 丢弃指定储藏，默认为 `stash@{0}`。
      */
     suspend fun stashDrop(index: String = "stash@{0}"): String =
-        gitChecked("stash", "drop", index)
+        gitChecked("stash", "drop", validateStashRef(index))
 
     /**
      * 清空所有储藏记录。
@@ -1073,8 +1154,11 @@ class GitRepository @Inject constructor(
      * 上层据空串判定为「新增/删除」，整个文件按全增或全删呈现。
      */
     suspend fun showFileContent(ref: String, path: String): String {
-        if (refBlobSize("$ref:$path") > MAX_DIFF_FILE_BYTES) throw GitOutputTooLargeException()
-        val out = git("show", "$ref:$path")
+        val safeRef = validateRef(ref.trim().removeSuffix("^"), "提交") +
+            if (ref.trim().endsWith("^")) "^" else ""
+        val safePath = validatePathspec(path)
+        if (refBlobSize("$safeRef:$safePath") > MAX_DIFF_FILE_BYTES) throw GitOutputTooLargeException()
+        val out = git("show", "--no-textconv", "$safeRef:$safePath")
         // git show 对不存在的路径输出 fatal 到 stderr，runCommandSync 合并了 stdout+stderr。
         // 检测到 fatal 前缀视为该版本无此文件，返回空串让 diff 按全增/全删处理。
         return if (out.startsWith("fatal:") || out.startsWith("error:")) "" else out
@@ -1093,10 +1177,13 @@ class GitRepository @Inject constructor(
      * diff 显示成整文件删除），故退回在执行后端里 `cat` 取内容。
      */
     suspend fun worktreeFileContent(path: String): String {
+        val safePath = validatePathspec(path)
         val local = withContext(Dispatchers.IO) {
             runCatching {
-                java.io.File(repoCwd(), path)
-                    .takeIf { it.isFile }
+                val root = java.io.File(repoCwd()).canonicalFile
+                java.io.File(root, safePath).canonicalFile
+                    .takeIf { it.path == root.path || it.path.startsWith(root.path + java.io.File.separator) }
+                    ?.takeIf { it.isFile }
                     ?.also { if (it.length() > MAX_DIFF_FILE_BYTES) throw GitOutputTooLargeException() }
                     ?.readText()
             }.getOrElse { e ->
@@ -1106,7 +1193,7 @@ class GitRepository @Inject constructor(
         }
         if (local != null) return local
         val result = engine.runCommandSyncUnbounded(
-            "cat -- ${shellQuote(path)}",
+            "cat -- ${shellQuote(safePath)}",
             repoCwd()
         )
         if (result.outputTruncated) throw GitOutputTooLargeException()
@@ -1115,8 +1202,9 @@ class GitRepository @Inject constructor(
 
     /** 读取暂存区当前文件内容（index）。文件尚未暂存时返回空串。 */
     suspend fun indexFileContent(path: String): String {
-        if (refBlobSize(":$path") > MAX_DIFF_FILE_BYTES) throw GitOutputTooLargeException()
-        val out = git("show", ":$path")
+        val safePath = validatePathspec(path)
+        if (refBlobSize(":$safePath") > MAX_DIFF_FILE_BYTES) throw GitOutputTooLargeException()
+        val out = git("show", "--no-textconv", ":$safePath")
         return if (out.startsWith("fatal:") || out.startsWith("error:")) "" else out
     }
 

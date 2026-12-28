@@ -35,6 +35,37 @@ internal fun approvalShouldAlert(previousKeys: Set<String>, currentKeys: Set<Str
     currentKeys.any { it !in previousKeys }
 
 /**
+ * 审批通知正文的可见预算（字符）：标题行+摘要+详情合计超过它时尾部在通知里
+ * 不可见（BigText 展开也有系统上限），此时绝不能挂「允许/批准/选项」按钮，
+ * 否则 manageMcp/appControl/remote/长 Bash 的尾部命令会被盲批。
+ */
+internal const val APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS = 1200
+
+/** 审批通知按钮决策（纯逻辑，供单测）。 */
+internal data class ApprovalNotificationDecision(
+    /** 正文是否超出可见预算被截断。 */
+    val truncated: Boolean,
+    /** 是否可挂「允许/批准」类放行按钮。 */
+    val allowActionVisible: Boolean
+)
+
+/**
+ * 决定审批通知能否挂放行按钮：强确认（requiresInAppConfirmation）一律不挂，
+ * PERMISSION/PLAN/QUESTION 同口径；正文超可见预算被截断同样不挂，
+ * 用户只能点通知进 App 看全文后处理（拒绝按钮保留，拒绝不是盲批）。
+ */
+internal fun approvalNotificationDecision(
+    requiresInAppConfirmation: Boolean,
+    bodyChars: Int
+): ApprovalNotificationDecision {
+    val truncated = bodyChars > APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS
+    return ApprovalNotificationDecision(
+        truncated = truncated,
+        allowActionVisible = !requiresInAppConfirmation && !truncated
+    )
+}
+
+/**
  * 审批通知文案清洗：保留命令多行换行，去掉控制/bidi/零宽字符，
  * 防文件名或会话标题用视觉重排伪造审批内容。
  */
@@ -80,7 +111,7 @@ class AgentApprovalNotificationManager @Inject constructor(
         /** 审批摘要/详情（已脱敏）：通知正文必须带上，否则通知栏按钮是盲批。 */
         val summary: String = "",
         val details: String = "",
-        /** 强确认：计划审批不挂「批准」按钮；工具审批通知带详情，允许/拒绝都挂。 */
+        /** 强确认：不挂「允许/批准」按钮（PERMISSION/PLAN 同口径），须回 App 看全文确认；拒绝仍可挂。 */
         val requiresInAppConfirmation: Boolean = false,
         /** 单选提问的选项标签（≤3 个时挂成通知按钮直接作答）；多选/多问题为空。 */
         val questionOptions: List<String> = emptyList()
@@ -92,7 +123,6 @@ class AgentApprovalNotificationManager @Inject constructor(
     companion object {
         const val NOTIFICATION_ID = 1003
         private const val GROUP = "agent_approvals"
-        private const val MAX_NOTIFICATION_DETAIL_CHARS = 1200
         private const val TAG = "ApprovalNotification"
         private const val CHANNEL_ID = "agent_approval"
         /** 划掉审批通知后的重发延迟：给用户喘息，但远短于 25 分钟周期刷新。 */
@@ -230,17 +260,31 @@ class AgentApprovalNotificationManager @Inject constructor(
         var anySent = false
         pending.forEach { item ->
             val id = notificationIdFor(item)
-            val body = sanitizeApprovalNotificationText(buildString {
+            // 全文先拼再判预算：摘要+详情+标题行合计超可见预算即截断并禁用
+            // 放行按钮（此前只截 details 到 1200 且不提示，PERMISSION 无条件
+            // 挂允许，长命令尾部不可见也能盲批）。
+            val fullBody = sanitizeApprovalNotificationText(buildString {
                 append(item.sessionTitle).append(" · ").append(item.label)
                 if (item.summary.isNotBlank()) append("\n").append(item.summary)
-                if (item.details.isNotBlank()) {
-                    append("\n").append(item.details.take(MAX_NOTIFICATION_DETAIL_CHARS))
+                if (item.details.isNotBlank()) append("\n").append(item.details)
+            })
+            val decision = approvalNotificationDecision(
+                requiresInAppConfirmation = item.requiresInAppConfirmation,
+                bodyChars = fullBody.length
+            )
+            val body = buildString {
+                if (decision.truncated) {
+                    append(fullBody.take(APPROVAL_NOTIFICATION_VISIBLE_BUDGET_CHARS))
+                    append("\n").append(
+                        context.getString(R.string.notification_approval_truncated_in_app_only)
+                    )
+                } else {
+                    append(fullBody)
                 }
-                // 工具审批通知可直接允许，不再提示回 App；强确认计划仍须回 App。
-                if (item.requiresInAppConfirmation && item.kind == ApprovalKind.PLAN) {
+                if (item.requiresInAppConfirmation && !decision.truncated) {
                     append("\n").append(context.getString(R.string.notification_approval_in_app_only))
                 }
-            })
+            }
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_info_details)
                 .setContentTitle(context.getString(R.string.notification_approval_title))
@@ -266,25 +310,31 @@ class AgentApprovalNotificationManager @Inject constructor(
             if (requestId != null) {
                 when (item.kind) {
                     ApprovalKind.PERMISSION -> {
-                        // 命令等工具审批始终挂拒绝+允许（含强确认）：正文带详情，
+                        // 拒绝始终可挂；允许只在正文完整可见且非强确认时挂：
+                        // 强确认/超预算截断时尾部不可见，挂允许即盲批，须回 App。
                         // 锁屏点允许由接收器拦截，解锁后可直接处理不必进 App。
                         builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.REJECT.name, requestId, 11))
-                        builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+                        if (decision.allowActionVisible) {
+                            builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+                        }
                     }
                     ApprovalKind.PLAN -> {
                         // 强确认计划（全文超通知上限/恢复 AUTO）不挂批准按钮，防盲批。
-                        if (!item.requiresInAppConfirmation) {
+                        if (decision.allowActionVisible) {
                             builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
                         }
                         builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.REFINE.name, requestId, 14))
                     }
                     ApprovalKind.QUESTION -> {
-                        // 单选提问选项直接挂按钮作答；多选/多问题/自定义输入点通知进 App。
-                        item.questionOptions.take(3).forEachIndexed { index, label ->
-                            builder.addAction(
-                                0, sanitizeApprovalNotificationText(label),
-                                actionIntent(ApprovalKind.QUESTION, index.toString(), requestId, 20 + index)
-                            )
+                        // 单选提问选项直接挂按钮作答；问题正文被截断时不挂，
+                        // 否则看不到完整问题就作答同样是盲批，点通知进 App。
+                        if (decision.allowActionVisible) {
+                            item.questionOptions.take(3).forEachIndexed { index, label ->
+                                builder.addAction(
+                                    0, sanitizeApprovalNotificationText(label),
+                                    actionIntent(ApprovalKind.QUESTION, index.toString(), requestId, 20 + index)
+                                )
+                            }
                         }
                     }
                 }

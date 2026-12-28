@@ -24,6 +24,36 @@ internal fun sanitizeToolCalls(calls: List<ToolCall>): List<ToolCall> {
     return result
 }
 
+/**
+ * 未配对工具调用的保留说明：调用无结果时不能原样发出（服务端整请求 400），
+ * 但静默裁掉会让模型以为没提过、可能重复执行。转成正文注记保留调用名与入参摘要，
+ * 并明确结果缺失、不要假设已执行。
+ */
+internal fun unpairedToolCallNote(calls: List<ToolCall>): String? {
+    if (calls.isEmpty()) return null
+    val summary = calls.joinToString("; ") { call ->
+        val args = runCatching {
+            kotlinx.serialization.json.JsonObject(call.arguments).toString()
+        }.getOrDefault("{}")
+        "${call.name}(${args.take(300)}${if (args.length > 300) "…" else ""})"
+    }
+    return "[未配对的工具调用已省略：$summary。结果缺失，不要假设已执行；需要时重新调用。]"
+}
+
+/**
+ * 孤立工具结果的保留文本：原调用已被压缩/裁剪时不能发 tool/function_result
+ * （无配对声明必 400），但结果本身是已执行工作的证据，静默丢弃会让模型重做。
+ * 转成用户文本保留（有界截断并注明）。
+ */
+internal fun orphanToolResultText(toolName: String, text: String): String {
+    val name = toolName.ifBlank { "unknown" }
+    val body = text.take(ORPHAN_TOOL_RESULT_MAX_CHARS)
+    val truncated = if (text.length > ORPHAN_TOOL_RESULT_MAX_CHARS) "\n[结果过长，已截断]" else ""
+    return "[工具结果 $name（原调用已不在历史中）]\n$body$truncated"
+}
+
+private const val ORPHAN_TOOL_RESULT_MAX_CHARS = 8_000
+
 // 图片 MIME 归一：去掉参数段、jpg 别名改 jpeg、大小写统一。
 // 上游（相册/截图/生图回放）给出的 mime 偶带 charset 之类参数或非标准别名，
 // Anthropic/Gemini 对 media_type 做严格枚举校验，带参数直接整请求 400。

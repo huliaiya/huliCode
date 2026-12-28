@@ -380,7 +380,8 @@ class TerminalSessionManager @Inject constructor(
                     isBackground = it.isBackground,
                     running = it.runState is RunState.Running,
                     command = it.command,
-                    ownerPluginId = it.ownerPluginId
+                    ownerPluginId = it.ownerPluginId,
+                    sourceSessionId = it.sourceSessionId
                 )
             }
     }

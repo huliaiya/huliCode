@@ -1,27 +1,18 @@
 diff --git a/.github/dependabot.yml b/.github/dependabot.yml
-new file mode 100644
-index 0000000..0ddee9a
---- /dev/null
+index 0ddee9ac..48fd7e5c 100644
+--- a/.github/dependabot.yml
 +++ b/.github/dependabot.yml
-@@ -0,0 +1,16 @@
-+# 依赖更新：action 已 pin SHA，靠 dependabot 提 PR 更新 pin；
-+# Gradle/npm 依赖精确版本，靠 dependabot 跟进安全更新。
-+version: 2
-+updates:
-+  - package-ecosystem: github-actions
-+    directory: /
-+    schedule:
-+      interval: weekly
-+  - package-ecosystem: gradle
-+    directory: /
-+    schedule:
-+      interval: weekly
-+  - package-ecosystem: npm
-+    directory: /docs-site
-+    schedule:
-+      interval: weekly
+@@ -1,5 +1,6 @@
+-# 依赖更新：action 已 pin SHA，靠 dependabot 提 PR 更新 pin；
+-# Gradle/npm 依赖精确版本，靠 dependabot 跟进安全更新。
++# 依赖更新：workflows 的 action pin commit SHA 后，靠 dependabot 提 PR 更新 pin
++# （未应用 ci-hardening patch 前 action 仍是浮动标签，dependabot 同样会提更新）；
++# Gradle/npm 依赖靠 dependabot 跟进版本与安全更新（npm 范围以 package-lock 为准）。
+ version: 2
+ updates:
+   - package-ecosystem: github-actions
 diff --git a/.github/workflows/README.md b/.github/workflows/README.md
-index 3b38251..011519b 100644
+index 3b382510..011519bc 100644
 --- a/.github/workflows/README.md
 +++ b/.github/workflows/README.md
 @@ -32,3 +32,27 @@ keytool -genkeypair -v -keystore app\hulicode.jks -alias hulicode -keyalg RSA -k
@@ -53,7 +44,7 @@ index 3b38251..011519b 100644
 +在仓库 `Settings → Environments → release-signing` 加 required reviewers
 +（双架构各需批准一次）。所有 action 已 pin commit SHA，dependabot 每周提更新 PR。
 diff --git a/.github/workflows/android-release-arm64.yml b/.github/workflows/android-release-arm64.yml
-index bea605d..923efc8 100644
+index bea605da..49214a3e 100644
 --- a/.github/workflows/android-release-arm64.yml
 +++ b/.github/workflows/android-release-arm64.yml
 @@ -1,26 +1,21 @@
@@ -99,7 +90,7 @@ index bea605d..923efc8 100644
  on:
    workflow_dispatch:
      inputs:
-@@ -36,29 +31,38 @@ on:
+@@ -36,36 +31,44 @@ on:
            - release
        version:
          description: >-
@@ -145,7 +136,14 @@ index bea605d..923efc8 100644
  
        - name: Compute version
          id: version
-@@ -137,13 +141,15 @@ jobs:
+         env:
+           BUILD_TYPE: ${{ inputs.build_type }}
+           INPUT_VERSION: ${{ inputs.version }}
+-          GH_TOKEN: ${{ github.token }}
+         run: |
+           set -euo pipefail
+           HEAD_SHA="$(git rev-parse HEAD)"
+@@ -137,13 +140,15 @@ jobs:
            PREV_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
            remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
            if [ "$BUILD_TYPE" = "release" ]; then
@@ -165,7 +163,7 @@ index bea605d..923efc8 100644
            fi
            # versionCode（提交数）单调性：不得小于最新 tag 处的提交数，否则覆盖安装会被拒。
            # 补传时最新 tag 即目标 tag 且指向本次提交，两边相等，可通过。
-@@ -154,8 +160,8 @@ jobs:
+@@ -154,8 +159,8 @@ jobs:
              fi
              PREV_VC="$(git rev-list --count "$LATEST_TAG")"
              echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
@@ -176,7 +174,7 @@ index bea605d..923efc8 100644
                exit 1
              fi
            fi
-@@ -168,89 +174,175 @@ jobs:
+@@ -168,89 +173,175 @@ jobs:
              echo "tag=$TAG"
              echo "prev_tag=$PREV_TAG"
              echo "is_prerelease=$IS_PRERELEASE"
@@ -194,11 +192,11 @@ index bea605d..923efc8 100644
        - name: Set up Gradle
 -        uses: gradle/actions/setup-gradle@v4
 +        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
- 
--      - name: Restore release keystore
++
 +      - name: Make gradlew executable
 +        run: chmod +x gradlew
-+
+ 
+-      - name: Restore release keystore
 +      - name: Verify Room migration schema history
 +        run: python3 scripts/check_migrations.py
 +
@@ -396,7 +394,7 @@ index bea605d..923efc8 100644
            remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
            EXISTING="$(remote_tag_commit "$TAG")"
            if [ -n "$EXISTING" ]; then
-@@ -258,13 +350,12 @@ jobs:
+@@ -258,13 +349,12 @@ jobs:
                echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
                exit 0
              fi
@@ -411,7 +409,7 @@ index bea605d..923efc8 100644
              if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$HEAD_SHA" ]; then
                git tag -d "$TAG"
                git tag "$TAG"
-@@ -282,41 +373,28 @@ jobs:
+@@ -282,41 +372,28 @@ jobs:
              echo "push 被拒，但远端 tag $TAG 已由对方架构创建且指向本次提交，继续补传。"
              exit 0
            fi
@@ -460,7 +458,7 @@ index bea605d..923efc8 100644
              if [ -n "$PREV_TAG" ]; then
                echo ""
                echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREV_TAG...$TAG"
-@@ -324,29 +402,33 @@ jobs:
+@@ -324,29 +401,33 @@ jobs:
              echo "CHANGELOG_EOF"
            } >> "$GITHUB_OUTPUT"
  
@@ -505,7 +503,7 @@ index bea605d..923efc8 100644
            asset_digest() {
              local json digest exists dir
              json="$(fetch_release 6)"
-@@ -361,14 +443,13 @@ jobs:
+@@ -361,14 +442,13 @@ jobs:
              rm -rf "$dir"
              printf '%s' "$digest"
            }
@@ -522,7 +520,7 @@ index bea605d..923efc8 100644
              if gh release create "$TAG" "${ARGS[@]}"; then
                echo "已创建 draft Release $TAG。"
              else
-@@ -378,10 +459,10 @@ jobs:
+@@ -378,10 +458,10 @@ jobs:
                  if [ -n "$(fetch_release 3)" ]; then FOUND=true; break; fi
                done
                if [ "$FOUND" != "true" ]; then
@@ -535,7 +533,7 @@ index bea605d..923efc8 100644
              fi
            fi
            RELEASE_JSON="$(fetch_release 12)"
-@@ -389,26 +470,20 @@ jobs:
+@@ -389,26 +469,20 @@ jobs:
              echo "::error::无法读取 Release $TAG 的状态，拒绝上传。"
              exit 1
            fi
@@ -573,7 +571,7 @@ index bea605d..923efc8 100644
            REMOTE_DIGEST=""
            for attempt in 1 2 3 4 5; do
              REMOTE_DIGEST="$(asset_digest)"
-@@ -416,23 +491,61 @@ jobs:
+@@ -416,23 +490,61 @@ jobs:
              echo "远端资产尚未可见，等待重试 ($attempt/5)..."
              sleep 3
            done
@@ -646,7 +644,7 @@ index bea605d..923efc8 100644
              echo "双 APK 已挂齐且 Release $TAG 已发布，无需重复发布。"
            else
 diff --git a/.github/workflows/android-release-x86_64.yml b/.github/workflows/android-release-x86_64.yml
-index 752b860..974b74b 100644
+index 752b860b..ada9be75 100644
 --- a/.github/workflows/android-release-x86_64.yml
 +++ b/.github/workflows/android-release-x86_64.yml
 @@ -1,26 +1,21 @@
@@ -692,7 +690,7 @@ index 752b860..974b74b 100644
  on:
    workflow_dispatch:
      inputs:
-@@ -36,29 +31,38 @@ on:
+@@ -36,36 +31,44 @@ on:
            - release
        version:
          description: >-
@@ -738,7 +736,14 @@ index 752b860..974b74b 100644
  
        - name: Compute version
          id: version
-@@ -137,13 +141,15 @@ jobs:
+         env:
+           BUILD_TYPE: ${{ inputs.build_type }}
+           INPUT_VERSION: ${{ inputs.version }}
+-          GH_TOKEN: ${{ github.token }}
+         run: |
+           set -euo pipefail
+           HEAD_SHA="$(git rev-parse HEAD)"
+@@ -137,13 +140,15 @@ jobs:
            PREV_TAG="$(printf '%s\n' "$REMOTE_TAGS" | semver_pick "$TAG" | sed -n '2p')"
            remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
            if [ "$BUILD_TYPE" = "release" ]; then
@@ -758,7 +763,7 @@ index 752b860..974b74b 100644
            fi
            # versionCode（提交数）单调性：不得小于最新 tag 处的提交数，否则覆盖安装会被拒。
            # 补传时最新 tag 即目标 tag 且指向本次提交，两边相等，可通过。
-@@ -154,8 +160,8 @@ jobs:
+@@ -154,8 +159,8 @@ jobs:
              fi
              PREV_VC="$(git rev-list --count "$LATEST_TAG")"
              echo "versionCode 校验：当前 $CUR_VC，最新 tag $LATEST_TAG 处 $PREV_VC"
@@ -769,7 +774,7 @@ index 752b860..974b74b 100644
                exit 1
              fi
            fi
-@@ -168,89 +174,175 @@ jobs:
+@@ -168,89 +173,175 @@ jobs:
              echo "tag=$TAG"
              echo "prev_tag=$PREV_TAG"
              echo "is_prerelease=$IS_PRERELEASE"
@@ -787,11 +792,11 @@ index 752b860..974b74b 100644
        - name: Set up Gradle
 -        uses: gradle/actions/setup-gradle@v4
 +        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
- 
--      - name: Restore release keystore
++
 +      - name: Make gradlew executable
 +        run: chmod +x gradlew
-+
+ 
+-      - name: Restore release keystore
 +      - name: Verify Room migration schema history
 +        run: python3 scripts/check_migrations.py
 +
@@ -989,7 +994,7 @@ index 752b860..974b74b 100644
            remote_tag_commit() { git ls-remote origin "refs/tags/$1" "refs/tags/$1^{}" | awk '/\^\{\}$/{p=$1} !/\^\{\}$/{d=$1} END{print(p!=""?p:d)}'; }
            EXISTING="$(remote_tag_commit "$TAG")"
            if [ -n "$EXISTING" ]; then
-@@ -258,13 +350,12 @@ jobs:
+@@ -258,13 +349,12 @@ jobs:
                echo "tag $TAG 已存在且指向本次提交，跳过打 tag，继续补传。"
                exit 0
              fi
@@ -1004,7 +1009,7 @@ index 752b860..974b74b 100644
              if [ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$HEAD_SHA" ]; then
                git tag -d "$TAG"
                git tag "$TAG"
-@@ -282,41 +373,28 @@ jobs:
+@@ -282,41 +372,28 @@ jobs:
              echo "push 被拒，但远端 tag $TAG 已由对方架构创建且指向本次提交，继续补传。"
              exit 0
            fi
@@ -1053,7 +1058,7 @@ index 752b860..974b74b 100644
              if [ -n "$PREV_TAG" ]; then
                echo ""
                echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/$PREV_TAG...$TAG"
-@@ -324,29 +402,33 @@ jobs:
+@@ -324,29 +401,33 @@ jobs:
              echo "CHANGELOG_EOF"
            } >> "$GITHUB_OUTPUT"
  
@@ -1098,7 +1103,7 @@ index 752b860..974b74b 100644
            asset_digest() {
              local json digest exists dir
              json="$(fetch_release 6)"
-@@ -361,14 +443,13 @@ jobs:
+@@ -361,14 +442,13 @@ jobs:
              rm -rf "$dir"
              printf '%s' "$digest"
            }
@@ -1115,7 +1120,7 @@ index 752b860..974b74b 100644
              if gh release create "$TAG" "${ARGS[@]}"; then
                echo "已创建 draft Release $TAG。"
              else
-@@ -378,10 +459,10 @@ jobs:
+@@ -378,10 +458,10 @@ jobs:
                  if [ -n "$(fetch_release 3)" ]; then FOUND=true; break; fi
                done
                if [ "$FOUND" != "true" ]; then
@@ -1128,7 +1133,7 @@ index 752b860..974b74b 100644
              fi
            fi
            RELEASE_JSON="$(fetch_release 12)"
-@@ -389,26 +470,20 @@ jobs:
+@@ -389,26 +469,20 @@ jobs:
              echo "::error::无法读取 Release $TAG 的状态，拒绝上传。"
              exit 1
            fi
@@ -1166,7 +1171,7 @@ index 752b860..974b74b 100644
            REMOTE_DIGEST=""
            for attempt in 1 2 3 4 5; do
              REMOTE_DIGEST="$(asset_digest)"
-@@ -416,23 +491,61 @@ jobs:
+@@ -416,23 +490,61 @@ jobs:
              echo "远端资产尚未可见，等待重试 ($attempt/5)..."
              sleep 3
            done
@@ -1240,7 +1245,7 @@ index 752b860..974b74b 100644
            else
 diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
 new file mode 100644
-index 0000000..5fe58a5
+index 00000000..5fe58a53
 --- /dev/null
 +++ b/.github/workflows/ci.yml
 @@ -0,0 +1,80 @@
@@ -1325,7 +1330,7 @@ index 0000000..5fe58a5
 +      - name: Lint
 +        run: ./gradlew :app:lintUniversalDebug --console=plain --stacktrace
 diff --git a/.github/workflows/docs-deploy.yml b/.github/workflows/docs-deploy.yml
-index 363d5e6..89f97a8 100644
+index 363d5e6a..100b413b 100644
 --- a/.github/workflows/docs-deploy.yml
 +++ b/.github/workflows/docs-deploy.yml
 @@ -1,7 +1,8 @@
@@ -1338,7 +1343,7 @@ index 363d5e6..89f97a8 100644
  on:
    push:
      branches: [main]
-@@ -14,27 +15,26 @@ on:
+@@ -14,27 +15,27 @@ on:
  
  permissions:
    contents: read
@@ -1363,6 +1368,7 @@ index 363d5e6..89f97a8 100644
 +    timeout-minutes: 20
 +    permissions:
 +      contents: read
++      pages: read # configure-pages 读取 Pages 配置（写权限只在 deploy job）
      steps:
        - name: Checkout
 -        uses: actions/checkout@v4
@@ -1376,7 +1382,7 @@ index 363d5e6..89f97a8 100644
          with:
            node-version: 20
            cache: npm
-@@ -43,18 +43,30 @@ jobs:
+@@ -43,18 +44,30 @@ jobs:
        - name: Install dependencies
          run: npm --prefix docs-site ci
  

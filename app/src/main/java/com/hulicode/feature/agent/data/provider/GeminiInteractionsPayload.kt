@@ -39,8 +39,8 @@ internal fun buildInteractionsTools(tools: List<AgentTool>): List<Map<String, An
  * 的 `function_call`，声明过的 `function_call` 也必须有结果。这里按调用逐个吸附其结果，顺带
  * 处理两类历史脏数据：
  * - 结果乱序落位（如 askUserQuestion 阻塞期间其他工具结果插队）→ 吸附回调用之后；
- * - 孤立结果（前驱调用已被上下文压缩裁掉）→ 丢弃；
- * - 调用无结果（如用户拒绝执行）→ 连调用一起裁掉。
+ * - 孤立结果（前驱调用已被上下文压缩裁掉）→ 转 user_input 文本保留，不静默丢弃；
+ * - 调用无结果（如用户拒绝执行）→ 裁掉调用并留 model_output 注记。
  *
  * **同一轮的多个 `function_call` 先连续写完，再集中写 `function_result`**，与官方无状态
  * 示例（先 append 整批模型 step，再 append 结果）一致。
@@ -67,6 +67,17 @@ internal fun buildInteractionsInput(messages: List<AgentMessage>): List<Any> {
                     call to (messages[resultIndex] as AgentMessage.ToolResultMessage)
                 }
                 steps.addAll(message.toModelSteps(paired.map { it.first }))
+                unpairedToolCallNote(
+                    message.toolCalls.distinctBy { it.id }
+                        .filter { call -> paired.none { it.first.id == call.id } }
+                )?.let { note ->
+                    steps.add(
+                        mapOf(
+                            "type" to InteractionStep.MODEL_OUTPUT,
+                            "content" to listOf(textContent(note))
+                        )
+                    )
+                }
                 for ((call, result) in paired) {
                     steps.add(
                         mapOf(
@@ -79,7 +90,20 @@ internal fun buildInteractionsInput(messages: List<AgentMessage>): List<Any> {
                 }
             }
 
-            is AgentMessage.ToolResultMessage -> consumed[i] = true
+            is AgentMessage.ToolResultMessage -> {
+                consumed[i] = true
+                val modelText = message.modelResult
+                    ?: modelToolResultText(message.toolName, message.result)
+                    ?: message.result
+                steps.add(
+                    mapOf(
+                        "type" to InteractionStep.USER_INPUT,
+                        "content" to listOf(
+                            textContent(orphanToolResultText(message.toolName, modelText))
+                        )
+                    )
+                )
+            }
         }
     }
     return steps

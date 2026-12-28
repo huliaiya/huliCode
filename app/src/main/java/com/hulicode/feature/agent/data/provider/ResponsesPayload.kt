@@ -41,8 +41,8 @@ internal fun buildResponsesTools(tools: List<AgentTool>): List<ResponsesToolDefi
  * 找到同 `call_id` 的 `function_call`，声明过的 `function_call` 也必须有结果。这里按调用逐个
  * 吸附其结果，顺带处理两类历史脏数据：
  * - 结果乱序落位（如 askUserQuestion 阻塞期间其他工具结果插队）→ 吸附回调用之后；
- * - 孤立结果（前驱调用已被上下文压缩裁掉）→ 丢弃；
- * - 调用无结果（如用户拒绝执行）→ 连调用一起裁掉。
+ * - 孤立结果（前驱调用已被上下文压缩裁掉）→ 转用户文本保留，不静默丢弃；
+ * - 调用无结果（如用户拒绝执行）→ 裁掉调用并在 assistant 正文留注记。
  *
  * **同一轮的多个 `function_call` 必须连续写完，再集中写 `function_call_output`**，不能
  * 调用/结果交替：服务端把 `function_call` 归并到相邻的 assistant 消息，中间一旦隔了
@@ -88,7 +88,13 @@ internal fun buildResponsesInput(
                 }
                 // 思考模式的服务要求上一轮的思考内容原样回传，缺了报 400：
                 // The `reasoning_text` in the thinking mode must be passed back to the API。
-                val hasBody = message.content.isNotBlank() || paired.isNotEmpty()
+                val unpairedNote = unpairedToolCallNote(
+                    message.toolCalls.distinctBy { it.id }
+                        .filter { call -> paired.none { it.first.id == call.id } }
+                )
+                val bodyText = listOf(message.content, unpairedNote.orEmpty())
+                    .filter { it.isNotBlank() }.joinToString("\n")
+                val hasBody = bodyText.isNotBlank() || paired.isNotEmpty()
                 if (hasBody) {
                     if (includeReasoningItems) {
                         // DeepSeek 思考模式：只回传明文 reasoning_text，旧密文快照一律不用
@@ -108,12 +114,12 @@ internal fun buildResponsesInput(
                         items.addAll(decodeResponsesEncryptedReasoning(message.thinkingBlocksJson))
                     }
                 }
-                if (message.content.isNotBlank()) {
+                if (bodyText.isNotBlank()) {
                     items.add(
                         mapOf(
                             "role" to "assistant",
                             "content" to listOf(
-                                mapOf("type" to ResponsesPart.OUTPUT_TEXT, "text" to message.content)
+                                mapOf("type" to ResponsesPart.OUTPUT_TEXT, "text" to bodyText)
                             )
                         )
                     )
@@ -139,7 +145,18 @@ internal fun buildResponsesInput(
                 }
             }
 
-            is AgentMessage.ToolResultMessage -> consumed[i] = true
+            is AgentMessage.ToolResultMessage -> {
+                consumed[i] = true
+                val modelText = message.modelResult
+                    ?: modelToolResultText(message.toolName, message.result)
+                    ?: message.result
+                items.add(
+                    mapOf(
+                        "role" to "user",
+                        "content" to orphanToolResultText(message.toolName, modelText)
+                    )
+                )
+            }
         }
     }
     return items

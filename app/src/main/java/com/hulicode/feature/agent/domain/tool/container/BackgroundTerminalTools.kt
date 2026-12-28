@@ -308,7 +308,7 @@ class TerminalSessionTool @Inject constructor(
         when (actionOf(args)) {
             "start" -> start(args, sourceSessionId, projectRoot)
             "send" -> send(args, sourceSessionId, projectRoot)
-            "key" -> sendKey(args)
+            "key" -> sendKey(args, sourceSessionId)
             "read" -> read(args, sourceSessionId)
             "close" -> close(args, sourceSessionId)
             else -> ToolResult.Error("缺少或非法的 action 参数（应为 start/send/key/read/close）")
@@ -317,6 +317,17 @@ class TerminalSessionTool @Inject constructor(
     /** 克隆自动绑定的扫描根：会话工作区优先，为空时回退当前工作区。 */
     private fun scanRoot(projectRoot: String): String =
         projectRoot.ifBlank { runCatching { workspaceRepository.currentPath() }.getOrDefault("") }
+
+    /**
+     * 本会话可见的终端标签：用户交互标签（无归属）与本会话创建的标签。
+     * 其它会话创建的标签不可见、不可读/写/关——此前 tabForCall 只查
+     * 工作区，同工作区另一会话猜到 tab id 即可读输出、发输入、关闭。
+     * 无会话上下文时只见无归属标签（fail-closed）。
+     */
+    private fun visibleTabs(sourceSessionId: String?) =
+        sessionManager.listTabs().filter {
+            it.sourceSessionId == null || it.sourceSessionId == sourceSessionId
+        }
 
     /** git 类命令执行前快照已有仓库；非 git 命令返回 null 表示无需检测。 */
     private suspend fun snapshotBefore(command: String?, projectRoot: String): Pair<String, Set<String>>? {
@@ -405,7 +416,8 @@ class TerminalSessionTool @Inject constructor(
         val snapshot = if (submit) snapshotBefore(input, context.projectRoot) else null
 
         val before = withContext(Dispatchers.Main) {
-            if (sessionManager.listTabs().none { it.id == tabId }) null else sessionManager.getTabOutput(tabId)
+            if (visibleTabs(context.sessionId).none { it.id == tabId }) null
+            else sessionManager.getTabOutput(tabId)
         }
         if (before == null) {
             emit(ToolStreamEvent.Completed(ToolResult.Error("未找到终端标签：$tabId")))
@@ -530,7 +542,7 @@ class TerminalSessionTool @Inject constructor(
         var sent = false
         var running = false
         val result = withContext(Dispatchers.Main) {
-            if (sessionManager.listTabs().none { it.id == tabId }) {
+            if (visibleTabs(sourceSessionId).none { it.id == tabId }) {
                 return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
             }
             val ok = sessionManager.sendInput(tabId, input, appendNewline = submit)
@@ -542,10 +554,10 @@ class TerminalSessionTool @Inject constructor(
                     delay(START_POLL_INTERVAL_MS)
                     elapsed += START_POLL_INTERVAL_MS
                 }
-                running = sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
+                running = visibleTabs(sourceSessionId).firstOrNull { it.id == tabId }?.running ?: false
                 capturedDeltaResult(tabId, actionLabel = "send")
             } else {
-                val exists = sessionManager.listTabs().any { it.id == tabId }
+                val exists = visibleTabs(sourceSessionId).any { it.id == tabId }
                 if (exists) {
                     ToolResult.Error("终端 $tabId 已结束，无法发送命令，如需执行新命令请用 start 新建终端", "TERMINAL_NOT_ACTIVE")
                 } else {
@@ -558,12 +570,12 @@ class TerminalSessionTool @Inject constructor(
     }
 
     /** 向指定终端发送预定义快捷键/控制字符。TerminalSessionManager 需主线程。 */
-    private suspend fun sendKey(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
+    private suspend fun sendKey(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult = withContext(Dispatchers.Main) {
         val tabId = args["tab_id"]?.asPlainString()
             ?: return@withContext ToolResult.Error("key 操作缺少必需参数：tab_id")
         val key = args["key"]?.asPlainString()
             ?: return@withContext ToolResult.Error("key 操作缺少必需参数：key")
-        if (sessionManager.listTabs().none { it.id == tabId }) {
+        if (visibleTabs(sourceSessionId).none { it.id == tabId }) {
             return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
         }
         val normalized = normalizeKey(key)
@@ -587,7 +599,7 @@ class TerminalSessionTool @Inject constructor(
             FileLogger.i(TAG, "向 $tabId 发送快捷键: $normalized")
             ToolResult.Success(JsonPrimitive("已向终端标签 $tabId 发送快捷键 $normalized，可用 terminal(action=\"read\", tab_id=\"$tabId\") 查看结果。"))
         } else {
-            val exists = sessionManager.listTabs().any { it.id == tabId }
+            val exists = visibleTabs(sourceSessionId).any { it.id == tabId }
             if (exists) {
                 ToolResult.Error("终端 $tabId 已结束，无法发送快捷键", "TERMINAL_NOT_ACTIVE")
             } else {
@@ -601,13 +613,13 @@ class TerminalSessionTool @Inject constructor(
      * 读完顺带检测该标签登记的克隆自动绑定（克隆超过 start/send 捕获窗口时靠这里补绑）。
      */
     private suspend fun read(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult {
-        val result = readInternal(args)
+        val result = readInternal(args, sourceSessionId)
         val tabId = args["tab_id"]?.asPlainString()?.takeIf { it.isNotBlank() }
         val running = if (tabId == null) {
             true
         } else {
             withContext(Dispatchers.Main) {
-                sessionManager.listTabs().firstOrNull { it.id == tabId }?.running ?: false
+                visibleTabs(sourceSessionId).firstOrNull { it.id == tabId }?.running ?: false
             }
         }
         runCatching { repoAutoBinder.checkPending(sourceSessionId, tabId, finished = !running) }
@@ -615,10 +627,10 @@ class TerminalSessionTool @Inject constructor(
         return result
     }
 
-    private suspend fun readInternal(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
+    private suspend fun readInternal(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult = withContext(Dispatchers.Main) {
         val tabId = args["tab_id"]?.asPlainString()
         if (tabId.isNullOrBlank()) {
-            val list = sessionManager.listTabs()
+            val list = visibleTabs(sourceSessionId)
             outputCursor.retainOnly(list.map { it.id }.toSet())
             if (list.isEmpty()) return@withContext ToolResult.Success(JsonPrimitive("当前没有终端标签。"))
             val text = list.joinToString("\n") {
@@ -642,7 +654,7 @@ class TerminalSessionTool @Inject constructor(
                 )
             }
         }
-        if (sessionManager.listTabs().none { it.id == tabId }) {
+        if (visibleTabs(sourceSessionId).none { it.id == tabId }) {
             outputCursor.clear(tabId)
             return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
         }
@@ -691,10 +703,10 @@ class TerminalSessionTool @Inject constructor(
             runCatching { repoAutoBinder.checkPending(sourceSessionId, id, finished = true) }
                 .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
         }
-        return closeInternal(args)
+        return closeInternal(args, sourceSessionId)
     }
 
-    private suspend fun closeInternal(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
+    private suspend fun closeInternal(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult = withContext(Dispatchers.Main) {
         val ids = (parseTabIds(args["tab_ids"]) + parseTabIds(args["tab_id"])).distinct()
         if (ids.isEmpty()) {
             return@withContext ToolResult.Error("close 操作缺少必需参数：tab_ids 或 tab_id", "MISSING_TAB_ID")
@@ -702,7 +714,7 @@ class TerminalSessionTool @Inject constructor(
         val closed = mutableListOf<String>()
         val missing = mutableListOf<String>()
         ids.forEach { id ->
-            if (sessionManager.listTabs().none { it.id == id }) {
+            if (visibleTabs(sourceSessionId).none { it.id == id }) {
                 outputCursor.clear(id)
                 missing += id
                 return@forEach

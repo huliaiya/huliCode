@@ -113,11 +113,18 @@ internal val LiquidGlassBottomBarHeight = 64.dp
 internal val LiquidGlassBottomBarVerticalMargin = 10.dp
 
 /**
+ * 大字体下栏高随 fontScale 增长（上限 1.6 倍）：固定 64dp 时图标+标签
+ * 在大字体下被上下裁切。滑块/隐藏着色层高度都由它派生，保持三者一致。
+ */
+internal fun liquidGlassBottomBarHeight(fontScale: Float): Dp =
+    LiquidGlassBottomBarHeight * fontScale.coerceIn(1f, 1.6f)
+
+/**
  * 悬浮栏占用的底部总高度（含系统导航条与 8dp 间隔）。
  * 页面内容视口按此留距，最后一项/输入框才不会被玻璃栏挡住。
  */
-internal fun floatingBottomBarClearance(navigationBarInset: Dp) =
-    LiquidGlassBottomBarHeight + LiquidGlassBottomBarVerticalMargin * 2 +
+internal fun floatingBottomBarClearance(navigationBarInset: Dp, fontScale: Float = 1f) =
+    liquidGlassBottomBarHeight(fontScale) + LiquidGlassBottomBarVerticalMargin * 2 +
         8.dp + navigationBarInset
 
 /**
@@ -139,6 +146,8 @@ internal fun LiquidGlassBottomBar(
         if (isLightTheme) Color(0xFFFAFAFA).copy(0.55f)
         else Color(0xFF121212).copy(0.55f)
     val contentColor = MaterialTheme.colorScheme.onSurface
+    val barHeight = liquidGlassBottomBarHeight(LocalDensity.current.fontScale)
+    val sliderHeight = barHeight - 8.dp
     val tabsCount = MainTab.entries.size
     val selectedIndex = MainTab.entries.indexOf(current).coerceAtLeast(0)
     val latestSelected by rememberUpdatedState(selectedIndex)
@@ -191,7 +200,7 @@ internal fun LiquidGlassBottomBar(
                     valueRange = 0f..(tabsCount - 1).toFloat(),
                     visibilityThreshold = 0.001f,
                     initialScale = 1f,
-                    pressedScale = 78f / 56f,
+                    pressedScale = 78f / 56f, // 与 sliderHeight 同比例放大，见 barHeight 派生
                     onDragStarted = {},
                     onDragStopped = {
                         val targetIndex = targetValue.fastRoundToInt()
@@ -264,7 +273,9 @@ internal fun LiquidGlassBottomBar(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (tab == current) FontWeight.SemiBold
                             else FontWeight.Normal,
-                            color = if (tab == current) accentColor else contentColor
+                            color = if (tab == current) accentColor else contentColor,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -291,7 +302,7 @@ internal fun LiquidGlassBottomBar(
                         onDrawSurface = { drawRect(containerColor) }
                     )
                     .then(interactiveHighlight.modifier)
-                    .height(LiquidGlassBottomBarHeight)
+                    .height(barHeight)
                     .fillMaxWidth()
                     .padding(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -332,7 +343,7 @@ internal fun LiquidGlassBottomBar(
                             onDrawSurface = { drawRect(containerColor) }
                         )
                         .then(interactiveHighlight.modifier)
-                        .height(56.dp)
+                        .height(sliderHeight)
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp)
                         .graphicsLayer(colorFilter = ColorFilter.tint(accentColor)),
@@ -396,7 +407,7 @@ internal fun LiquidGlassBottomBar(
                             drawRect(Color.Black.copy(alpha = 0.03f * progress))
                         }
                     )
-                    .height(56.dp)
+                    .height(sliderHeight)
                     .fillMaxWidth(1f / tabsCount)
             )
         }

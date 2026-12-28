@@ -364,6 +364,37 @@ class OpenAIAdapterTest {
     }
 
     @Test
+    fun maxCompletionTokensChosenByEndpointNotModelName() {
+        // 第三方端点即使模型名像 gpt 也用 max_tokens；官方主机才用 max_completion_tokens。
+        assertFalse(usesMaxCompletionTokens("https://relay.example/v1", "gpt-5.2"))
+        assertFalse(usesMaxCompletionTokens("https://openrouter.ai/api/v1", "openai/gpt-5.2"))
+        assertTrue(usesMaxCompletionTokens("https://api.openai.com/v1", "gpt-5.2"))
+        assertTrue(usesMaxCompletionTokens("https://api.openai.com/v1", "ft:gpt-4o-mini:org::x"))
+        assertFalse(usesMaxCompletionTokens("not a url", "gpt-5.2"))
+    }
+
+    @Test
+    fun unpairedCallsAndOrphanResultsArePreservedAsText() {
+        val msgs = convertToOpenAIMessages(
+            "gpt-5.2",
+            listOf(
+                AgentMessage.AssistantMessage(
+                    content = "准备调用",
+                    toolCalls = listOf(ToolCall("call_1", "readFile", JsonObject(emptyMap())))
+                ),
+                AgentMessage.ToolResultMessage(id = "orphan", toolName = "bash", result = "已执行输出")
+            )
+        )
+        // 未配对调用不发 tool_calls，但正文留注记；孤立结果转用户文本保留。
+        val assistant = msgs.first { it.role == "assistant" }
+        assertEquals(null, assistant.tool_calls)
+        assertTrue((assistant.content as String).contains("readFile"))
+        val orphan = msgs.first { it.role == "user" }
+        assertTrue((orphan.content as String).contains("已执行输出"))
+        assertTrue(msgs.none { it.role == "tool" })
+    }
+
+    @Test
     fun deepSeekReasoningContentIsStrictOnlyWhenToolsArePresent() = runTest {
         val api = api()
         val reqSlot = slot<ChatCompletionRequest>()
@@ -399,7 +430,7 @@ class OpenAIAdapterTest {
     }
 
     @Test
-    fun complete_orphanToolMessage_dropped() = runTest {
+    fun complete_orphanToolMessage_preservedAsUserText() = runTest {
         val api = api()
         val reqSlot = slot<ChatCompletionRequest>()
         coEvery { api.createChatCompletion(any(), any(), any(), capture(reqSlot)) } returns response()
@@ -412,8 +443,13 @@ class OpenAIAdapterTest {
             )
         )
 
-        // 孤立 tool 消息被跳过，不会带 role=tool 的消息
+        // 孤立 tool 结果不发 role=tool，但转用户文本保留，不静默丢弃
         assertTrue(reqSlot.captured.messages.none { it.role == "tool" })
+        assertTrue(
+            reqSlot.captured.messages.any {
+                it.role == "user" && (it.content as? String)?.contains("无前驱") == true
+            }
+        )
     }
 
     @Test

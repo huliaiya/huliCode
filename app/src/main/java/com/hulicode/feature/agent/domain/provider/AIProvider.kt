@@ -362,10 +362,10 @@ fun resolveCustomHeaders(
 
 /** 官方给出推荐采样温度、填别的值会明显掉效果的 Gemini 世代；其余 Gemini 不发温度。 */
 private val GEMINI_MODELS_WITH_SAMPLING_DEFAULTS = listOf(
-    Regex("""gemini-2[.-]5([.-]|$)"""),
-    Regex("""gemini-3-(flash|pro)([.-]|$)"""),
-    Regex("""gemini-3[.-]1([.-]|$)"""),
-    Regex("""gemini-3[.-]5-flash(?!-lite)([.-]|$)""")
+    Regex("""^gemini-2[.-]5([.-]|$)"""),
+    Regex("""^gemini-3-(flash|pro)([.-]|$)"""),
+    Regex("""^gemini-3[.-]1([.-]|$)"""),
+    Regex("""^gemini-3[.-]5-flash(?!-lite)([.-]|$)""")
 )
 
 /**
@@ -378,8 +378,11 @@ fun fixedTemperature(modelId: String): Float? {
     return when {
         id.contains("glm-4.6") || id.contains("glm-4.7") -> 1.0f
         id.contains("minimax-m2") -> 1.0f
-        id.contains("gemini") ->
-            if (GEMINI_MODELS_WITH_SAMPLING_DEFAULTS.any { it.containsMatchIn(id) }) 1.0f else null
+        // 锚定 / 后段的官方家族名，含 gemini 字样的第三方模型不套官方采样温度。
+        id.substringAfterLast('/').startsWith("gemini-") ->
+            if (GEMINI_MODELS_WITH_SAMPLING_DEFAULTS.any {
+                    it.containsMatchIn(id.substringAfterLast('/'))
+                }) 1.0f else null
         // Kimi K2 的思考型（k2-thinking / k2.5 / k2.6 …）固定 1.0，非思考的 K2 固定 0.6。
         id.contains("kimi-k2") ->
             if (listOf("thinking", "k2.", "k2p", "k2-5").any { id.contains(it) }) 1.0f else 0.6f

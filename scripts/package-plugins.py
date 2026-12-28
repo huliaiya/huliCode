@@ -128,11 +128,20 @@ def package_sample(sample_dir: Path, output_dir: Path) -> Path:
     finally:
         if temp.exists():
             temp.unlink()
-    # 不用 glob 拼 id（id 含 glob 字符会误删他人包），逐个按前缀比对
+    # 只删包内 plugin.json 的 id 与本插件一致的旧包：按文件名前缀删会误删
+    # id 以本 id 为前缀的他人包（如 foo 的清理删掉 foo-bar-1.0.zip），
+    # 读不出/解析不了的 zip 一律保留，绝不凭文件名猜归属。
     for stale in output_dir.iterdir():
-        if not (stale.name.startswith(f"{plugin_id}-") and stale.name.endswith(".zip")):
+        if stale.name == target.name or not stale.name.endswith(".zip"):
             continue
-        if stale.name != target.name:
+        if stale.is_symlink() or not stale.is_file():
+            continue
+        try:
+            with zipfile.ZipFile(stale) as archive:
+                manifest = json.loads(archive.read("plugin.json").decode("utf-8"))
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            continue
+        if isinstance(manifest, dict) and manifest.get("id") == plugin_id:
             stale.unlink()
             print(f"清理旧版本 {stale.relative_to(ROOT)}")
     print(f"打包 {sample_dir.name} -> {target.relative_to(ROOT)} ({len(files)} 个文件)")
@@ -148,7 +157,8 @@ def main() -> int:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     if args.clean:
         for old in OUTPUT_DIR.glob("*.zip"):
-            old.unlink()
+            if old.is_file() and not old.is_symlink():
+                old.unlink()
 
     if args.samples:
         for name in args.samples:
@@ -157,7 +167,8 @@ def main() -> int:
         sample_dirs = [SAMPLES_DIR / name for name in args.samples]
     else:
         sample_dirs = sorted(
-            path for path in SAMPLES_DIR.iterdir() if path.is_dir() and (path / "plugin.json").is_file()
+            path for path in SAMPLES_DIR.iterdir()
+            if path.is_dir() and not path.is_symlink() and (path / "plugin.json").is_file()
         )
     if not sample_dirs:
         fail(f"{SAMPLES_DIR} 下没有找到示例插件")

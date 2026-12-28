@@ -42,7 +42,9 @@ class SponsorCatalogTest {
         assertEquals("https://afdian.com/a/hulihulihuli", parsed.methods[0].url)
         assertEquals(1, parsed.users.size)
         assertEquals("arsnyeon", parsed.users[0].name)
-        assertEquals("https://example.com/u/arsnyeon", parsed.users[0].url)
+        // 白名单外链接/头像被剥掉，不进 UI 点击与图片加载。
+        assertNull(parsed.users[0].url)
+        assertNull(parsed.users[0].avatar)
     }
 
     @Test
@@ -60,6 +62,22 @@ class SponsorCatalogTest {
         assertEquals(SponsorCatalog.DEFAULT_METHODS, parsed!!.methods)
         assertEquals(1, parsed.users.size)
         assertEquals("alice", parsed.users[0].name)
+    }
+
+    @Test
+    fun parseSponsorCatalog_stripsNonWhitelistedMethodUrlsAndCapsCounts() {
+        val raw = """{"methods":[
+          {"id":"afdian","name":{"zh":"爱发电"},"url":"https://evil.example/phish","qrImageUrl":"http://afdian.com/q.png"},
+          {"id":"BAD ID!","name":{"zh":"x"},"url":"https://afdian.com/a/x"}
+        ],"users":[{"name":"bob","avatar":"https://pic1.afdiancdn.com/a.png","url":"https://afdian.com/u/bob"}]}"""
+        val parsed = SponsorCatalog.parseSponsorCatalog(raw)!!
+        assertEquals(1, parsed.methods.size)
+        assertNull(parsed.methods[0].url)
+        assertNull(parsed.methods[0].qrImageUrl)
+        assertEquals("https://pic1.afdiancdn.com/a.png", parsed.users[0].avatar)
+        assertEquals("https://afdian.com/u/bob", parsed.users[0].url)
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://afdian.com@evil.example/"))
+        assertNull(SponsorCatalog.sanitizeSponsorUrl("https://sub.afdian.com/a/x"))
     }
 
     @Test

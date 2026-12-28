@@ -17,18 +17,25 @@ const steps = [
   ['host 方法表+能力分类', 'node', ['scripts/check-host-methods.mjs']],
   ['页面桥对账', 'node', ['scripts/check-page-bridge.mjs']],
   ['插件清单 schema', 'node', ['scripts/check-plugin-manifests.mjs']],
+  ['插件 SDK 单测', 'node', ['--test', 'scripts/test-plugin-sdk.cjs']],
+  ['插件工具委托单测', 'node', ['--test', 'scripts/test-plugin-tool-delegate.cjs']],
   ['远程数据文件钉扎', 'python3', ['scripts/check-data-files.py']],
+  ['预编译二进制来源清单', 'python3', ['scripts/check-binary-provenance.py']],
   ['迁移版本对账', 'python3', ['scripts/check_migrations.py']],
   ['容器镜像解析自测', 'python3', ['scripts/sync-container-images.py', '--self-test']],
+  // 文件体积只提示不阻塞（脚本退出码恒 0），纳入汇总避免长尾文件无人看。
+  ['源码文件体积预警', 'python3', ['scripts/check-file-growth.py']],
   ['docs-site 单测', 'node', ['--test', 'docs-site/scripts/fetch-latest-release.test.mjs']],
 ];
 
 let failed = 0;
 for (const [name, cmd, args] of steps) {
   const result = spawnSync(cmd, args, { cwd: root, stdio: 'inherit' });
-  if (result.status !== 0) {
+  if (result.error || result.status !== 0) {
     failed += 1;
-    console.error(`✗ ${name} 失败（退出码 ${result.status}）`);
+    console.error(
+      `✗ ${name} 失败（${result.error ? result.error.message : `退出码 ${result.status}`}）`
+    );
   } else {
     console.log(`✓ ${name}`);
   }

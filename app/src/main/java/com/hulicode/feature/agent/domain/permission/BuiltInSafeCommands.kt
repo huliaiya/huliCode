@@ -25,12 +25,13 @@ object BuiltInSafeCommands {
 
     /** git 中「任意参数都只读」的子命令前缀；写操作子命令不在此列，仍需弹窗授权。 */
     private val GIT_READ_ONLY_PREFIXES: List<String> = listOf(
-        "git status", "git log", "git diff", "git show", "git blame",
+        "git status", "git log", "git diff", "git show",
         "git rev-parse", "git ls-files", "git describe", "git for-each-ref",
         "git ls-tree", "git config --get",
         "git stash list"
         // 不收 git cat-file（凭 blob 哈希可读任意历史文件内容，含已删除的 .env）、
-        // git remote -v（远程 URL 常内嵌访问令牌）。
+        // git remote -v（远程 URL 常内嵌访问令牌）、git blame（逐行输出文件内容）。
+        // log/diff/show 只放行元数据形态，内容形态见 isGitHistoryContentForm。
     )
 
     /** 自动放行的安全命令前缀（按 token 前缀匹配）。 */
@@ -174,24 +175,23 @@ object BuiltInSafeCommands {
         ) {
             return false
         }
-        // git log/show/diff 的补丁形态会整段输出历史文件内容（含曾提交的密钥）：
-        // -p/--patch/-u/--unified 不自动放行，摘要形态（--oneline/--stat）仍安全。
-        if (program == "git" && segmentTokens.getOrNull(1) in setOf("log", "show", "diff") &&
-            segmentTokens.drop(2).any { t ->
-                t in setOf("-p", "--patch", "-u", "--unified") ||
-                    t.startsWith("--unified=") ||
-                    (t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
-                        t.drop(1).any { it == 'p' || it == 'u' })
-            }
-        ) {
+        // git 历史内容形态（diff 无参/show rev:path/log --patch-with-stat
+        // 等）会整段输出历史文件内容（含曾提交又删除的密钥），不自动放行；
+        // 只有元数据形态（--stat/--name-only/--oneline 等）仍安全。
+        if (program == "git" && isGitHistoryContentForm(segmentTokens)) {
             return false
         }
-        // git config --get 读远程 URL/凭据配置：URL 常内嵌令牌。
+        // git config --get 读远程 URL/凭据配置：URL 常内嵌令牌，
+        // extraHeader/proxy/helper/askPass 等同样可能带凭据或命令。
         if (program == "git" && segmentTokens.drop(1).any { t ->
                 val lower = t.lowercase()
                 lower.contains("remote.") && lower.endsWith(".url") ||
                     lower.startsWith("credential") || lower.contains("token") ||
-                    lower.contains("password") || lower.contains("secret")
+                    lower.contains("password") || lower.contains("secret") ||
+                    lower.contains("extraheader") || lower.contains("proxy") ||
+                    lower.contains("helper") || lower.contains("askpass") ||
+                    lower.contains("sshcommand") || lower.contains("insteadof") ||
+                    lower.contains("authorization") || lower.contains("cookie")
             }
         ) {
             return false
@@ -210,6 +210,69 @@ object BuiltInSafeCommands {
         // ~/workspace、/root/workspace 前缀仍自动放行。
         if (segmentTokens.drop(1).any { isOutsideOrSensitiveArg(it) }) return false
         return SAFE_PREFIXES.any { ShellCommandParser.matches(it, segmentTokens) }
+    }
+
+    /** 只输出元数据（文件名/统计/哈希）的 git diff/log/show 选项。 */
+    private val GIT_METADATA_FLAGS = setOf(
+        "--stat", "--shortstat", "--numstat", "--name-only", "--name-status",
+        "--summary", "--raw", "--check", "--oneline", "--graph", "--decorate",
+        "--no-decorate", "--abbrev-commit", "--no-abbrev-commit", "--source",
+        "--show-signature", "--notes", "--no-notes", "--walk-reflogs"
+    )
+
+    /** 输出历史文件内容的 git 选项（补丁/词级 diff/上下文展开）。 */
+    private fun isGitPatchToken(t: String): Boolean {
+        if (t in setOf(
+                "-p", "--patch", "--patch-with-stat", "--patch-with-raw",
+                "-u", "--unified", "--word-diff", "--color-words",
+                "--function-context", "--inter-hunk-context", "--binary",
+                "-W", "--cc", "-c", "--combined-all-paths", "--textconv",
+                "--ext-diff", "--no-textconv"
+            )
+        ) return t != "--no-textconv"
+        if (t.startsWith("--unified=") || t.startsWith("--word-diff=") ||
+            t.startsWith("--patch=") || t.startsWith("--inter-hunk-context=")
+        ) return true
+        // 组合短 flag：-p/-u/-U<n>/-W 任一即补丁形态（如 -U3、-pu）。
+        return t.startsWith("-") && !t.startsWith("--") && t.length > 1 &&
+            t.drop(1).any { it == 'p' || it == 'u' || it == 'U' || it == 'W' }
+    }
+
+    /**
+     * git log/diff/show 是否为历史内容形态（纯逻辑，供单测）：
+     * - diff/show 无元数据选项即输出补丁/文件内容（diff 无参、diff HEAD、
+     *   show、show <rev>、show <rev>:<path> 全部算内容形态）；
+     * - log 默认只输出提交元数据，但补丁选项、-S/-G pickaxe 内容搜索、
+     *   --grep、--format 带 %b/%B 正文、--notes 展示备注都算内容形态；
+     * - for-each-ref --format=%(contents) 输出标签/提交正文。
+     */
+    fun isGitHistoryContentForm(segmentTokens: List<String>): Boolean {
+        val sub = segmentTokens.getOrNull(1) ?: return false
+        val args = segmentTokens.drop(2)
+        if (args.any { isGitPatchToken(it) }) return true
+        // rev:path / :path 形态直接读 blob 内容。
+        if (sub in setOf("show", "diff", "log") && args.any { t ->
+                !t.startsWith("-") && t.contains(':') &&
+                    !t.contains("://") && t.substringBefore(':').none { it == '/' }
+            }
+        ) return true
+        return when (sub) {
+            "diff", "show" -> args.none { t ->
+                t in GIT_METADATA_FLAGS || GIT_METADATA_FLAGS.any { f -> t.startsWith("$f=") }
+            }
+            "log" -> args.any { t ->
+                t == "-S" || t.startsWith("-S") && t.length > 2 && !t.startsWith("--") ||
+                    t == "-G" || t.startsWith("-G") && t.length > 2 && !t.startsWith("--") ||
+                    t.startsWith("--grep") || t.startsWith("--pickaxe") ||
+                    (t.contains("%b") || t.contains("%B")) ||
+                    t == "--show-notes" || t.startsWith("--show-notes=") ||
+                    t == "-m" || t == "--diff-merges" || t.startsWith("--diff-merges=")
+            }
+            "for-each-ref" -> args.any { t ->
+                t.contains("%(contents") || t.contains("%(body") || t.contains("%(subject")
+            }
+            else -> false
+        }
     }
 
     /** 段内任一参数指向工作区外/敏感路径（记忆规则放行前复用同一判定）。 */

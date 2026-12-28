@@ -435,7 +435,14 @@ class LlmRequestPipeline @Inject constructor(
                 runCatching {
                     modelResolver.loopJudgeProvider(
                         loopSettings.judgeProviderId, loopSettings.judgeModel, context.sessionId
-                    )
+                    )?.also { judge ->
+                        // judge 在主流暂停期间被调用：与主请求同供应商且并发上限=1 时，
+                        // judge 会排在主请求后面、主请求等 judge 结论，死等到判定超时。
+                        // 同供应商的 judge 实例绕过并发限流（它本就是主请求的一部分）。
+                        if (judge.providerId.isNotBlank() && judge.providerId == provider.providerId) {
+                            judge.requestConcurrencyLimiter = null
+                        }
+                    }
                 }.getOrNull()
             } else {
                 null

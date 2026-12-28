@@ -76,7 +76,9 @@ npx wrangler secret put UPSTREAM_API_KEY
 npx wrangler secret put MAIL_API_KEY
 npx wrangler secret put EMAIL_CODE_PEPPER   # 部署前必须设置：随机长串，验证码/审计哈希 pepper
 npx wrangler secret put GITHUB_OAUTH_CLIENT_SECRET  # GitHub 登录必填：hulicode-app 的 client secret，未配置时 GitHub 登录 503 fail-closed
-npx wrangler secret put ADMIN_TOKEN  # 可选：管理后台 /admin 登录令牌，至少 16 位、建议 32 位以上随机串
+npx wrangler secret put ADMIN_PASSWORD_HASH  # 后台账号密码登录必填：密码 PBKDF2 哈希，只走 secret
+npx wrangler secret put ADMIN_SESSION_SECRET  # 后台账号密码登录必填：会话签名独立随机串，至少 32 位
+npx wrangler secret put ADMIN_TOKEN  # 可选：管理后台 /admin 登录令牌，至少 32 位随机串
 # npx wrangler secret put TURNSTILE_SECRET_KEY  # 可选，见下「Turnstile」警告
 ```
 
@@ -170,15 +172,15 @@ curl https://huli-gateway.<你的子域>.workers.dev/health
 
 - **概览**：总用户/今日新增/今日活跃、今日与近 7 天全站请求与 token、进行中对话、今日 Top 用户与 Top 模型、当前生效设置。
 - **用户**：按邮箱/名字/用户 ID/GitHub ID 搜索，按今日/累计用量、注册、最近使用排序分页；点开用户看最近 30 天每日用量、累计、令牌状态，可**停用/解除停用**（停用立即撤销令牌且不能再登录）、**单独日额度**（次数/token，留空恢复全站默认）、备注、**重置今日用量**（同时退还全站今日用量）、**踢下线**、**删除账号**。
-- **模型**：拉上游 `/models` 全量清单，**模型开放使用总开关**（关闭后所有模型都不能用：`/v1/models` 返回空清单、对话 403 `models_closed`，白名单保留、重新开放即恢复；默认值 `MODELS_ENABLED`，默认开放）+ 勾选开放哪些模型（显式白名单，禁止 `*` 通配，每行显示开放/已关闭），可手动添加上游未返回的模型 id；每模型显示今日/近 7 天次数与 token。保存后最多 10 秒生效，不用改配置重新部署。**自动同步上游**开关（默认关，`wrangler.toml` 的 `MODEL_AUTO_SYNC_ENABLED` 为默认值）：开启时立即同步一次，之后 Cron 每 10 分钟、业务请求发现距上次同步超 10 分钟、打开模型页时都会自动检查上游——**上游新增模型自动开放、上游删除的模型自动从白名单移除**（手动勾选会被同步覆盖，开启时页面会确认）；也可点「立即同步上游」手动同步一次。上游拉取失败或清单为空/全部非法时保留现有白名单，绝不清空；同步结果（时间/新增/移除）在模型页显示并写审计。「恢复 env 默认」会先拉上游清单过滤：env 里上游已不存在的模型不会被加回来（页面会提示跳过了哪些），上游拉取失败或 env 模型全不存在时报错并保留现有白名单。
+- **模型**：拉上游 `/models` 全量清单，**模型开放使用总开关**（关闭后所有模型都不能用：`/v1/models` 返回空清单、对话 403 `models_closed`，白名单保留、重新开放即恢复；默认值 `MODELS_ENABLED`，默认开放）+ 勾选开放哪些模型（显式白名单，禁止 `*` 通配，每行显示开放/已关闭），可手动添加上游未返回的模型 id；每模型显示今日/近 7 天次数与 token。保存后最多 2 秒生效，不用改配置重新部署。**自动同步只做已批准∩上游，新增模型待审不自动开放；也可点「立即同步上游」手动同步一次。上游拉取失败或清单为空/全部非法时保留现有白名单，绝不清空；同步结果（时间/新增/移除）在模型页显示并写审计。「恢复 env 默认」会先拉上游清单过滤：env 里上游已不存在的模型不会被加回来（页面会提示跳过了哪些），上游拉取失败或 env 模型全不存在时报错并保留现有白名单。
 - **设置**：每用户每日次数/token、单次输出上限、每分钟上限、全站日熔断、单用户/全站并发、**暂停对话（维护）**开关、**开放注册**开关、**模型开放使用**开关、账号令牌有效期/同时有效令牌数、同 IP 与全站注册上限、全站验证码发送上限、上游响应超时（关闭后新用户无法在软件里注册——邮箱验证码不发给新邮箱、GitHub 首登不建号，统一返回 403 `registration_closed`；已有账号登录不受影响；默认值由 `wrangler.toml` 的 `REGISTRATION_ENABLED` 决定，默认开放）。保存值覆盖 `wrangler.toml` 默认，清空某项或「全部恢复默认」即回退 env。
 - **用量**：近 7/30/90 天全站每日次数/token 图、模型用量合计、用户用量 Top 20。
 - **审计**：最近 100 条后台操作（操作者/动作/目标/摘要），不记令牌与对话内容。
 
 启用步骤：
 
-1. 登录方式（可同时用）：**账号密码**——`wrangler.toml` 的 `ADMIN_USERNAME` + `ADMIN_PASSWORD_HASH`（密码的 PBKDF2-SHA256 哈希，明文不进仓库），后台页输账号密码登录，服务端签发 12 小时会话令牌；改密码时重新生成哈希替换该行，或用 secret `ADMIN_PASSWORD_HASH_OVERRIDE` 覆盖（哈希不进仓库，优先于 toml 值；换哈希会作废已签发会话）。也可用令牌：`npx wrangler secret put ADMIN_TOKEN`（至少 16 位、建议 32 位以上随机串，登录页「使用令牌登录」）；或在 `wrangler.toml` 填 `ADMIN_EMAILS` / `ADMIN_GITHUB_IDS` 白名单（逗号分隔），管理员账号在 App 登录后用自己的 huli 令牌进后台。都没配时后台接口 503 `admin_not_configured`，业务不受影响。登录状态只存浏览器 sessionStorage，关闭标签页失效；接口带 IP 限流（登录同 IP 每小时 30 次）。
-2. 后台表自动建：`admin_settings` / `account_admin` / `model_usage_daily` / `admin_audit` 已加入在线自动迁移，部署后首次请求（业务或后台）即幂等建齐，无需手动跑 D1。这四张表**故意不进强制迁移清单**：万一建表失败，业务接口也照常（设置回退 env、禁用/单独额度暂不生效），后台只读统计可用、写操作返回 503 `admin_migration_required` 并在页面顶部提示手动迁移命令（`npx wrangler d1 execute huli-gateway --remote --file=./schema.sql`，可重复执行）。
+1. 登录方式（可同时用）：**账号密码**——`wrangler.toml` 的 `ADMIN_USERNAME` + secret `ADMIN_PASSWORD_HASH`（密码的 PBKDF2-SHA256 哈希）+ 独立 secret `ADMIN_SESSION_SECRET`（至少 32 位随机串，会话签名用），哈希与会话密钥都绝不进仓库；未配会话 secret 时密码登录 fail-closed。后台页输账号密码登录，服务端签发 12 小时会话令牌；改密码重新生成哈希后 `wrangler secret put ADMIN_PASSWORD_HASH`，轮换 `ADMIN_SESSION_SECRET` 即作废全部已签发会话。登录同 IP 每小时 10 次、全站每小时 100 次，成功/失败都写审计。也可用令牌：`npx wrangler secret put ADMIN_TOKEN`（至少 32 位随机串）；或在 `wrangler.toml` 填 `ADMIN_EMAILS` / `ADMIN_GITHUB_IDS` 白名单（逗号分隔），管理员账号在 App 登录后用自己的 huli 令牌进后台。都没配时后台接口 503 `admin_not_configured`，业务不受影响。登录状态只存浏览器 sessionStorage，关闭标签页失效；接口带 IP 限流（登录同 IP 每小时 30 次）。
+2. 后台表：部署前先跑 `schema.sql` 建齐 `admin_settings` / `account_admin` / `model_usage_daily` / `admin_audit`。默认 `ALLOW_AUTO_MIGRATION="false"`，未鉴权请求不能触发建表 DDL；确需在线自愈时临时改 `"true"` 部署、迁移完成后改回。这四张表**故意不进强制迁移清单**：表从未建时业务回退 env；表存在但读取失败时开关 fail-closed（注册/模型/对话关闭或沿用最后已知值）、停用判定 503，绝不自动重新开放。后台写操作在表缺失时返回 503 `admin_migration_required` 并提示手动迁移命令（`npx wrangler d1 execute huli-gateway --remote --file=./schema.sql`，可重复执行）。
 
 说明：模型维度用量从后台上线后开始记账（预扣记、结算按实际 usage 调整），历史用量只有用户/全站维度不回填；后台设置与单独额度在 `/auth/me`、模型列表、对话预扣/结算中一致生效；停用检查在每次鉴权与签发令牌时执行。
 

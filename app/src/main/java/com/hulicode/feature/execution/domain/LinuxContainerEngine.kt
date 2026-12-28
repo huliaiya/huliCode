@@ -1002,11 +1002,25 @@ class LinuxContainerEngine @Inject constructor(
             // 能用、push 在 /tmp 不能）。helper 本身按 host 精确匹配、命中已保存凭据仍需用户
             // 批准放行（10 分钟窗口），token 不落盘到仓库配置，故可全局生效覆盖任意目录的
             // clone/pull/push。环境变量注入对已初始化的旧容器也立即生效。
-            "GIT_CONFIG_COUNT" to "2",
+            // 不可信仓库 .git/config 命令键的环境层钉死（覆盖 agent 自动放行的
+            // git status/log 等盲执行面；Git 页另有 GitCommandGuard 全量覆盖）：
+            // credential.helper 先空值重置清掉仓库预置 helper 再挂自己的，
+            // fsmonitor 关（status 即触发）、ext/fd 传输永不放行。
+            // hooksPath/sshCommand 不在此钉死：终端/agent 经审批的 commit/push
+            // 仍可使用用户自己的 hooks 与 ssh 配置。
+            "GIT_CONFIG_COUNT" to "6",
             "GIT_CONFIG_KEY_0" to "safe.directory",
             "GIT_CONFIG_VALUE_0" to "*",
             "GIT_CONFIG_KEY_1" to "credential.helper",
-            "GIT_CONFIG_VALUE_1" to "/root/.hulicode/git-credential-hulicode",
+            "GIT_CONFIG_VALUE_1" to "",
+            "GIT_CONFIG_KEY_2" to "credential.helper",
+            "GIT_CONFIG_VALUE_2" to "/root/.hulicode/git-credential-hulicode",
+            "GIT_CONFIG_KEY_3" to "core.fsmonitor",
+            "GIT_CONFIG_VALUE_3" to "false",
+            "GIT_CONFIG_KEY_4" to "protocol.ext.allow",
+            "GIT_CONFIG_VALUE_4" to "never",
+            "GIT_CONFIG_KEY_5" to "protocol.fd.allow",
+            "GIT_CONFIG_VALUE_5" to "never",
             "TERM" to "xterm-256color",
             "LANG" to "C.UTF-8",
             // 时区跟随手机：容器镜像默认写死 UTC（/etc/localtime → Etc/UTC），注入 TZ 后

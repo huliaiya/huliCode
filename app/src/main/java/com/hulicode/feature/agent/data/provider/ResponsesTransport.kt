@@ -256,6 +256,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
                                     }
                                 }
                             } catch (e: StreamApiException) {
+                                if (acc.receivedContent) onContent()
                                 throw e
                             } catch (e: CancellationException) {
                                 throw e
@@ -531,6 +532,9 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
             val delta = try {
                 accumulator.accept(event)
             } catch (e: StreamApiException) {
+                // 已声明工具/收到内容后抛错：先同步已吐内容标记，下面的重发判定
+                // 必须看见它，不能只靠循环尾部的同步（抛错时走不到那里）。
+                if (accumulator.receivedContent) contentReceived = true
                 if (isConversationBlocked(e)) throw e
                 if (e.code == "websocket_connection_limit_reached" && !contentReceived) {
                     val effectiveMax = effectiveMaxRetries(
@@ -581,6 +585,10 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     if (wsBudget.used >= keyEffectiveMax) throw e
                     wsBudget.used++
                     send(AIStreamChunk.KeySwitched(switched.newIndex, switched.total))
+                    // 切 Key 后退避再重发，与 HTTP 路径同口径，不立即连打限流窗口。
+                    delay(retryDelayMillis(
+                        alreadyUsedRetries.coerceAtLeast(0) + wsBudget.used - 1, e, retryBackoff
+                    ))
                     responsesSocket?.close()
                     val replacement = openResponsesSocket(adapter, triedKeys, wsBudget).also { responsesSocket = it; responsesSocketKey = responsesWebSocketUrl() + "|" + model + "|" + currentKeyId() }
                     previousResponseId = null
@@ -605,6 +613,9 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     )
                     if (wsBudget.used >= resendEffectiveMax) throw e
                     wsBudget.used++
+                    delay(retryDelayMillis(
+                        alreadyUsedRetries.coerceAtLeast(0) + wsBudget.used - 1, e, retryBackoff
+                    ))
                     previousResponseId = null
                     submittedMessages = emptyList()
                     val fullRequest = state.request.toMutableMap().apply {

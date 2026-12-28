@@ -391,31 +391,41 @@ private object SponsorImageLoader {
     private val memoryCache = LruCache<String, ImageBitmap>(64)
 
     suspend fun load(url: String, maxEdge: Int): ImageBitmap? {
-        if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
-            return null
-        }
-        val cacheKey = "$maxEdge:$url"
+        // 与数据层同一白名单：非 https / 非 afdian 图片主机不加载（防追踪像素与内网探测）。
+        val safeUrl = com.hulicode.feature.settings.data.remote.SponsorCatalog
+            .sanitizeSponsorUrl(url, image = true) ?: return null
+        val cacheKey = "$maxEdge:$safeUrl"
         memoryCache.get(cacheKey)?.let { return it }
 
         return withContext(Dispatchers.IO) {
             memoryCache.get(cacheKey)?.let { return@withContext it }
             val downloaded = runCatching {
                 val request = Request.Builder()
-                    .url(url)
+                    .url(safeUrl)
                     .cacheControl(CacheControl.FORCE_NETWORK)
                     .header("User-Agent", "hulicode-android")
                     .get()
                     .build()
                 RepoDataFetcher.DEFAULT_CLIENT.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use null
+                    // 重定向后仍须在图片白名单内；有界读，chunked 无长度也不能整包读入。
+                    if (com.hulicode.feature.settings.data.remote.SponsorCatalog
+                            .sanitizeSponsorUrl(response.request.url.toString(), image = true) == null
+                    ) return@use null
                     val body = response.body ?: return@use null
                     if (body.contentLength() > MAX_IMAGE_BYTES) return@use null
-                    val bytes = body.bytes()
-                    if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@use null
-                    bytes
+                    val source = body.source()
+                    val buffer = okio.Buffer()
+                    while (true) {
+                        val read = source.read(buffer, 8192)
+                        if (read == -1L) break
+                        if (buffer.size > MAX_IMAGE_BYTES) return@use null
+                    }
+                    val bytes = buffer.readByteArray()
+                    bytes.takeIf { it.isNotEmpty() }
                 }
             }.onFailure { e ->
-                FileLogger.d(TAG, "加载赞助图片失败 url=$url: ${e.message}")
+                FileLogger.d(TAG, "加载赞助图片失败: ${e.message}")
             }.getOrNull() ?: return@withContext null
 
             decodeSampledBitmap(downloaded, maxEdge)?.also { bmp ->

@@ -321,8 +321,9 @@ class OpenAIAdapter @Inject constructor(
             stream_options = if (stream) StreamOptions(include_usage = true) else null,
             prompt_cache_key = if (chatCacheKeyEnabled) logSessionId else null,
             service_tier = "fast".takeIf { fastMode },
-            max_tokens = maxOutputTokens?.takeIf { it > 0 && !isOpenAIOfficialModel(model) },
-            max_completion_tokens = maxOutputTokens?.takeIf { it > 0 && isOpenAIOfficialModel(model) }
+            // 字段按端点主机选（见 usesMaxCompletionTokens），不按模型名误判第三方端点。
+            max_tokens = maxOutputTokens?.takeIf { it > 0 && !usesMaxCompletionTokens(baseUrl, model) },
+            max_completion_tokens = maxOutputTokens?.takeIf { it > 0 && usesMaxCompletionTokens(baseUrl, model) }
         )
     }
 

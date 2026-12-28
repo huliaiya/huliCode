@@ -196,19 +196,29 @@ internal object ReasoningCapabilityTables {
     // region Gemini
 
     private fun forGemini(model: String): ReasoningCapability {
-        val id = model.lowercase().substringAfterLast('/')
-        if (!id.contains("gemini") && !id.contains("gemma")) {
+        val id = model.trim().lowercase().substringAfterLast('/')
+        // 锚定家族与版本段：含 gemini 字样的第三方模型名（my-gemini-clone-2.5）、
+        // gemini-10 / gemini-2.50 这类版本都不能靠子串误判成官方世代。
+        val version = Regex("""^gemini-(\d+)(?:\.(\d+))?(?=[-.:]|$)""").find(id)
+        if (version == null && !id.startsWith("gemma-") && id != "gemma") {
             return fallbackForProtocol(ReasoningProtocol.GEMINI)
         }
+        if (id.startsWith("gemma")) {
+            // Gemma 无 thinkingLevel 档位，只有内置思考。
+            return ReasoningCapability(source = Source.UNKNOWN)
+        }
+        val major = version!!.groupValues[1].toIntOrNull() ?: return fallbackForProtocol(ReasoningProtocol.GEMINI)
+        val minor = version.groupValues[2].toIntOrNull() ?: 0
+        val segments = id.split('-', ':', '.')
 
         // 1.x / 2.0 没有思考控制（2.0 Flash 的思考不可调）。
-        if (id.contains("gemini-1") || id.contains("gemini-2.0")) {
+        if (major == 1 || (major == 2 && minor == 0)) {
             return ReasoningCapability(source = Source.UNKNOWN)
         }
 
-        // 2.5 及更早：thinkingBudget 预算型。只有 Flash / Flash-Lite 能用 0 关闭。
-        if (id.contains("gemini-2.5")) {
-            val isPro = id.contains("pro")
+        // 2.5：thinkingBudget 预算型。只有 Flash / Flash-Lite 能用 0 关闭。
+        if (major == 2 && minor == 5) {
+            val isPro = "pro" in segments
             val (min, max) = when {
                 isPro -> 128 to 32768
                 id.contains("flash-lite") -> 512 to 24576
@@ -226,9 +236,11 @@ internal object ReasoningCapabilityTables {
         }
 
         // Gemini 3 / 4：thinkingLevel 档位型，全部不能完全关闭。
-        val isFlash = id.contains("flash")
-        val isImage = id.contains("image")
-        val noMinimal = id.contains("3.7-flash") || id.contains("3.8-flash")
+        // 2.x 其它小版本（2.1 等未知世代）走协议保守兜底，不套 3 系档位。
+        if (major < 3) return fallbackForProtocol(ReasoningProtocol.GEMINI)
+        val isFlash = "flash" in segments
+        val isImage = "image" in segments
+        val noMinimal = isFlash && major == 3 && minor >= 7
         val levels = when {
             isImage -> listOf(ReasoningEffort.MINIMAL, ReasoningEffort.HIGH)
             !isFlash -> listOf(ReasoningEffort.LOW, ReasoningEffort.MEDIUM, ReasoningEffort.HIGH)
@@ -237,10 +249,6 @@ internal object ReasoningCapabilityTables {
                 ReasoningEffort.MINIMAL, ReasoningEffort.LOW,
                 ReasoningEffort.MEDIUM, ReasoningEffort.HIGH
             )
-        }
-        if (id.contains("gemma")) {
-            // Gemma 无 thinkingLevel 档位，只有内置思考。
-            return ReasoningCapability(source = Source.UNKNOWN)
         }
         return ReasoningCapability(
             levels = levels,

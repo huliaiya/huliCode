@@ -200,7 +200,7 @@ class ResponsesPayloadTest {
     }
 
     @Test
-    fun orphan_tool_result_is_dropped() {
+    fun orphan_tool_result_is_preserved_as_user_text() {
         val items = buildResponsesInput(
             systemPrompt = "",
             systemRole = "system",
@@ -209,8 +209,11 @@ class ResponsesPayloadTest {
                 AgentMessage.UserMessage(id = "u1", content = "hi")
             )
         )
-        assertEquals(1, items.size)
+        // 不发 function_call_output，但结果文本保留为用户消息
+        assertEquals(2, items.size)
         assertEquals("user", items[0]["role"])
+        assertTrue(items[0].toString().contains("body"))
+        assertEquals("user", items[1]["role"])
     }
 
     @Test

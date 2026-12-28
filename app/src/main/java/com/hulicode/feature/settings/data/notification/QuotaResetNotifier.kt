@@ -259,7 +259,8 @@ object QuotaResetNotifier {
         plan: QuotaResetNotifyPolicy.Plan,
         nowMs: Long,
         workPolicy: ExistingWorkPolicy,
-        verified: Boolean = false
+        verified: Boolean = false,
+        accountToken: String? = null
     ) {
         when (plan.action) {
             QuotaResetNotifyPolicy.Action.DISABLED -> cancel(context)
@@ -275,7 +276,7 @@ object QuotaResetNotifier {
                     enqueueDueCheck(context, resetAtMs)
                     return
                 }
-                if (!notifyNow(context, store, resetAtMs)) {
+                if (!notifyNow(context, store, resetAtMs, accountToken)) {
                     store.setPendingMissedResetAtMs(resetAtMs)
                 }
                 plan.scheduleAtMs?.let { schedule(context, store, it, nowMs, workPolicy) }
@@ -341,7 +342,8 @@ object QuotaResetNotifier {
     internal fun notifyNow(
         context: Context,
         store: QuotaResetNotificationStore,
-        resetAtMs: Long
+        resetAtMs: Long,
+        accountToken: String? = null
     ): Boolean {
         if (store.lastNotifiedResetAtMs() >= resetAtMs) return true
         ensureChannel(context)
@@ -355,7 +357,7 @@ object QuotaResetNotifier {
             return false
         }
         val title = context.getString(R.string.huli_quota_reset_notification_title)
-        val quota = HuliAccountProfileStore(context).load()?.quota
+        val quota = HuliAccountProfileStore(context).load(accountToken)?.quota
         val body = when (
             QuotaResetNotifyPolicy.bodyKind(
                 quota?.dailyLimit ?: 0,
@@ -478,18 +480,24 @@ class QuotaResetWorker @AssistedInject constructor(
         val store = QuotaResetNotificationStore(context)
         val resetAtMs = QuotaResetNotifier.resetAtFromInput(this)
         if (resetAtMs <= 0) return Result.success()
-        if (!store.isEnabled() || HuliAccountProfileStore(context).load() == null) {
+        if (!store.isEnabled()) {
             QuotaResetNotifier.cancel(context)
             return Result.success()
         }
         // 删供应商/清令牌后不通知：本地资料缓存可能还留着，以供应商表为准复查
         // （删除路径已主动取消排程，这里兜住备份还原等绕过仓库的路径）。
+        // profile 校验必须带当前 token：旧账号缓存（或无 hash 的旧 profile）
+        // 不能冒充当前账号触发通知。
         val accountToken = aiProviderDao.getAllProvidersOnce()
             .firstOrNull { provider ->
                 isHuliGatewayProviderIdentity(provider.id, provider.baseUrl) &&
                     KeystoreCipher.decryptString(provider.apiKey).isNotBlank()
             }
             ?.let { KeystoreCipher.decryptString(it.apiKey) }
+        // profile 与当前 token 不匹配（旧账号缓存/无 hash 旧 profile）时
+        // 不直接取消：下方服务端校验成功后 save 会以当前 token 重建；
+        // 校验失败/离线时 notifyNow 带 token 读取拿到 null，正文走通用版，
+        // 绝不展示旧账号额度。
         if (accountToken == null) {
             HuliAccountProfileStore(context).clear()
             QuotaResetNotifier.cancel(context)
@@ -527,7 +535,8 @@ class QuotaResetWorker @AssistedInject constructor(
             lastNotifiedResetAtMs = store.lastNotifiedResetAtMs()
         )
         QuotaResetNotifier.applyPlan(
-            context, store, plan, now, ExistingWorkPolicy.APPEND_OR_REPLACE, verified = true
+            context, store, plan, now, ExistingWorkPolicy.APPEND_OR_REPLACE,
+            verified = true, accountToken = accountToken
         )
         return Result.success()
     }

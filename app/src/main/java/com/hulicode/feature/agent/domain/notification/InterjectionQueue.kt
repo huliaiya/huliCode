@@ -58,8 +58,20 @@ class InterjectionQueue @Inject constructor() {
      * 停止前开始入队但锁外生成序号的插话不会拿到水位之后的新序号复活已停运行。 */
     fun enqueue(sessionId: String, item: AgentInterjection): Long = synchronized(lock) {
         val seq = seqGenerator.incrementAndGet()
-        queue.getOrPut(sessionId) { mutableListOf() }.add(item.copy(seq = seq))
+        val list = queue.getOrPut(sessionId) { mutableListOf() }
+        list.add(item.copy(seq = seq))
+        // 上限防无界增长（桥接/插件可高频注入插话撑爆内存）：每会话
+        // 最多保留最近 MAX_PER_SESSION 条、总字符封顶，超限丢最旧。
+        while (list.size > MAX_PER_SESSION) list.removeAt(0)
+        while (list.size > 1 &&
+            list.sumOf { it.message.length + it.modelMessage.length } > MAX_TOTAL_CHARS
+        ) list.removeAt(0)
         seq
+    }
+
+    private companion object {
+        const val MAX_PER_SESSION = 64
+        const val MAX_TOTAL_CHARS = 2_000_000
     }
 
     private fun watermarkLocked(sessionId: String): Long =
@@ -120,6 +132,7 @@ class InterjectionQueue @Inject constructor() {
             if (live.isEmpty()) return
             val list = queue.getOrPut(sessionId) { mutableListOf() }
             list.addAll(0, live)
+            while (list.size > MAX_PER_SESSION) list.removeAt(list.lastIndex)
         }
     }
 

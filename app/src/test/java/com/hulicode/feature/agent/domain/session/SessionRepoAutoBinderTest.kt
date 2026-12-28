@@ -124,4 +124,26 @@ class SessionRepoAutoBinderTest {
         assertEquals("$hostRoot/only", binder.bindExistingIfUnique("s1", hostRoot))
         coVerify(exactly = 1) { useCase.updateRepoBinding("s1", "$hostRoot/only", false) }
     }
+
+    @Test
+    fun `pending 过期与跨会话归因收紧`() {
+        assertTrue(RepoAutoBindScan.isPendingExpired(0L, 31L * 60 * 1000, 30L * 60 * 1000))
+        org.junit.Assert.assertFalse(
+            RepoAutoBindScan.isPendingExpired(0L, 29L * 60 * 1000, 30L * 60 * 1000)
+        )
+        // 工作区内新增优先，只认工作区内。
+        assertEquals(
+            listOf("$hostRoot/a"),
+            RepoAutoBindScan.attributeAdded(listOf("$hostRoot/a", "/tmp/b"), hostRoot)
+        )
+        // 工作区外单个新增可归因，多个无法归因不绑。
+        assertEquals(
+            listOf("/tmp/b"),
+            RepoAutoBindScan.attributeAdded(listOf("/tmp/b"), hostRoot)
+        )
+        assertEquals(
+            emptyList<String>(),
+            RepoAutoBindScan.attributeAdded(listOf("/tmp/b", "/tmp/c"), hostRoot)
+        )
+    }
 }

@@ -989,6 +989,46 @@ object BackupSecurity {
     }
 
     /**
+     * 工作区相对路径是否为 git 历史对象（任意层级仓库的 `.git/objects/**`，
+     * 含 pack 与子模块 objects）：历史里可能有已删除文件中的密钥，
+     * loose 对象是 zlib 压缩、pack 是 delta 编码，逐字节内容扫描证明不了
+     * 无密钥。明文备份遇到 git 历史一律拒绝（要求设口令加密），
+     * 加密备份不受影响。
+     */
+    fun isGitHistoryPath(parts: List<String>): Boolean {
+        for (i in parts.indices) {
+            if (parts[i] == ".git" && parts.getOrNull(i + 1) == "objects" &&
+                parts.size > i + 2
+            ) return true
+            // 子模块 gitdir：.git/modules/<name>/objects/**
+            if (parts[i] == "modules" && parts.getOrNull(i + 2) == "objects" &&
+                parts.size > i + 3 && parts.getOrNull(i - 1) == ".git"
+            ) return true
+        }
+        return false
+    }
+
+    private val BARE_SECRET_PATTERNS = listOf(
+        // 中文/口语形态的裸密码：密码：xxx、口令是 xxx、password is xxx。
+        Regex("(?i)(?:密码|口令|密钥|令牌|password|passwd|pwd|secret|token)\\s*(?:是|为|:|：|=)\\s*\\S{4,}"),
+        // 连接串形态：scheme://user:pass@host（LogRedactor 只覆盖 http/https）。
+        Regex("(?i)\\b(?:postgres(?:ql)?|mysql|mongodb(?:\\+srv)?|redis|amqp|ftp|ssh)://[^\\s/@:]+:[^\\s/@]+@"),
+        // AWS secret access key 形态：40 字符 base64 且邻近 aws 关键词。
+        Regex("(?i)aws[^\\n]{0,40}[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])"),
+        // 私钥头（无完整 PEM 块时 LogRedactor 的整块正则不命中）。
+        Regex("-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----")
+    )
+
+    /**
+     * 文本是否含明文秘密：已知令牌形态（LogRedactor）+ 裸密码启发式。
+     * 裸高熵/无上下文的短密码在原理上无法可靠识别，残留靠明文备份
+     * 本身要求可信位置兜底；这里堵住可识别的常见形态。
+     */
+    fun containsPlaintextSecret(text: String): Boolean =
+        com.hulicode.core.util.LogRedactor.redactInlineSecrets(text) != text ||
+            BARE_SECRET_PATTERNS.any { it.containsMatchIn(text) }
+
+    /**
      * 净化 `.git/config`：远程 URL 的 userinfo/令牌剥离（明文与自动备份
      * 不得带 token），可执行命令的键整段丢弃（core.hooksPath/fsmonitor/
      * sshCommand/gitProxy/pager、credential.helper、include.path、

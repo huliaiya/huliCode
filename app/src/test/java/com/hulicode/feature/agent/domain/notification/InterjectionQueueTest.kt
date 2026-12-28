@@ -115,4 +115,13 @@ class InterjectionQueueTest {
         assertEquals(listOf("停止后"), claimed.map { it.message })
         assertEquals(listOf("停止前"), queue.peek("s1").map { it.message })
     }
+
+    @Test
+    fun `插话队列有上限丢最旧`() {
+        val queue = InterjectionQueue()
+        repeat(100) { queue.enqueue("s1", AgentInterjection(message = "m$it")) }
+        assertEquals(64, queue.pendingCount("s1"))
+        assertEquals("m36", queue.peek("s1").first().message)
+        assertEquals("m99", queue.peek("s1").last().message)
+    }
 }

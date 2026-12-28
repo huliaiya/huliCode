@@ -39,6 +39,9 @@ object ProviderPresetLibrary {
     const val PROVIDERS_ASSET_FILE_NAME = "providers.json"
     const val REMOTE_PROVIDERS_PATH = "data/providers.json"
 
+    /** 远程预设条数上限（与仓库数据校验一致）。 */
+    private const val MAX_PRESETS = 20
+
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
@@ -47,21 +50,61 @@ object ProviderPresetLibrary {
     @Volatile
     private var lastRefreshAttemptMs = 0L
 
-    private fun sanitize(list: List<ProviderPreset>): List<ProviderPreset> = list.mapNotNull { p ->
-        val type = p.type.uppercase()
-        if (type !in setOf("OPENAI", "ANTHROPIC", "GEMINI")) return@mapNotNull null
-        val base = runCatching { java.net.URI(p.baseUrl.trim()) }.getOrNull() ?: return@mapNotNull null
-        if (base.scheme != "https" || base.host.isNullOrBlank() || base.userInfo != null) return@mapNotNull null
-        val site = p.websiteUrl?.let { raw ->
-            val u = runCatching { java.net.URI(raw.trim()) }.getOrNull()
-            val q = u?.rawQuery.orEmpty().lowercase()
-            if (u == null || u.scheme != "https" || u.host.isNullOrBlank() || u.userInfo != null ||
-                listOf("authkey=", "token=", "api_key=", "apikey=", "secret=", "password=").any { it in q }) null else raw.trim()
+    /**
+     * 远程预设运行时钉扎（与 scripts/check-data-files.py 同口径）：镜像/CDN 内容不可信，
+     * 已知 id 的 baseUrl 主机必须命中钉扎表，未知 id 一律丢弃——新增预设须随 App
+     * 版本更新钉扎表，不能靠远程数据悄悄塞一个把 Key 发往陌生主机的「推荐」供应商。
+     * websiteUrl 同样只放行白名单主机。无签名基础设施时这是能落地的最强校验；
+     * 签名（仓库侧私钥签 data 文件、App 内置公钥验签）仍待补。
+     */
+    internal val PINNED_PROVIDER_HOSTS: Map<String, Set<String>> =
+        mapOf("hulicode" to setOf("aiapi.huliaiya.icu"))
+    private val ALLOWED_WEBSITE_HOSTS = setOf("qun.qq.com")
+    private val ID_PATTERN = Regex("^[a-z0-9][a-z0-9_-]*$")
+
+    internal fun sanitize(list: List<ProviderPreset>): List<ProviderPreset> {
+        val seenIds = mutableSetOf<String>()
+        return list.take(MAX_PRESETS).mapNotNull { p ->
+            val id = p.id.trim().lowercase()
+            if (!ID_PATTERN.matches(id) || !seenIds.add(id)) return@mapNotNull null
+            val pinnedHosts = PINNED_PROVIDER_HOSTS[id] ?: return@mapNotNull null
+            val type = p.type.uppercase()
+            if (type !in setOf("OPENAI", "ANTHROPIC", "GEMINI")) return@mapNotNull null
+            val base = runCatching { java.net.URI(p.baseUrl.trim()) }.getOrNull() ?: return@mapNotNull null
+            if (base.scheme != "https" || base.host?.lowercase() !in pinnedHosts ||
+                base.userInfo != null || base.rawQuery != null || base.rawFragment != null
+            ) return@mapNotNull null
+            val name = p.name.filter { !it.isISOControl() }.trim().take(80)
+            if (name.isEmpty()) return@mapNotNull null
+            val site = p.websiteUrl?.let { raw ->
+                val u = runCatching { java.net.URI(raw.trim()) }.getOrNull()
+                val q = u?.rawQuery.orEmpty().lowercase()
+                if (u == null || u.scheme != "https" || u.host?.lowercase() !in ALLOWED_WEBSITE_HOSTS ||
+                    u.userInfo != null ||
+                    listOf("authkey=", "token=", "api_key=", "apikey=", "secret=", "password=").any { it in q }
+                ) null else raw.trim()
+            }
+            p.copy(
+                id = id, type = type, baseUrl = p.baseUrl.trim(), websiteUrl = site,
+                name = name,
+                badge = p.badge?.filter { !it.isISOControl() }?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
+                models = p.models.map { it.trim() }
+                    .filter { it.isNotEmpty() && it.length <= 512 && it.none { c -> c.isISOControl() } }
+                    .distinct().take(256),
+                tags = p.tags.map { it.filter { c -> !c.isISOControl() }.trim().take(40) }
+                    .filter { it.isNotEmpty() }.take(8)
+            )
         }
-        p.copy(type = type, baseUrl = p.baseUrl.trim(), websiteUrl = site,
-            name = p.name.filter { !it.isISOControl() }.take(80),
-            models = p.models.map { it.trim() }.filter { it.isNotEmpty() && it.length <= 512 && it.none { c -> c.isISOControl() } }.distinct().take(256),
-            tags = p.tags.map { it.filter { c -> !c.isISOControl() }.take(40) }.take(8))
+    }
+
+    /** 解析 + 清洗 + 排序；清洗后为空返回空表，调用方必须回退 assets、不得缓存空结果。 */
+    internal fun parseAndSanitize(content: String): List<ProviderPreset> {
+        val parsed = runCatching { json.decodeFromString<List<ProviderPreset>>(content) }.getOrNull()
+            ?: return emptyList()
+        return sanitize(parsed).sortedWith(
+            compareByDescending<ProviderPreset> { it.isRecommended }
+                .thenBy { it.name.lowercase() }
+        )
     }
 
     /**
@@ -85,14 +128,10 @@ object ProviderPresetLibrary {
         }
 
         if (!remoteContent.isNullOrBlank()) {
-            val parsedRemote = runCatching {
-                json.decodeFromString<List<ProviderPreset>>(remoteContent)
-            }.getOrNull()
-            if (!parsedRemote.isNullOrEmpty()) {
-                val sorted = sanitize(parsedRemote).sortedWith(
-                    compareByDescending<ProviderPreset> { it.isRecommended }
-                        .thenBy { it.name.lowercase() }
-                )
+            // 清洗后为空（镜像投毒/格式漂移）绝不写缓存：否则公益站卡片永久消失
+            // 且 loadOfficial 拿空表不再回退 assets。保留旧缓存/走 assets 兜底。
+            val sorted = parseAndSanitize(remoteContent)
+            if (sorted.isNotEmpty()) {
                 cached = sorted
             }
         }
@@ -104,19 +143,14 @@ object ProviderPresetLibrary {
      * 纯本地 IO，绝对不发任何网络请求，秒级返回。
      */
     fun loadOfficial(context: Context): List<ProviderPreset> {
-        cached?.let { return it }
+        cached?.takeIf { it.isNotEmpty() }?.let { return it }
 
-        // 1. 尝试直接读取本地磁盘缓存文件（由 RepoDataFetcher 写入）
+        // 1. 尝试直接读取本地磁盘缓存文件（由 RepoDataFetcher 写入）；
+        //    清洗后为空视为缓存已被毒化，继续回退 assets，不缓存空表。
         val diskContent = RepoDataFetcher(context).readLocalCache(REMOTE_PROVIDERS_PATH)
         if (!diskContent.isNullOrBlank()) {
-            val parsed = runCatching {
-                json.decodeFromString<List<ProviderPreset>>(diskContent)
-            }.getOrNull()
-            if (!parsed.isNullOrEmpty()) {
-                val sorted = sanitize(parsed).sortedWith(
-                    compareByDescending<ProviderPreset> { it.isRecommended }
-                        .thenBy { it.name.lowercase() }
-                )
+            val sorted = parseAndSanitize(diskContent)
+            if (sorted.isNotEmpty()) {
                 cached = sorted
                 return sorted
             }
@@ -124,16 +158,12 @@ object ProviderPresetLibrary {
 
         // 2. 兜底读取内置 assets（必定存在，必定瞬间返回）
         val fallback = loadFromAssets(context)
-        cached = fallback
+        if (fallback.isNotEmpty()) cached = fallback
         return fallback
     }
 
     private fun loadFromAssets(context: Context): List<ProviderPreset> = runCatching {
         val text = context.assets.open(PROVIDERS_ASSET_FILE_NAME).bufferedReader().use { it.readText() }
-        val list = json.decodeFromString<List<ProviderPreset>>(text)
-        sanitize(list).sortedWith(
-            compareByDescending<ProviderPreset> { it.isRecommended }
-                .thenBy { it.name.lowercase() }
-        )
+        parseAndSanitize(text)
     }.getOrDefault(emptyList())
 }

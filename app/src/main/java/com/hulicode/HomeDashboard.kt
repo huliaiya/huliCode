@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -78,31 +79,46 @@ internal fun HomeQuotaCard(settingsViewModel: SettingsViewModel) {
     val store = remember(context) { HuliAccountProfileStore(context) }
     val client = remember { HuliGatewayClient() }
     var quota by remember { mutableStateOf<HuliGatewayQuota?>(null) }
+    var quotaLoadFailed by remember { mutableStateOf(false) }
     var resumeTick by remember { mutableStateOf(0) }
     LifecycleResumeEffect(Unit) { resumeTick++; onPauseOrDispose { } }
     LaunchedEffect(token, resumeTick) {
         if (token == null) {
             quota = null
+            quotaLoadFailed = false
             return@LaunchedEffect
         }
         // 先展示本机缓存，再刷新；me() 有 60 秒缓存，与账号入口共用不会重复打网关。
         quota = store.load(token)?.quota
-        if (!client.isConfigured) return@LaunchedEffect
+        quotaLoadFailed = false
+        if (!client.isConfigured) {
+            // 无缓存又无法刷新时不能永久停在「正在读取」。
+            quotaLoadFailed = quota == null
+            return@LaunchedEffect
+        }
         try {
             val me = client.me(token)
             store.save(me.account, me.quota, token)
             quota = me.quota
+            quotaLoadFailed = false
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // 网络波动保留缓存额度展示，不把已登录误报成未登录。
+            // 网络波动保留缓存额度展示，不把已登录误报成未登录；
+            // 无缓存时明确显示读取失败（回首页 resume 会重试），不停在 loading。
+            quotaLoadFailed = quota == null
         }
     }
     DashboardCard(title = stringResource(R.string.home_quota_title)) {
         val current = quota
         when {
             token == null -> DashboardLine(stringResource(R.string.home_quota_login_hint))
-            current == null -> DashboardLine(stringResource(R.string.home_quota_loading))
+            current == null -> DashboardLine(
+                stringResource(
+                    if (quotaLoadFailed) R.string.home_quota_unavailable
+                    else R.string.home_quota_loading
+                )
+            )
             else -> {
                 if (current.dailyLimit > 0) {
                     QuotaRow(
@@ -174,6 +190,21 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
         executionMode == ExecutionMode.REMOTE_SSH
     val remoteStats by hiltViewModel<RemoteSystemStatsViewModel>().stats.collectAsStateWithLifecycle()
     val localStats = rememberLocalSystemStats(enabled = !isSsh)
+    // 本地容器真实安装状态：此前绿点无条件亮、文案恒「本地容器」，未安装/已重置也显示就绪。
+    var containerInstalled by remember(activeProfileId, activeBackend.id) {
+        mutableStateOf<Boolean?>(null)
+    }
+    var containerResumeTick by remember { mutableStateOf(0) }
+    LifecycleResumeEffect(Unit) { containerResumeTick++; onPauseOrDispose { } }
+    LaunchedEffect(isSsh, activeProfileId, activeBackend.id, containerResumeTick) {
+        if (isSsh) {
+            containerInstalled = null
+            return@LaunchedEffect
+        }
+        containerInstalled = withContext(Dispatchers.IO) {
+            settingsViewModel.isActiveContainerInstalled()
+        }
+    }
 
     DashboardCard(
         title = stringResource(
@@ -202,10 +233,22 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
         } else {
             val profileName = profiles.firstOrNull { it.id == activeProfileId }?.name
                 ?.takeIf { it.isNotBlank() } ?: activeBackend.displayName
+            val isBuiltinLocal = activeBackend.id ==
+                ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
             StatusLine(
                 label = profileName,
-                value = stringResource(R.string.home_container_ready),
-                ok = true
+                value = stringResource(
+                    when {
+                        !isBuiltinLocal -> R.string.home_container_unknown
+                        containerInstalled == null -> R.string.home_container_checking
+                        containerInstalled == true -> R.string.home_container_ready
+                        else -> R.string.home_container_not_installed
+                    }
+                ),
+                ok = when {
+                    !isBuiltinLocal || containerInstalled == null -> null
+                    else -> containerInstalled
+                }
             )
             val stats = localStats
             when {
@@ -265,6 +308,7 @@ internal fun HomeRecentSessionsCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable { onOpenSession(session.id) }
                         .padding(vertical = Spacing.xs),
@@ -299,7 +343,7 @@ internal fun selectRecentSessions(sessions: List<ChatSession>): List<ChatSession
         .take(3)
 
 /**
- * 本地容器与宿主同机：逐项采样 CPU/内存/负载，首页可见期间每 2 秒刷新。
+ * 本地容器与宿主同机：逐项采样 CPU/内存/负载，首页可见且前台期间每 5 秒刷新。
  *
  * 部分机型限制普通应用读 /proc/stat、/proc/loadavg，旧实现任一文件读不到
  * 就整轮丢弃且三项齐全才显示，于是永久停在「正在采样」。现在逐文件独立读，
@@ -310,7 +354,15 @@ internal fun selectRecentSessions(sessions: List<ChatSession>): List<ChatSession
 private fun rememberLocalSystemStats(enabled: Boolean): LocalSystemStats? {
     val context = LocalContext.current
     var stats by remember { mutableStateOf<LocalSystemStats?>(null) }
-    LaunchedEffect(enabled) {
+    // 首页不可见（切 tab/退后台）时暂停采样省电：此前 LaunchedEffect 在组合中
+    // 每 2 秒全量扫 /proc，页面不在前台也持续耗电。
+    var resumed by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    LaunchedEffect(enabled, resumed) {
+        if (!resumed) return@LaunchedEffect
         if (!enabled) {
             stats = null
             return@LaunchedEffect
@@ -343,7 +395,8 @@ private fun rememberLocalSystemStats(enabled: Boolean): LocalSystemStats? {
             // 首轮 CPU 还没有差值：先把内存/负载显示出来，短等一轮补 CPU，
             // 不让整卡停在采样提示。
             stats = LocalSystemStats(load1, memory, cpuPercent)
-            delay(if (first && cpuPercent == null) 500L else 2_000L)
+            // 5 秒一轮足够看趋势；2 秒全量采样对电量不友好。
+            delay(if (first && cpuPercent == null) 500L else 5_000L)
             first = false
         }
     }
@@ -362,13 +415,26 @@ private data class LocalSnapshot(
 )
 
 private fun readLocalSnapshot(context: Context): LocalSnapshot {
-    fun read(path: String): String? = runCatching { File(path).readText() }.getOrNull()
+    // 只读需要的行并有界：/proc/stat、meminfo 整文件读入每轮都浪费 IO。
+    fun readLines(path: String, maxLines: Int): String? = runCatching {
+        File(path).bufferedReader().use { reader ->
+            buildString {
+                repeat(maxLines) {
+                    val line = reader.readLine() ?: return@buildString
+                    appendLine(line)
+                }
+            }
+        }
+    }.getOrNull()
+    val stat = readLines("/proc/stat", 1)
     return LocalSnapshot(
-        loadavg = read("/proc/loadavg"),
-        meminfo = read("/proc/meminfo"),
-        stat = read("/proc/stat"),
+        loadavg = readLines("/proc/loadavg", 1),
+        // MemTotal/MemAvailable/MemFree/Buffers/Cached 都在前几行。
+        meminfo = readLines("/proc/meminfo", 8),
+        stat = stat,
         memoryUsedPercent = activityManagerMemoryPercent(context),
-        processCpuTicks = ownUidCpuTicks(),
+        // 系统 CPU 可读时不扫全部 /proc/<pid>（最耗电的一步），仅作兜底。
+        processCpuTicks = if (stat?.startsWith("cpu ") == true) null else ownUidCpuTicks(),
         elapsedMs = SystemClock.elapsedRealtime()
     )
 }
@@ -469,7 +535,7 @@ private fun DashboardLine(text: String) {
 }
 
 @Composable
-private fun StatusLine(label: String, value: String, ok: Boolean) {
+private fun StatusLine(label: String, value: String, ok: Boolean?) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -479,8 +545,11 @@ private fun StatusLine(label: String, value: String, ok: Boolean) {
                 .size(10.dp)
                 .clip(CircleShape)
                 .background(
-                    if (ok) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.error
+                    when (ok) {
+                        true -> MaterialTheme.colorScheme.primary
+                        false -> MaterialTheme.colorScheme.error
+                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
         )
         Spacer(Modifier.size(Spacing.sm))

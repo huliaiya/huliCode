@@ -674,7 +674,7 @@ fun AppNavigation(
       // 一帧清零会让内容先跳一截再被键盘顶起。录入层仍保持挂载（见上）。
       val bottomClearance by animateDpAsState(
           targetValue = if (showBottomBar) {
-              floatingBottomBarClearance(navigationBarInset)
+              floatingBottomBarClearance(navigationBarInset, density.fontScale)
           } else {
               0.dp
           },

@@ -611,4 +611,22 @@ class BackupSecurityTest {
         assertFalse(redacted.memoryFiles.single().content.contains(secret))
         assertTrue(redacted.memoryFiles.single().content.contains("普通内容"))
     }
+
+    @Test
+    fun gitHistoryPathAndBareSecretHeuristics() {
+        assertTrue(BackupSecurity.isGitHistoryPath(listOf(".git", "objects", "ab", "cdef")))
+        assertTrue(BackupSecurity.isGitHistoryPath(listOf(".git", "objects", "pack", "pack-1.pack")))
+        assertTrue(BackupSecurity.isGitHistoryPath(listOf("sub", ".git", "objects", "ab", "cd")))
+        assertTrue(
+            BackupSecurity.isGitHistoryPath(
+                listOf(".git", "modules", "sub", "objects", "ab", "cd")
+            )
+        )
+        assertFalse(BackupSecurity.isGitHistoryPath(listOf(".git", "config")))
+        assertFalse(BackupSecurity.isGitHistoryPath(listOf("src", "objects", "a.kt")))
+        assertTrue(BackupSecurity.containsPlaintextSecret("数据库密码：hunter2secret"))
+        assertTrue(BackupSecurity.containsPlaintextSecret("postgres://user:pass123@db.example.com/app"))
+        assertTrue(BackupSecurity.containsPlaintextSecret("-----BEGIN PRIVATE KEY-----"))
+        assertFalse(BackupSecurity.containsPlaintextSecret("普通说明文字，没有秘密"))
+    }
 }

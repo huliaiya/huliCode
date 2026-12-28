@@ -743,8 +743,14 @@ class AnthropicAdapter @Inject constructor(
                             )
                         )
                     }
-                    if (message.content.isNotEmpty()) {
-                        contentBlocks.add(AnthropicContentBlock(type = "text", text = message.content))
+                    val unpairedNote = unpairedToolCallNote(
+                        message.toolCalls.distinctBy { it.id }
+                            .filter { call -> paired.none { it.first.id == call.id } }
+                    )
+                    val bodyText = listOf(message.content, unpairedNote.orEmpty())
+                        .filter { it.isNotEmpty() }.joinToString("\n")
+                    if (bodyText.isNotEmpty()) {
+                        contentBlocks.add(AnthropicContentBlock(type = "text", text = bodyText))
                     }
                     message.images.forEach { contentBlocks.add(it.toAnthropicImageBlock()) }
                     for ((call, _) in paired) {
@@ -760,7 +766,7 @@ class AnthropicAdapter @Inject constructor(
                         )
                     }
                     // 只有 thinking、没有正文与已配对调用的轮次不发：孤立 thinking 块会被拒。
-                    val hasBody = message.content.isNotEmpty() || paired.isNotEmpty() || message.images.isNotEmpty()
+                    val hasBody = bodyText.isNotEmpty() || paired.isNotEmpty() || message.images.isNotEmpty()
                     if (contentBlocks.isNotEmpty() && hasBody) {
                         addMessage("assistant", contentBlocks, message.id)
                     }
@@ -790,8 +796,18 @@ class AnthropicAdapter @Inject constructor(
                         addMessage("user", resultBlocks, paired.first().second.id)
                     }
                 }
-                // 未被任何 assistant 吸附的孤立结果直接丢弃。
-                is AgentMessage.ToolResultMessage -> consumed[i] = true
+                // 未被任何 assistant 吸附的孤立结果转用户文本保留，不静默丢弃。
+                is AgentMessage.ToolResultMessage -> {
+                    consumed[i] = true
+                    val modelText = message.modelResult
+                        ?: modelToolResultText(message.toolName, message.result)
+                        ?: message.result
+                    addMessage(
+                        "user",
+                        orphanToolResultText(message.toolName, modelText),
+                        message.id
+                    )
+                }
             }
         }
 

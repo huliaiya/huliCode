@@ -267,11 +267,11 @@ object HostPrivateDir {
         if (Files.isSymbolicLink(dest.toPath()) || (dest.exists() && !dest.isFile)) {
             deleteRecursivelyNoFollow(dest)
         }
-        // 大 bin/lib 每启动全量 hash + 整文件读入内存开销大：大小+mtime
-        // 一致直接视为相同（镜像后把 dest mtime 对齐 source），否则才 hash；
-        // 复制走流式临时文件，不整文件进内存。
+        // 一律 hash 比对（流式，不整文件进内存）：此前大小+mtime 一致即
+        // 视为相同，容器把副本改成同大小并回拨 mtime 后篡改可跨启动
+        // 持久化，镜像永远不覆盖。
         val same = dest.isFile && dest.length() == source.length() &&
-            (dest.lastModified() == source.lastModified() || sha256(dest) == sha256(source))
+            sha256(dest) == sha256(source)
         if (!same) {
             dest.parentFile?.mkdirs()
             copyStreamingAtomically(source, dest)

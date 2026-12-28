@@ -33,9 +33,10 @@ class BuiltInSafeCommandsTest {
         assertTrue(safe("git status"))
         assertTrue(safe("git status -s"))
         assertTrue(safe("git log --oneline -5"))
-        assertTrue(safe("git diff HEAD~1"))
-        assertTrue(safe("git show abc1234"))
-        assertTrue(safe("git blame src/Main.kt"))
+        assertTrue(safe("git diff --stat"))
+        assertTrue(safe("git diff --name-only HEAD~1"))
+        assertTrue(safe("git show --stat abc1234"))
+        assertTrue(safe("git log --stat -3"))
         assertTrue(safe("git rev-parse HEAD"))
         assertTrue(safe("git ls-files"))
         assertTrue(safe("git config --get user.name"))
@@ -130,5 +131,30 @@ class BuiltInSafeCommandsTest {
     fun leadingFlagOnGit_isNotSafe() {
         // git --version 不匹配任何只读子命令前缀 → 不内置放行（无害但不在白名单，弹窗一次）。
         assertFalse(safe("git --version"))
+    }
+
+    @Test
+    fun gitHistoryContentForms_areNotSafe() {
+        // 历史内容形态可读曾提交又删除的密钥，一律弹窗。
+        assertFalse(safe("git diff"))
+        assertFalse(safe("git diff HEAD~1"))
+        assertFalse(safe("git diff --cached"))
+        assertFalse(safe("git show"))
+        assertFalse(safe("git show abc1234"))
+        assertFalse(safe("git show HEAD:.env"))
+        assertFalse(safe("git show abc1234:config.txt"))
+        assertFalse(safe("git blame src/Main.kt"))
+        assertFalse(safe("git log --patch-with-stat"))
+        assertFalse(safe("git log --patch-with-raw -1"))
+        assertFalse(safe("git log -U3"))
+        assertFalse(safe("git log --word-diff"))
+        assertFalse(safe("git log -Ssecret"))
+        assertFalse(safe("git log --grep=password"))
+        assertFalse(safe("git diff --stat -p"))
+        assertFalse(safe("git config --get http.https://example.com.extraheader"))
+        // 元数据形态仍自动放行。
+        assertTrue(safe("git log --oneline -5"))
+        assertTrue(safe("git diff --name-status"))
+        assertTrue(safe("git show --name-only abc1234"))
     }
 }

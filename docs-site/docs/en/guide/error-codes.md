@@ -4,7 +4,7 @@ First check whether the error is in a **chat bubble** or a **tool card**. Chat-b
 
 ## Chat Request Failures
 
-On "Retrying", wait for that retry to finish first. Default max 6 retries, adjustable in [Preferences](/en/guide/general); except cancellation, context over-limit, thinking signature errors, local request/response size protection, safety interceptions (such as `cyber_policy` session blocks), non-streaming timeouts with an uncertain outcome, and interruptions after output has already started, conversation error codes auto-retry per the configured count — the last three are not resent, to avoid duplicate execution or billing. Note that with a single key, errors retrying cannot fix (401 auth failures, exhausted quota) still back off and retry the full configured count before surfacing; a mistyped key only shows its final error after retries are exhausted (or you stop it manually). After repeated failure, follow the bubble's hint:
+On "Retrying", wait for that retry to finish first. Default max 6 retries, adjustable in [Preferences](/en/guide/general); except cancellation, context over-limit, thinking signature errors, local request/response size protection, safety interceptions (such as `cyber_policy` session blocks), non-streaming timeouts with an uncertain outcome, and interruptions after output has already started, conversation error codes auto-retry per the configured count — the last three are not resent, to avoid duplicate execution or billing. Note that deterministic errors (401 auth failures, 404, genuinely wrong 400 parameters, certificate errors) are not blindly retried: with multiple keys the app switches keys first; with a single key or no switchable key it fails fast, so a mistyped key surfaces immediately. Insufficient balance/quota and 429 rate limits instead back off and retry per the configured count (honoring `Retry-After` when present), continuing automatically once quota recovers or the rate-limit window passes; key-switch resends also back off first instead of immediately hammering the same rate-limit window. After repeated failure, follow the bubble's hint:
 
 | Prompt seen | First action |
 | --- | --- |
@@ -18,7 +18,7 @@ On "Retrying", wait for that retry to finish first. Default max 6 retries, adjus
 
 **Connection timeout, disconnect or parse failure**: check network and [proxy](/en/guide/proxy) first, then the Base URL domain and port. For certificate or secure-connection errors, verify the address scheme and the service's certificate config.
 
-With [multi-key mode](/en/guide/providers), key auth failure, insufficient permission or rate limiting may switch to another key. Key switching cannot fix timeouts, network disconnects or server faults. Auth/permission/rate-limit errors returned mid-stream also trigger key switching; safety interception ends the round directly without blind retry. When responses truncate, incompletely generated tool calls do not execute and the app auto-continues writing.
+With [multi-key mode](/en/guide/providers), key auth failure, insufficient permission or rate limiting may switch to another key; switch resends count toward the retry total and back off before resending. Key switching cannot fix timeouts, network disconnects or server faults. Auth/permission/rate-limit errors returned mid-stream also trigger key switching; safety interception ends the round directly without blind retry. When responses truncate, incompletely generated tool calls do not execute and the app auto-continues writing.
 
 ## AI Says a File Was Not Changed
 

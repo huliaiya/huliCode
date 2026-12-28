@@ -38,7 +38,9 @@ data class TabInfo(
     val isBackground: Boolean,
     val running: Boolean,
     val command: String?,
-    val ownerPluginId: String? = null
+    val ownerPluginId: String? = null,
+    /** 创建该标签的会话 id（null=用户交互标签）；工具层据此做归属校验。 */
+    val sourceSessionId: String? = null
 )
 
 /** 标签的运行状态快照；[exitCode] 仅在已结束时非空。 */

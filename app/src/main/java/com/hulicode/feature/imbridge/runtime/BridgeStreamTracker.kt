@@ -37,7 +37,11 @@ private fun formatToolLine(
  * 同一助手消息的正文/思考按字符位置增量发送；工具按 messageId 只在状态变化时发送
  * （准备中 / 执行中 / 完成 / 失败+错误摘要），避免每轮轮询重复推送。
  */
-internal class BridgeStreamTracker {
+internal class BridgeStreamTracker(
+    /** 非所有者（allowAll）不回传深度思考与工具参数，只给工具名/状态与最终答复。 */
+    private val includeReasoning: Boolean = true,
+    private val includeToolArgs: Boolean = true
+) {
     private val sentAssistantChars = mutableMapOf<String, Int>()
     private val sentReasoningChars = mutableMapOf<String, Int>()
     private val sentToolLines = mutableMapOf<String, String>()
@@ -72,7 +76,11 @@ internal class BridgeStreamTracker {
 
         fun processAssistant(id: String, content: String, reasoning: String) {
             val reasoningDelta = consumeReasoningDelta(id, reasoning)
-            if (reasoningDelta.isNotBlank()) reasoningParts += reasoningDelta
+            if (includeReasoning && reasoningDelta.isNotBlank()) {
+                // 思考过程可能复述命令/令牌，回传前同样脱敏。
+                reasoningParts += com.hulicode.feature.agent.domain.permission
+                    .SensitiveToolArguments.redactInlineSecrets(reasoningDelta)
+            }
             val contentDelta = consumeAssistantDelta(id, content)
             if (contentDelta.isNotBlank()) {
                 assistantParts.append(contentDelta)
@@ -81,7 +89,7 @@ internal class BridgeStreamTracker {
         }
 
         fun processTool(id: String, name: String, args: String, status: String, error: String?) {
-            val line = formatToolLine(name, args, status, error)
+            val line = formatToolLine(name, if (includeToolArgs) args else "", status, error)
             if (sentToolLines[id] == line) return
             sentToolLines[id] = line
             toolEvents += line

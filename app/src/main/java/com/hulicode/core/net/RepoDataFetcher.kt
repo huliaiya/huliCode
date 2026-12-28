@@ -55,6 +55,11 @@ class RepoDataFetcher(
         maxAgeMs: Long = defaultMaxAgeMs
     ): FetchResult = withContext(Dispatchers.IO) {
         val cleanPath = pathInRepo.trim().removePrefix("/")
+        // 路径只允许仓库内相对段：拒绝 .. 穿越到其它文件、反斜杠与绝对/协议相对形态，
+        // 也避免缓存文件名（/ 换 _）被构造出碰撞。
+        if (!isSafeRepoPath(cleanPath)) {
+            return@withContext FetchResult.Failure(IllegalArgumentException("Unsafe repo path: $pathInRepo"))
+        }
         val cacheFile = getCacheFile(cleanPath)
         val etagFile = getEtagFile(cleanPath)
 
@@ -85,6 +90,17 @@ class RepoDataFetcher(
                 }
 
                 client.newCall(reqBuilder.build()).execute().use { response ->
+                    // 主机钉扎：重定向后的最终主机必须仍是候选节点本身的主机
+                    // （jsDelivr/raw/用户显式配置的镜像），被劫持跳去陌生主机一律按节点失败降级。
+                    val expectedHost = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull()
+                    val finalHost = response.request.url.host.lowercase()
+                    if (expectedHost == null || finalHost != expectedHost ||
+                        response.request.url.scheme != "https"
+                    ) {
+                        lastError = IOException("Redirected to unexpected host $finalHost for $url")
+                        FileLogger.d(TAG, "节点重定向到非预期主机 url=$url finalHost=$finalHost")
+                        return@use
+                    }
                     when {
                         // 304 未修改：原缓存依旧有效，更新文件修改时间后直接返回
                         response.code == 304 && cachedContent != null -> {
@@ -171,7 +187,9 @@ class RepoDataFetcher(
      * 供「纯只读链路」复用统一缓存目录，避免调用方硬编码缓存路径。
      */
     fun readLocalCache(pathInRepo: String): String? {
-        val file = getCacheFile(pathInRepo.trim().removePrefix("/"))
+        val cleanPath = pathInRepo.trim().removePrefix("/")
+        if (!isSafeRepoPath(cleanPath)) return null
+        val file = getCacheFile(cleanPath)
         return readCacheBounded(file)
     }
 
@@ -180,18 +198,8 @@ class RepoDataFetcher(
         return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
     }
 
-    private fun readBodyBounded(body: okhttp3.ResponseBody?): String {
-        val source = body?.source() ?: return ""
-        val buffer = okio.Buffer()
-        while (true) {
-            val read = source.read(buffer, 8192)
-            if (read == -1L) break
-            if (buffer.size > MAX_BODY_BYTES) {
-                throw IOException("响应体超过 ${MAX_BODY_BYTES / 1024 / 1024}MB 上限")
-            }
-        }
-        return buffer.readUtf8()
-    }
+    private fun readBodyBounded(body: okhttp3.ResponseBody?): String =
+        readBodyBounded(body, MAX_BODY_BYTES)
 
     fun clearCache(pathInRepo: String? = null) {
         val dir = File(context.filesDir, CACHE_DIR_NAME)
@@ -200,6 +208,7 @@ class RepoDataFetcher(
             dir.deleteRecursively()
         } else {
             val cleanPath = pathInRepo.trim().removePrefix("/")
+            if (!isSafeRepoPath(cleanPath)) return
             getCacheFile(cleanPath).delete()
             getEtagFile(cleanPath).delete()
         }
@@ -228,6 +237,31 @@ class RepoDataFetcher(
 
         /** 默认缓存 12 小时 */
         const val DEFAULT_CACHE_MAX_AGE_MS = 12 * 60 * 60 * 1000L
+
+        /** 仓库相对路径校验：段非空、非 . / ..、无反斜杠与控制字符。 */
+        internal fun isSafeRepoPath(path: String): Boolean {
+            if (path.isBlank() || path.length > 512 || path.startsWith("/") ||
+                path.contains('\\') || path.any { it.isISOControl() }
+            ) return false
+            return path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+        }
+
+        /**
+         * 有界读取响应体：超过 [maxBytes] 抛 [IOException]，绝不整包读入撑爆堆。
+         * 供赞助等同样经镜像拉取的小 JSON 复用同一上限逻辑。
+         */
+        internal fun readBodyBounded(body: okhttp3.ResponseBody?, maxBytes: Long): String {
+            val source = body?.source() ?: return ""
+            val buffer = okio.Buffer()
+            while (true) {
+                val read = source.read(buffer, 8192)
+                if (read == -1L) break
+                if (buffer.size > maxBytes) {
+                    throw IOException("响应体超过 $maxBytes 字节上限")
+                }
+            }
+            return buffer.readUtf8()
+        }
 
         val DEFAULT_CLIENT: OkHttpClient by lazy {
             OkHttpClient.Builder()

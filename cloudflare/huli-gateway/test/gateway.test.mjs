@@ -140,6 +140,8 @@ function makeHarness(t, envOverrides = {}) {
     // check-a-token 返回 app.client_id=test-client-id）。
     GITHUB_OAUTH_CLIENT_ID: "test-client-id",
     GITHUB_OAUTH_CLIENT_SECRET: "test-client-secret",
+    // 自愈迁移在测试里显式开启；生产默认关（见 ALLOW_AUTO_MIGRATION）。
+    ALLOW_AUTO_MIGRATION: "true",
     ...envOverrides,
   };
   const pending = [];
@@ -1477,6 +1479,7 @@ test("admin: username/password login issues session, page adapts theme", async (
   // 夹具哈希对应测试密码 test-admin-password（1000 迭代，仅测试用）。
   const h = makeHarness(t, {
     ADMIN_USERNAME: "huli",
+    ADMIN_SESSION_SECRET: "test-session-secret-0123456789abcdef",
     ADMIN_PASSWORD_HASH:
       "pbkdf2-sha256$1000$MDEyMzQ1Njc4OWFiY2RlZg==$inGITOex53dGs1OkaBKy6WWfcnM1kFrU924QG8EEp6A=",
   });
@@ -1499,7 +1502,7 @@ test("admin: username/password login issues session, page adapts theme", async (
     body: { username: "huli", password: "test-admin-password" },
   });
   assert.equal(login.status, 200);
-  assert.match(login.json.session_token, /^adm1\.\d+\.[0-9a-f]{64}$/);
+  assert.match(login.json.session_token, /^adm2\.\d+\.[0-9a-f]{64}$/);
   const overview = await h.call("GET", "/admin/api/overview", {
     token: login.json.session_token,
   });
@@ -1621,7 +1624,7 @@ test("admin: models switch closes all models, whitelist kept on reopen", async (
   assert.ok(cfg2.json.allowed_model_count > 0);
 });
 
-test("admin: model auto-sync adds new and removes deleted upstream models", async (t) => {
+test("admin: model auto-sync keeps approved intersection, new models pending", async (t) => {
   const h = makeHarness(t, { ADMIN_TOKEN });
   const put = (values) => h.call("PUT", "/admin/api/settings", {
     token: ADMIN_TOKEN, body: { values },
@@ -1635,17 +1638,23 @@ test("admin: model auto-sync adds new and removes deleted upstream models", asyn
   assert.equal(res.json.auto_sync.enabled, false);
   assert.deepEqual(res.json.allowed_models, ["test-model"]);
 
-  // 开启即同步：上游新增自动开放。
+  // 开启即同步：上游新增只进待审，绝不自动开放。
   const on = await put({ model_auto_sync_enabled: true });
   assert.equal(on.status, 200);
   assert.equal(on.json.settings.effective.model_auto_sync_enabled, true);
-  assert.deepEqual(on.json.sync.added, ["new-model"]);
-  assert.deepEqual(
-    [...on.json.settings.effective.allowed_models].sort(),
-    ["new-model", "test-model"],
+  assert.deepEqual(on.json.sync.added, []);
+  assert.deepEqual(on.json.sync.pending, ["new-model"]);
+  assert.deepEqual(on.json.settings.effective.allowed_models, ["test-model"]);
+  res = await models();
+  assert.equal(
+    res.json.models.find((m) => m.id === "new-model").pending, true,
+  );
+  assert.equal(
+    res.json.models.find((m) => m.id === "new-model").allowed, false,
   );
 
-  // 上游删掉 test-model 后 Cron 同步自动移除。
+  // 管理员勾选保存 = 批准待审模型，之后同步保留。
+  await put({ allowed_models: ["test-model", "new-model"] });
   h.state.upstreamModels = ["new-model", "third-model"];
   const pending = [];
   await worker.scheduled({}, h.env, {
@@ -1653,10 +1662,10 @@ test("admin: model auto-sync adds new and removes deleted upstream models", asyn
   });
   await Promise.allSettled(pending);
   res = await models();
-  assert.deepEqual(
-    [...res.json.allowed_models].sort(), ["new-model", "third-model"],
-  );
+  // test-model 上游已删被移除；third-model 待审不开放。
+  assert.deepEqual(res.json.allowed_models, ["new-model"]);
   assert.deepEqual(res.json.auto_sync.status.removed, ["test-model"]);
+  assert.deepEqual(res.json.auto_sync.status.pending, ["third-model"]);
   assert.ok(res.json.auto_sync.last_at > 0);
 
   // 上游清单为空：保留现有白名单，不清空。
@@ -1666,26 +1675,24 @@ test("admin: model auto-sync adds new and removes deleted upstream models", asyn
   });
   assert.equal(empty.status, 502);
   res = await models();
-  assert.deepEqual(
-    [...res.json.allowed_models].sort(), ["new-model", "third-model"],
-  );
+  assert.deepEqual(res.json.allowed_models, ["new-model"]);
 
-  // 关闭后 Cron 不再同步；手动「立即同步」仍可同步一次。
+  // 关闭后 Cron 不再同步；手动「立即同步」同样只做已批准∩上游。
   await put({ model_auto_sync_enabled: false });
   h.state.upstreamModels = ["only-model"];
   await worker.scheduled({}, h.env, { waitUntil: () => {} });
   res = await models();
-  assert.deepEqual(
-    [...res.json.allowed_models].sort(), ["new-model", "third-model"],
-  );
+  assert.deepEqual(res.json.allowed_models, ["new-model"]);
   const manual = await h.call("POST", "/admin/api/models/sync", {
     token: ADMIN_TOKEN, body: {},
   });
   assert.equal(manual.status, 200);
-  assert.deepEqual(manual.json.sync.models, ["only-model"]);
-  assert.deepEqual(
-    [...manual.json.sync.removed].sort(), ["new-model", "third-model"],
-  );
+  // 已批准模型上游全没了：显式空清单，不回退 env 重新开放。
+  assert.deepEqual(manual.json.sync.models, []);
+  assert.deepEqual(manual.json.sync.pending, ["only-model"]);
+  assert.deepEqual(manual.json.sync.removed, ["new-model"]);
+  res = await models();
+  assert.deepEqual(res.json.allowed_models, []);
 });
 
 test("admin: users list with frontend query params", async (t) => {
@@ -1747,6 +1754,149 @@ test("admin: extra settings token ttl/registration/email/upstream timeout", asyn
   // 页面侧边栏为左上角三条杠弹出抽屉，不常驻。
   const page = await h.call("GET", "/admin");
   assert.match(page.text, /手机上同样点左上角三条杠弹出抽屉/);
+});
+
+
+test("admin P0: session cannot be forged from password hash; missing session secret fail-closed", async (t) => {
+  const hash =
+    "pbkdf2-sha256$1000$MDEyMzQ1Njc4OWFiY2RlZg==$inGITOex53dGs1OkaBKy6WWfcnM1kFrU924QG8EEp6A=";
+  // 只有哈希、没配会话 secret：密码登录 503，健康检查不放量。
+  const noSecret = makeHarness(t, {
+    ADMIN_USERNAME: "huli", ADMIN_PASSWORD_HASH: hash,
+  });
+  const blocked = await noSecret.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "test-admin-password" },
+    ip: "7.7.7.1",
+  });
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.json.error.code, "admin_session_not_configured");
+  const health = await noSecret.call("GET", "/health");
+  assert.equal(health.status, 503);
+  assert.equal(health.json.configured.admin_session_secret, false);
+
+  // 配了会话 secret 后，拿哈希当 HMAC 密钥伪造 adm1/adm2 都拒绝。
+  const h = makeHarness(t, {
+    ADMIN_USERNAME: "huli",
+    ADMIN_PASSWORD_HASH: hash,
+    ADMIN_SESSION_SECRET: "test-session-secret-0123456789abcdef",
+  });
+  const expiresAt = Date.now() + 60 * 60 * 1000;
+  const forge = async (payload) => {
+    const key = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(hash),
+      { name: "HMAC", hash: "SHA-256" }, false, ["sign"],
+    );
+    const sig = await crypto.subtle.sign(
+      "HMAC", key, new TextEncoder().encode(payload),
+    );
+    return [...new Uint8Array(sig)]
+      .map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  const forgedV1 = `adm1.${expiresAt}.${await forge(`huli-admin-session:${expiresAt}`)}`;
+  const forgedV2 = `adm2.${expiresAt}.${await forge(`huli-admin-session:v2:huli:${expiresAt}`)}`;
+  for (const token of [forgedV1, forgedV2]) {
+    const res = await h.call("GET", "/admin/api/overview", { token });
+    assert.equal(res.status, 401);
+  }
+  // 仓库配置里不得再有密码哈希赋值。
+  const toml = fs.readFileSync(
+    path.join(here, "..", "wrangler.toml"), "utf8",
+  );
+  assert.ok(!/^ADMIN_PASSWORD_HASH\s*=/m.test(toml));
+  // 登录失败写审计。
+  const wrong = await h.call("POST", "/admin/api/login", {
+    body: { username: "huli", password: "wrong" }, ip: "7.7.7.2",
+  });
+  assert.equal(wrong.status, 401);
+  const audit = h.rows(
+    "SELECT action FROM admin_audit WHERE action = 'admin.login_failed'",
+  );
+  assert.ok(audit.length >= 1);
+});
+
+test("switches: invalid boolean env and settings values fail-closed", async (t) => {
+  const h = makeHarness(t, {
+    ADMIN_TOKEN, REGISTRATION_ENABLED: "flase", MODELS_ENABLED: "yes",
+  });
+  const cfg = await h.call("GET", "/auth/config", { ip: "7.7.8.1" });
+  assert.equal(cfg.json.registration_enabled, false);
+  assert.equal(cfg.json.models_enabled, false);
+  const bad = await h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values: { registration_enabled: "false" } },
+  });
+  assert.equal(bad.status, 400);
+});
+
+test("settings read failure without last-known: switches fail-closed", async (t) => {
+  const h = makeHarness(t);
+  const realDb = h.env.DB;
+  h.env.DB = {
+    prepare(sql) {
+      if (sql.includes("FROM admin_settings")) {
+        return {
+          bind() { return this; },
+          async all() { throw new Error("d1 unavailable"); },
+          async first() { throw new Error("d1 unavailable"); },
+          async run() { throw new Error("d1 unavailable"); },
+        };
+      }
+      return realDb.prepare(sql);
+    },
+    batch: (statements) => realDb.batch(statements),
+  };
+  const cfg = await h.call("GET", "/auth/config", { ip: "7.7.9.1" });
+  assert.equal(cfg.json.registration_enabled, false);
+  assert.equal(cfg.json.models_enabled, false);
+  assert.equal(cfg.json.chat_enabled, false);
+  const health = await h.call("GET", "/health");
+  assert.equal(health.json.configured.admin_settings_degraded, true);
+  assert.equal(health.status, 503);
+});
+
+test("admin: deleting disabled account leaves tombstone, re-register blocked", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN });
+  await h.seedAccount({ id: "bad", email: "bad@example.com", token: "huli_bad" });
+  const act = (body) => h.call("POST", "/admin/api/users/bad/action", {
+    token: ADMIN_TOKEN, body,
+  });
+  assert.equal((await act({ action: "disable" })).status, 200);
+  assert.equal((await act({ action: "delete" })).status, 200);
+  await h.call("POST", "/auth/email/request", {
+    body: { email: "bad@example.com" }, ip: "7.7.10.1",
+  });
+  const relogin = await h.call("POST", "/auth/email/verify", {
+    body: { email: "bad@example.com", code: h.lastMailCode() },
+    ip: "7.7.10.1",
+  });
+  assert.equal(relogin.status, 403);
+  assert.equal(relogin.json.error.code, "account_disabled");
+});
+
+test("admin: users search escapes LIKE wildcards; token cap enforced", async (t) => {
+  const h = makeHarness(t, { ADMIN_TOKEN, TOKEN_MAX_ACTIVE: "9999" });
+  await h.seedAccount({ id: "pct", email: "a%b@example.com", token: "t1" });
+  await h.seedAccount({ id: "plain", email: "axb@example.com", token: "t2" });
+  const res = await h.call("GET", "/admin/api/users?q=%25", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(res.json.total, 1);
+  assert.equal(res.json.users[0].id, "pct");
+  const overview = await h.call("GET", "/admin/api/overview", {
+    token: ADMIN_TOKEN,
+  });
+  assert.equal(overview.json.settings.effective.token_max_active, 20);
+});
+
+test("auto-migration DDL off by default: missing table stays fail-closed", async (t) => {
+  const h = makeHarness(t, { ALLOW_AUTO_MIGRATION: "false" });
+  h.exec("DROP TABLE chat_in_flight");
+  const res = await h.call("GET", "/health");
+  assert.equal(res.status, 503);
+  assert.equal(res.json.migrations.ok, false);
+  assert.equal(
+    h.row("SELECT name FROM sqlite_master WHERE name = 'chat_in_flight'"),
+    null,
+  );
 });
 
 test("login: no LIMIT bind parameter (real D1 rejects it, local SQLite does not)", () => {

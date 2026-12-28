@@ -750,7 +750,7 @@ class RetryPolicyTest {
         assertEquals(true, isRetriableNetworkError(StreamApiException(null, "m")))
     }
 
-    /** 流内鉴权/限流别名必须触发切 Key 回调，切换成功后立即重发且不消耗退避等待。 */
+    /** 流内鉴权/限流别名必须触发切 Key 回调，切换成功后退避再重发（不立即连打限流窗口）。 */
     @Test
     fun stream_auth_and_rate_limit_aliases_trigger_key_switch() = runTest {
         listOf("authentication_error", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "429").forEach { code ->
@@ -771,7 +771,8 @@ class RetryPolicyTest {
             )
             assertEquals("流内码 $code 应触发切 Key", 1, switchCalls)
             assertEquals(2, attempts)
-            assertEquals(0L, testScheduler.currentTime)
+            // 每次切 Key 重发前按退避等待 10 秒（虚拟时间累计）。
+            assertTrue(testScheduler.currentTime >= 10_000L)
         }
     }
 

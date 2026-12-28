@@ -21,18 +21,17 @@ Gitee 官方只有授权码模式，换令牌必须带 Client Secret，且没有
    npx wrangler deploy
    ```
 
-4. 建议同时绑 D1 做原子限流（代换口无鉴权，限流是主要防线）：
+4. 必须绑 D1 做原子限流（代换口无鉴权，限流是主要防线；默认 `REQUIRE_D1_RATE_LIMIT="true"`，未绑 D1 时代换口直接 503）：
 
    ```bash
    npx wrangler d1 create hulicode-gitee-oauth
    # 把输出的 database_id 填进 wrangler.toml 并取消 [[d1_databases]] 三行注释
    npx wrangler d1 execute hulicode-gitee-oauth --remote --file=./schema.sql
-   # wrangler.toml 里 REQUIRE_D1_RATE_LIMIT 改 "true" 后重新部署
    npx wrangler deploy
    curl https://你的-worker-地址/health   # rate_backend 应为 "d1"
    ```
 
-   新部署的 `ALLOW_LEGACY_EXCHANGE` 保持 `"false"`（它只是兼容旧 App 的过渡开关）。
+   `ALLOW_LEGACY_EXCHANGE` 默认 `"false"`（无本机秘密意图的旧代换默认拒绝；只在协调部署过渡期临时开启）。
 5. 把 App 代码 `GitOAuth.kt` 里两个常量改成你自己的，重新构建 App：
    - `DEFAULT_GITEE_CLIENT_ID` 改为你应用的 Client ID；
    - `DEFAULT_GITEE_PROXY_URL` 改为你 Worker 的地址。代换只在 Client ID 与内置默认一致时才走，两个必须配套改。

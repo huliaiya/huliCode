@@ -112,8 +112,23 @@ function isHexHash(value) {
   return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 }
 
+// 布尔 env 严格解析：只认 "true"/"false"；写错按安全侧处理
+// （legacy 关闭、D1 要求开启）。
+function parseEnvBool(env, name, fallback) {
+  const value = env[name];
+  if (value === undefined || value === null || String(value).trim() === "") {
+    return fallback;
+  }
+  const text = String(value).trim().toLowerCase();
+  if (text === "true") return true;
+  if (text === "false") return false;
+  return null;
+}
 function allowLegacyExchange(env) {
-  return String(env.ALLOW_LEGACY_EXCHANGE || "").toLowerCase() === "true";
+  return parseEnvBool(env, "ALLOW_LEGACY_EXCHANGE", false) === true;
+}
+function requireD1RateLimit(env) {
+  return parseEnvBool(env, "REQUIRE_D1_RATE_LIMIT", true) !== false;
 }
 
 async function ensureIntentTable(env) {
@@ -129,20 +144,32 @@ async function ensureIntentTable(env) {
 }
 
 // 登记一次性意图：只存 intent_id/秘密/state 的哈希，不落明文。
+const INTENT_GLOBAL_CAP = 10_000;
 async function storeIntent(env, idHash, secretHash, stateHash, expiresAt) {
   if (env.DB && typeof env.DB.prepare === "function") {
+    const now = Date.now();
     const insert = () =>
       env.DB.prepare(
         `INSERT INTO oauth_intents (id_hash, secret_hash, state_hash, expires_at, used)
-         VALUES (?, ?, ?, ?, 0)`,
-      ).bind(idHash, secretHash, stateHash, expiresAt).run();
+         SELECT ?, ?, ?, ?, 0
+          WHERE (SELECT COUNT(*) FROM oauth_intents
+                  WHERE used = 0 AND expires_at > ?) < ?`,
+      ).bind(idHash, secretHash, stateHash, expiresAt, now, INTENT_GLOBAL_CAP)
+        .run();
     try {
-      await insert();
+      // 登记时顺带清理过期/已用意图，防无鉴权登记把表刷爆；
+      // 全局未过期意图达上限时条件插入不落行并报错（fail-closed）。
+      await env.DB.prepare(
+        "DELETE FROM oauth_intents WHERE expires_at <= ? OR used = 1",
+      ).bind(now).run().catch(() => {});
+      const result = await insert();
+      if (changesOf(result) !== 1) throw new Error("intent_capacity");
     } catch (error) {
       const message = String((error && error.message) || error || "");
       if (!/no such table/i.test(message) || !message.includes("oauth_intents")) throw error;
       await ensureIntentTable(env);
-      await insert();
+      const result = await insert();
+      if (changesOf(result) !== 1) throw new Error("intent_capacity");
     }
     return;
   }
@@ -169,9 +196,10 @@ async function consumeIntent(env, intentId, secretHash, stateHash) {
   const idHash = await sha256Hex(intentId);
   const now = Date.now();
   if (env.DB && typeof env.DB.prepare === "function") {
+    // 原子消费即删除：用完不留行，表不只增不删。
     const update = () =>
       env.DB.prepare(
-        `UPDATE oauth_intents SET used = 1
+        `DELETE FROM oauth_intents
           WHERE id_hash = ? AND secret_hash = ? AND used = 0 AND expires_at > ?
             AND (state_hash = '' OR state_hash = ?)`,
       ).bind(idHash, secretHash, now, stateHash).run();
@@ -436,6 +464,12 @@ function scheduleRateLimitCleanup(env, ctx) {
         .bind(Date.now() - 10 * 60 * 1000)
         .run()
         .catch(() => {});
+      await env.DB.prepare(
+        "DELETE FROM oauth_intents WHERE expires_at <= ? OR used = 1",
+      )
+        .bind(Date.now())
+        .run()
+        .catch(() => {});
     })(),
   );
 }
@@ -483,11 +517,12 @@ async function readBodyBytes(request, limit) {
 // （单次已等满上游超时，再叠加会超过 App 的读超时）；业务错误（4xx）
 // 与 3xx 不重试。授权码一次性的残留同 App 侧：若上游其实已处理只是
 // 响应丢了，重试会拿到 invalid_grant，用户重新授权即可，不会误报成功。
-async function exchange(env, params) {
+async function exchange(env, params, { retry = true } = {}) {
   let last = null;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  const maxAttempts = retry ? 3 : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     last = await exchangeOnce(env, params);
-    if (!last.retryable || attempt === 2) return last.response;
+    if (!last.retryable || attempt === maxAttempts - 1) return last.response;
     const backoffMs = 300 * (attempt + 1) + Math.floor(Math.random() * 200);
     await new Promise((resolve) => setTimeout(resolve, backoffMs));
   }
@@ -632,8 +667,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       const backend = rateBackend(env);
-      const d1Required =
-        String(env.REQUIRE_D1_RATE_LIMIT || "").toLowerCase() === "true";
+      const d1Required = requireD1RateLimit(env);
       const ok =
         Boolean(env.GITEE_CLIENT_ID && env.GITEE_CLIENT_SECRET) &&
         invalidNumericEnvVars(env).length === 0 &&
@@ -642,6 +676,7 @@ export default {
         ok,
         rate_backend: backend,
         d1_required: d1Required,
+        legacy_exchange_allowed: allowLegacyExchange(env),
         turnstile: Boolean(env.TURNSTILE_SECRET_KEY),
       });
     }
@@ -664,10 +699,7 @@ export default {
     // REQUIRE_D1_RATE_LIMIT=true（wrangler.toml 默认）时未绑 D1 直接
     // 503，不退回内存限流多 isolate 放大；合并/部署前先建 D1 并把
     // database_id 写回 wrangler.toml（见 README）。
-    if (
-      String(env.REQUIRE_D1_RATE_LIMIT || "").toLowerCase() === "true" &&
-      rateBackend(env) !== "d1"
-    ) {
+    if (requireD1RateLimit(env) && rateBackend(env) !== "d1") {
       logEvent(url.pathname, 503, env);
       return json(503, { error: "rate_limit_backend_required" });
     }
@@ -702,6 +734,14 @@ export default {
           ipLimitPerMinute(env) * 3,
         );
         if (!ipClaim.ok) return rateLimitedResponse(ipClaim);
+        const globalIntentClaim = await claimRateLimit(
+          env, "gitee_intent_global_minute", "global",
+          globalLimitPerMinute(env),
+        );
+        if (!globalIntentClaim.ok) {
+          await releaseRateLimit(env, ipClaim);
+          return rateLimitedResponse(globalIntentClaim);
+        }
         const intentBytes = new Uint8Array(32);
         crypto.getRandomValues(intentBytes);
         const intentId = [...intentBytes]
@@ -746,8 +786,9 @@ export default {
     // 过渡完成后必须关闭，否则代换口回到无鉴权状态。
     const intentId = typeof body.intent_id === "string" ? body.intent_id.trim() : "";
     const localSecret = typeof body.local_secret === "string" ? body.local_secret : "";
+    let pendingIntent = null;
     if (!intentId && !localSecret && allowLegacyExchange(env)) {
-      // 过渡期旧 App 无秘密代换。
+      // 过渡期旧 App 无秘密代换（默认关，见 wrangler.toml）。
     } else {
       const state = typeof body.state === "string" ? body.state : "";
       if (
@@ -758,18 +799,13 @@ export default {
       ) {
         return json(403, { error: "local_secret_required" });
       }
-      let consumed = false;
-      try {
-        consumed = await consumeIntent(
-          env,
-          intentId,
-          await sha256Hex(localSecret),
-          state ? await sha256Hex(state) : "",
-        );
-      } catch {
-        return json(503, { error: "intent_unavailable" });
-      }
-      if (!consumed) return json(403, { error: "local_secret_mismatch" });
+      // 先只校验格式，意图消费放到限流通过之后：被限流拒绝的请求
+      // 不烧意图，用户稍后可直接重试，不必重新走授权。
+      pendingIntent = {
+        intentId,
+        secretHash: await sha256Hex(localSecret),
+        stateHash: state ? await sha256Hex(state) : "",
+      };
     }
     const ip = normalizeIp(request.headers.get("CF-Connecting-IP"));
     const perClaims = [];
@@ -836,6 +872,22 @@ export default {
       // 限流存储故障 fail-closed，不无限制放行代换。
       return json(503, { error: "rate_limit_unavailable" });
     }
+    if (pendingIntent) {
+      let consumed = false;
+      try {
+        consumed = await consumeIntent(
+          env, pendingIntent.intentId,
+          pendingIntent.secretHash, pendingIntent.stateHash,
+        );
+      } catch {
+        for (const claim of perClaims) await releaseRateLimit(env, claim);
+        return json(503, { error: "intent_unavailable" });
+      }
+      if (!consumed) {
+        for (const claim of perClaims) await releaseRateLimit(env, claim);
+        return json(403, { error: "local_secret_mismatch" });
+      }
+    }
     scheduleRateLimitCleanup(env, ctx);
     const result = isTokenExchange
       ? await exchange(env, {
@@ -846,7 +898,7 @@ export default {
       : await exchange(env, {
           grant_type: "refresh_token",
           refresh_token: credential,
-        });
+        }, { retry: false });
     logEvent(url.pathname, result.status, env);
     return result;
   },

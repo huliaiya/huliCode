@@ -121,6 +121,28 @@ class SyncEngine(
     private fun validName(name: String): Boolean =
         name.isNotBlank() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains('\u0000')
 
+    /**
+     * 本地路径 canonical 后是否仍在挂载根内。增量同步此前只查文件本身
+     * 是否 symlink，父目录是预埋 symlink 时词法在挂载内、真实文件在
+     * 工作区外，会把外部文件上传到远程；删除同理会删远程对应路径。
+     * 文件已删除时 canonical 解析父链同样能识别父目录链接。
+     */
+    private fun isCanonicallyInsideMount(file: File): Boolean = runCatching {
+        val root = File(mount.localMountPath).canonicalPath
+        val canonical = file.canonicalPath
+        canonical == root || canonical.startsWith(root + File.separator)
+    }.getOrDefault(false)
+
+    /** 全量同步失败汇总：部分失败必须抛错，绝不提示成功。 */
+    private fun throwIfSyncFailures(direction: String, failures: List<String>) {
+        if (failures.isNotEmpty()) {
+            throw java.io.IOException(
+                "$direction 部分失败（${failures.size} 个文件）：${failures.take(5).joinToString("、")}" +
+                    if (failures.size > 5) " 等" else ""
+            )
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val retryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
@@ -211,6 +233,7 @@ class SyncEngine(
             localRoot.mkdirs()
         }
         
+        val failures = mutableListOf<String>()
         // 简单递归下载实现
         suspend fun pull(remoteDir: String, localDir: File) {
             val files = syncClient.listFiles(remoteDir)
@@ -227,8 +250,22 @@ class SyncEngine(
                     pull(rPath, lFile)
                 } else {
                     try {
-                        if (lFile.isFile && fingerprints[relativeKey(lFile.absolutePath)]?.let { it.size != lFile.length() } == true) {
-                            lFile.copyTo(File(lFile.parentFile, lFile.name + ".conflict-" + System.currentTimeMillis()), overwrite = false)
+                        // 冲突副本：本地文件与上次同步指纹不一致（同尺寸改写
+                        // 也算，此前只比 size，同尺寸修改被远程直接覆盖丢失）
+                        // 或无指纹记录时，先留冲突副本再覆盖。
+                        if (lFile.isFile) {
+                            val stored = fingerprints[relativeKey(lFile.absolutePath)]
+                            val localHash = sha256Of(lFile)
+                            val locallyModified = stored == null ||
+                                stored.size != lFile.length() ||
+                                (stored.sha256 != null && localHash != null && stored.sha256 != localHash) ||
+                                (stored.sha256 == null && stored.mtimeMs != lFile.lastModified())
+                            if (locallyModified) {
+                                lFile.copyTo(
+                                    File(lFile.parentFile, lFile.name + ".conflict-" + System.currentTimeMillis()),
+                                    overwrite = false
+                                )
+                            }
                         }
                         syncClient.downloadFile(rPath, lFile.absolutePath)
                         fingerprints[relativeKey(lFile.absolutePath)] =
@@ -237,6 +274,7 @@ class SyncEngine(
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         FileLogger.e(TAG, "Download Error for $rPath: ${e.message}")
+                        failures += rPath
                         if (e !is RemoteFileRejectedException) forceReconnect()
                     }
                 }
@@ -244,6 +282,7 @@ class SyncEngine(
         }
         pull(mount.remotePath, localRoot)
         saveIndex()
+        throwIfSyncFailures("全量下载", failures)
     }
 
     /**
@@ -256,11 +295,13 @@ class SyncEngine(
         val localRoot = File(mount.localMountPath)
         if (!localRoot.exists()) return@runFullSync
 
+        val failures = mutableListOf<String>()
         suspend fun push(localDir: File, remoteDir: String) {
             val files = localDir.listFiles() ?: return
             for (file in files) {
                 currentCoroutineContext().ensureActive()
                 if (Files.isSymbolicLink(file.toPath())) continue
+                if (!isCanonicallyInsideMount(file)) continue
                 if (isIgnored(file.absolutePath)) continue
                 val rPath = "$remoteDir/${file.name}"
                 if (file.isDirectory) {
@@ -284,6 +325,7 @@ class SyncEngine(
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         FileLogger.e(TAG, "Upload Error for $rPath: ${e.message}")
+                        failures += rPath
                         if (e is RemoteFileRejectedException) continue
                         forceReconnect()
                         // 全量同步失败的也放入增量队列兜底重传
@@ -297,6 +339,7 @@ class SyncEngine(
         }
         push(localRoot, mount.remotePath)
         saveIndex()
+        throwIfSyncFailures("全量上传", failures)
     }
 
     /**
@@ -320,8 +363,10 @@ class SyncEngine(
         val remotePath = "${mount.remotePath}/$relativePath"
 
         try {
-            if (Files.isSymbolicLink(file.toPath())) {
-                FileLogger.w(TAG, "Sync: skip symlink $localPath"); return
+            if (Files.isSymbolicLink(file.toPath()) || !isCanonicallyInsideMount(file)) {
+                // 父目录 symlink 同样拦截：词法在挂载内、canonical 在
+                // 工作区外时上传会泄漏外部文件，删除会误删远程路径。
+                FileLogger.w(TAG, "Sync: skip symlink/outside-mount $localPath"); return
             } else if (file.exists()) {
                 if (file.isDirectory) {
                     syncClient.createDirectory(remotePath)

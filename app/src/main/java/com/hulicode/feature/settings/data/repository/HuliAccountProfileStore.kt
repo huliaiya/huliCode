@@ -37,7 +37,10 @@ class HuliAccountProfileStore(context: Context) {
     fun load(token: String? = null): HuliAccountProfile? {
         if (token != null) {
             val stored = prefs.getString(KEY_TOKEN_HASH, "").orEmpty()
-            if (stored.isNotEmpty() && stored != tokenHash(token)) return null
+            // 旧版本 profile 没有 token hash：此前空串直接放行，换账号后
+            // 旧资料/额度仍被当作当前账号展示。带 token 读取时 hash
+            // 缺失或不一致一律不信任，等下一次 save(带 token) 重建。
+            if (stored.isEmpty() || stored != tokenHash(token)) return null
         }
         val accountId = prefs.getString(KEY_ACCOUNT_ID, "").orEmpty()
         val email = prefs.getString(KEY_EMAIL, "").orEmpty()

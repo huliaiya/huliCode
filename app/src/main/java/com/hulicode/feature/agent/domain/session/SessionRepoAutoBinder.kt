@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.session
 
+import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.agent.domain.model.ChatSession
@@ -34,6 +35,10 @@ class SessionRepoAutoBinder @Inject constructor(
 ) {
     private companion object {
         const val TAG = "SessionRepoAutoBinder"
+
+        /** pending 克隆检测的存活上限：过期即放弃，防陈旧登记把日后无关
+         *  新仓库误绑到旧会话（克隆再慢也不应超过半小时无 read/close）。 */
+        const val PENDING_TTL_MS = 30L * 60 * 1000
     }
 
     /** 一次命令后检测的结果；terminal 的 pending 检测据此决定是否继续等待克隆完成。 */
@@ -44,7 +49,8 @@ class SessionRepoAutoBinder @Inject constructor(
         val sessionId: String,
         val root: String,
         val before: Set<String>,
-        val tabId: String
+        val tabId: String,
+        val createdAtMs: Long = System.currentTimeMillis()
     )
 
     private val pendingLock = Any()
@@ -57,8 +63,19 @@ class SessionRepoAutoBinder @Inject constructor(
      * 工作区内返回以 [root] 为前缀的路径（本地为宿主路径，与手动绑定口径一致），
      * `/tmp`、`~` 下返回容器/远程绝对路径。
      */
-    suspend fun snapshotRepos(root: String): Set<String> {
+    /** before 快照短缓存：连续 git 命令不必每条都全量双扫描等待。 */
+    @Volatile
+    private var snapshotCache: Triple<String, Long, Set<String>>? = null
+
+    suspend fun snapshotRepos(root: String, fresh: Boolean = false): Set<String> {
         val cleanRoot = root.trimEnd('/')
+        if (!fresh) {
+            snapshotCache?.let { (cachedRoot, atMs, repos) ->
+                if (cachedRoot == cleanRoot &&
+                    System.currentTimeMillis() - atMs < RepoAutoBindScan.SNAPSHOT_CACHE_TTL_MS
+                ) return repos
+            }
+        }
         val commands = mutableListOf<String>()
         if (cleanRoot.isNotBlank()) {
             commands += RepoAutoBindScan.findCommand(".", RepoAutoBindScan.WORKSPACE_MAX_DEPTH)
@@ -67,14 +84,18 @@ class SessionRepoAutoBinder @Inject constructor(
             commands += RepoAutoBindScan.findCommand("/tmp", RepoAutoBindScan.TMP_MAX_DEPTH)
         }
         commands += RepoAutoBindScan.findCommand("~", RepoAutoBindScan.HOME_MAX_DEPTH)
+        // 三路 find 并行跑（此前串行，每 git 命令前后各等一轮最长 20 秒）。
+        val script = commands.joinToString(" & ") + "; wait"
         val output = runCatching {
             commandEngine.runCommandSyncUnbounded(
-                commands.joinToString("; "),
+                script,
                 cleanRoot.ifBlank { null },
-                20_000
+                10_000
             ).output
         }.getOrDefault("")
-        return RepoAutoBindScan.parseSnapshotOutput(output, cleanRoot)
+        return RepoAutoBindScan.parseSnapshotOutput(output, cleanRoot).also {
+            snapshotCache = Triple(cleanRoot, System.currentTimeMillis(), it)
+        }
     }
 
     /** 命令执行后调用：发现新增的 `.git` 目录就绑定到当前会话，并在对话里写一条轻提示。 */
@@ -84,8 +105,13 @@ class SessionRepoAutoBinder @Inject constructor(
         val session = resolveRootSession(sessionId) ?: return Outcome.NO_CHANGE
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cleanRoot = root.trimEnd('/')
-        val added = snapshotRepos(root)
+        val discovered = snapshotRepos(root, fresh = true)
             .filter { it !in before && it != current }
+        // 跨会话误绑收紧：工作区外（/tmp、家目录）是多会话共享扫描面，
+        // 同期其它会话克隆的仓库也会出现在新增集里。工作区内有新增时
+        // 只认工作区内；工作区外仅当新增恰好一个时才归因到本会话，
+        // 多个工作区外新增无法归因，一律不绑（Git 页手动绑定兜底）。
+        val added = RepoAutoBindScan.attributeAdded(discovered, cleanRoot)
             .sortedWith(RepoAutoBindScan.candidateComparator(cleanRoot))
         if (added.isEmpty()) return Outcome.NO_CHANGE
         val currentValid = current != null && isGitWorkTree(current, cleanRoot)
@@ -129,6 +155,7 @@ class SessionRepoAutoBinder @Inject constructor(
     fun registerPending(sessionId: String?, root: String, before: Set<String>, tabId: String) {
         if (sessionId.isNullOrBlank() || tabId.isBlank()) return
         synchronized(pendingLock) {
+            pruneExpiredPendingLocked()
             pendingChecks.removeAll { it.sessionId == sessionId && it.tabId == tabId }
             pendingChecks += PendingCheck(sessionId, root, before, tabId)
             // 防泄漏：只保留最近若干条，旧的未完成检测直接放弃（Git 页兜底仍在）。
@@ -143,6 +170,7 @@ class SessionRepoAutoBinder @Inject constructor(
     suspend fun checkPending(sessionId: String?, tabId: String?, finished: Boolean) {
         if (sessionId.isNullOrBlank()) return
         val due = synchronized(pendingLock) {
+            pruneExpiredPendingLocked()
             pendingChecks.filter { it.sessionId == sessionId && (tabId == null || it.tabId == tabId) }
         }
         for (pending in due) {
@@ -168,7 +196,7 @@ class SessionRepoAutoBinder @Inject constructor(
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cleanRoot = root.trimEnd('/')
         if (current != null && isGitWorkTree(current, cleanRoot)) return current
-        val inRoot = snapshotRepos(root).filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
+        val inRoot = snapshotRepos(root, fresh = true).filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
         // 嵌套仓库（仓库内的子克隆）不单独计数，只看最外层。
         val candidates = inRoot.filter { c -> inRoot.none { other -> other != c && c.startsWith("$other/") } }
         val only = candidates.singleOrNull() ?: return null
@@ -212,7 +240,8 @@ class SessionRepoAutoBinder @Inject constructor(
         val cwd = root.ifBlank { null }
         val hasCommit = runCatching {
             commandEngine.runCommandSync(
-                "git -C ${shellQuote(dashC)} rev-parse --verify HEAD", cwd, 10_000
+                GitCommandGuard.command(listOf("rev-parse", "--verify", "HEAD"), dashC = dashC),
+                cwd, 10_000
             ).trim().isNotBlank()
         }.getOrDefault(false)
         if (hasCommit) return
@@ -222,17 +251,29 @@ class SessionRepoAutoBinder @Inject constructor(
         }.getOrDefault(emptyList())
         if (entries.any { it != ".git" }) return
         val identity = runCatching {
-            commandEngine.runCommandSync("git -C ${shellQuote(dashC)} config user.name", cwd, 10_000)
-                .trim().isNotBlank() &&
-                commandEngine.runCommandSync("git -C ${shellQuote(dashC)} config user.email", cwd, 10_000)
+            commandEngine.runCommandSync(
+                GitCommandGuard.command(listOf("config", "user.name"), dashC = dashC), cwd, 10_000
+            ).trim().isNotBlank() &&
+                commandEngine.runCommandSync(
+                    GitCommandGuard.command(listOf("config", "user.email"), dashC = dashC), cwd, 10_000
+                )
                     .trim().isNotBlank()
         }.getOrDefault(false)
         if (!identity) return
         val name = path.substringAfterLast('/').ifBlank { "repo" }
+        // 新克隆/新建仓库的 .git/config 可能预置 filter/hooks 命令键：
+        // add/commit 前先预检通配族，命令本身经 guard 覆盖单值键。
+        val scan = runCatching {
+            commandEngine.runCommandSync(GitCommandGuard.configScanCommand(dashC), cwd, 10_000)
+        }.getOrDefault("")
+        if (GitCommandGuard.dangerousConfigKeys(scan).isNotEmpty()) {
+            FileLogger.w(TAG, "仓库 config 含危险命令键，跳过初始提交: $path")
+            return
+        }
         commandEngine.runCommandSync(
             "printf '# %s\n' ${shellQuote(name)} > ${shellQuote("$dashC/README.md")} && " +
-                "git -C ${shellQuote(dashC)} add README.md && " +
-                "git -C ${shellQuote(dashC)} commit -m 'Initial commit'",
+                GitCommandGuard.command(listOf("add", "README.md"), dashC = dashC) + " && " +
+                GitCommandGuard.command(listOf("commit", "-m", "Initial commit"), dashC = dashC),
             cwd, 30_000
         )
     }
@@ -247,7 +288,9 @@ class SessionRepoAutoBinder @Inject constructor(
         val dashC = RepoAutoBindScan.gitDashCPath(path, root)
         val viaDashC = runCatching {
             commandEngine.runCommandSync(
-                "git -C ${shellQuote(dashC)} rev-parse --is-inside-work-tree --git-dir",
+                GitCommandGuard.command(
+                    listOf("rev-parse", "--is-inside-work-tree", "--git-dir"), dashC = dashC
+                ),
                 root.ifBlank { null }, 10_000
             )
         }.getOrDefault("")
@@ -256,7 +299,8 @@ class SessionRepoAutoBinder @Inject constructor(
         if (dashC == path && root.isBlank()) return false
         val viaBinding = runCatching {
             commandEngine.runCommandSync(
-                "git rev-parse --is-inside-work-tree --git-dir", path, 10_000
+                GitCommandGuard.command(listOf("rev-parse", "--is-inside-work-tree", "--git-dir")),
+                path, 10_000
             )
         }.getOrDefault("")
         return RepoAutoBindScan.isWorkTreeProbe(viaBinding, expectedName)
@@ -280,6 +324,27 @@ internal object RepoAutoBindScan {
     const val WORKSPACE_MAX_DEPTH = 5
     const val TMP_MAX_DEPTH = 3
     const val HOME_MAX_DEPTH = 3
+
+    /** before 快照缓存有效期：只省连续命令的重复扫描，after 检测强制 fresh。 */
+    const val SNAPSHOT_CACHE_TTL_MS = 1_500L
+
+    /** pending 登记是否已过期（纯逻辑，供单测）。 */
+    fun isPendingExpired(createdAtMs: Long, nowMs: Long, ttlMs: Long): Boolean =
+        nowMs - createdAtMs > ttlMs
+
+    /**
+     * 新增仓库归因（纯逻辑，供单测）：工作区内新增优先且只认工作区内；
+     * 工作区外（共享扫描面）仅单个新增时归因本会话，多个无法区分来源
+     * 一律不归因，防跨会话误绑。
+     */
+    fun attributeAdded(discovered: List<String>, root: String): List<String> {
+        val cleanRoot = root.trimEnd('/')
+        val inRoot = discovered.filter {
+            cleanRoot.isNotBlank() && (it == cleanRoot || it.startsWith("$cleanRoot/"))
+        }
+        if (inRoot.isNotEmpty()) return inRoot
+        return if (discovered.size == 1) discovered else emptyList()
+    }
 
     /**
      * 命令是否可能新建仓库：`git`/`gh`/`glab` 作为独立词出现（含 `/usr/bin/git` 这类

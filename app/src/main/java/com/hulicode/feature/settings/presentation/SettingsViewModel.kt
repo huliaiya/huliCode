@@ -445,6 +445,9 @@ class SettingsViewModel @Inject constructor(
     val activeBackendId: StateFlow<String> get() = containerHolder.activeBackendId
     val pluginExecutionBackends: StateFlow<List<ExecutionBackend>> get() = containerHolder.pluginExecutionBackends
     val connectionState: StateFlow<ConnectionState> get() = containerHolder.connectionState
+
+    /** 当前激活本地容器是否已安装就绪（IO 线程调用，见 ContainerSettingsStateHolder）。 */
+    fun isActiveContainerInstalled(): Boolean = containerHolder.isActiveContainerInstalled()
     val remoteConnections: StateFlow<List<RemoteConnection>> get() = containerHolder.remoteConnections
     fun reconnectSsh() = containerHolder.reconnectSsh()
     fun setActiveContainerProfile(id: String) = containerHolder.setActiveContainerProfile(id)

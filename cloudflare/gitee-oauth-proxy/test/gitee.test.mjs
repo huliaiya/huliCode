@@ -229,8 +229,8 @@ test("upstream 5xx retried, business 4xx not retried", async (t) => {
 test("upstream reset exhausted after retries returns 502", async (t) => {
   const h = makeHarness(t);
   h.state.failuresBeforeSuccess = 99;
-  const res = await h.call("POST", "/gitee/refresh", {
-    body: { refresh_token: "rt-reset" },
+  const res = await h.call("POST", "/gitee/token", {
+    body: { code: "code-reset", redirect_uri: REDIRECT },
     ip: "1.2.3.13",
   });
   assert.equal(res.status, 502);
@@ -277,4 +277,66 @@ test("stolen code without local secret cannot exchange; wrong secret and replay 
   });
   assert.equal(replay.status, 403);
   assert.equal(h.state.calls.length, 0);
+});
+
+test("defaults: D1 required and legacy exchange off unless explicitly enabled", async (t) => {
+  const h = makeHarness(t, { REQUIRE_D1_RATE_LIMIT: undefined });
+  const health = await h.call("GET", "/health");
+  assert.equal(health.json.d1_required, true);
+  assert.equal(health.json.legacy_exchange_allowed, false);
+  const res = await h.call("POST", "/gitee/token", {
+    body: { code: "abc", redirect_uri: REDIRECT },
+    ip: "1.2.3.30",
+    raw: true,
+  });
+  assert.equal(res.status, 503);
+  assert.equal(res.json.error, "rate_limit_backend_required");
+
+  const h2 = makeHarness(t);
+  const legacy = await h2.call("POST", "/gitee/token", {
+    body: { code: "abc", redirect_uri: REDIRECT },
+    ip: "1.2.3.31",
+    raw: true,
+  });
+  assert.equal(legacy.status, 403);
+  assert.equal(legacy.json.error, "local_secret_required");
+  assert.equal(h2.state.calls.length, 0);
+});
+
+test("intent not burned when rate limited; refresh exchange does not retry", async (t) => {
+  const h = makeHarness(t, { RATE_LIMIT_IP_PER_MINUTE: "1" });
+  const first = await h.call("POST", "/gitee/token", {
+    body: { code: "code-1", redirect_uri: REDIRECT },
+    ip: "1.2.3.40",
+  });
+  assert.equal(first.status, 200);
+  const secret = "intent-secret-2";
+  const intent = await h.call("POST", "/gitee/intent", {
+    body: { secret_hash: sha256(secret), state_hash: sha256("state-1") },
+    ip: "1.2.3.40",
+    raw: true,
+  });
+  assert.equal(intent.status, 200);
+  const body = {
+    code: "code-2", redirect_uri: REDIRECT, state: "state-1",
+    intent_id: intent.json.intent_id, local_secret: secret,
+  };
+  const limited = await h.call("POST", "/gitee/token", {
+    body, ip: "1.2.3.40", raw: true,
+  });
+  assert.equal(limited.status, 429);
+  // 同一意图换 IP 仍可用（限流没烧意图）。
+  const retry = await h.call("POST", "/gitee/token", {
+    body, ip: "1.2.3.41", raw: true,
+  });
+  assert.equal(retry.status, 200);
+
+  const h2 = makeHarness(t);
+  h2.state.failuresBeforeSuccess = 1;
+  const refresh = await h2.call("POST", "/gitee/refresh", {
+    body: { refresh_token: "rt-1" },
+    ip: "1.2.3.42",
+  });
+  assert.equal(refresh.status, 502);
+  assert.equal(h2.state.calls.length, 1);
 });

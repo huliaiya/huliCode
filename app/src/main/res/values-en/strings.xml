@@ -667,7 +667,7 @@
     <string name="huli_gateway_bind_preview_other">Other account</string>
     <string name="huli_gateway_bind_preview_no_other">No existing other account found. Confirming links directly with no usage to merge.</string>
     <string name="huli_gateway_bind_preview_merged">After merging</string>
-    <string name="huli_gateway_bind_preview_merge_note">Confirming adds today\'s usage from both accounts together (capped at the daily limit) and revokes tokens of the merged account and signs out its existing sessions; the current account may not survive. Keeping the current account keeps this sign-in active; keeping the other account issues a new token that is saved automatically. Both sign-in methods will then reach the same account.</string>
+    <string name="huli_gateway_bind_preview_merge_note">Confirming adds today\'s usage (and any already recorded against tomorrow) from both accounts together without a cap — any excess is kept and may already exceed today\'s limit or consume tomorrow\'s quota — and revokes tokens of the merged account and signs out its existing sessions; the current account may not survive. Keeping the current account keeps this sign-in active; keeping the other account issues a new token that is saved automatically. Both sign-in methods will then reach the same account.</string>
     <string name="huli_gateway_bind_usage_today_requests">%1$d requests today</string>
     <string name="huli_gateway_bind_usage_today_tokens">%1$d tokens today</string>
     <string name="huli_gateway_bind_usage_total_requests">%1$d requests total</string>
@@ -743,8 +743,12 @@
     <string name="home_quota_used_remaining">%1$s / %2$s used (%3$s left)</string>
     <string name="home_quota_login_hint">Sign in to Huli Public Site to see today\'s free quota</string>
     <string name="home_quota_loading">Loading today\'s quota…</string>
+    <string name="home_quota_unavailable">Quota unavailable for now; it will retry when you return home</string>
     <string name="home_container_title">Container status</string>
-    <string name="home_container_ready">Local container</string>
+    <string name="home_container_ready">Ready</string>
+    <string name="home_container_not_installed">Not installed</string>
+    <string name="home_container_checking">Checking…</string>
+    <string name="home_container_unknown">Unknown</string>
     <string name="home_ssh_title">SSH status</string>
     <string name="home_ssh_connected">Connected</string>
     <string name="home_ssh_connecting">Connecting</string>
@@ -813,6 +817,7 @@
     <string name="notification_approval_action_reject">Reject</string>
     <string name="notification_approval_action_approve_plan">Approve</string>
     <string name="notification_approval_in_app_only">Sensitive change — open the app to review details before approving</string>
+    <string name="notification_approval_truncated_in_app_only">… (truncated — open the app to review the full details before approving)</string>
     <string name="notification_credential_git_approve_body">%1$s (account %2$s): a container requested the saved credential — approve or reject</string>
     <string name="notification_credential_session_line">Session: %1$s</string>
     <string name="notification_credential_git_fill_title">Git credential needed</string>

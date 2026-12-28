@@ -666,7 +666,7 @@
     <string name="huli_gateway_bind_preview_other">对方账号</string>
     <string name="huli_gateway_bind_preview_no_other">未发现对方既有账号，确认后直接绑定，不合并用量。</string>
     <string name="huli_gateway_bind_preview_merged">合并后</string>
-    <string name="huli_gateway_bind_preview_merge_note">确认后两个账号今日用量相加并封顶每日额度，被合并账号的令牌会被撤销、其既有会话会被踢下线，当前账号也可能不存续；保留当前账号时当前登录不变，保留对方账号时将换发新令牌并自动保存。之后两种登录方式进同一账号。</string>
+    <string name="huli_gateway_bind_preview_merge_note">确认后两个账号今日（及已记入次日的）用量相加且不封顶，超额部分保留、可能使当日已超额或占用次日额度；被合并账号的令牌会被撤销、其既有会话会被踢下线，当前账号也可能不存续；保留当前账号时当前登录不变，保留对方账号时将换发新令牌并自动保存。之后两种登录方式进同一账号。</string>
     <string name="huli_gateway_bind_usage_today_requests">今日请求 %1$d 次</string>
     <string name="huli_gateway_bind_usage_today_tokens">今日 Token %1$d</string>
     <string name="huli_gateway_bind_usage_total_requests">累计请求 %1$d 次</string>
@@ -742,8 +742,12 @@
     <string name="home_quota_used_remaining">已用 %1$s / %2$s（剩余 %3$s）</string>
     <string name="home_quota_login_hint">登录公益站账号后显示今日免费额度</string>
     <string name="home_quota_loading">正在读取今日额度…</string>
+    <string name="home_quota_unavailable">暂时无法读取今日额度，稍后回到首页会自动重试</string>
     <string name="home_container_title">容器状态</string>
-    <string name="home_container_ready">本地容器</string>
+    <string name="home_container_ready">已就绪</string>
+    <string name="home_container_not_installed">未安装</string>
+    <string name="home_container_checking">检查中…</string>
+    <string name="home_container_unknown">状态未知</string>
     <string name="home_ssh_title">SSH 状态</string>
     <string name="home_ssh_connected">已连接</string>
     <string name="home_ssh_connecting">连接中</string>
@@ -812,6 +816,7 @@
     <string name="notification_approval_action_reject">拒绝</string>
     <string name="notification_approval_action_approve_plan">批准</string>
     <string name="notification_approval_in_app_only">敏感变更，请打开 App 查看详情后确认</string>
+    <string name="notification_approval_truncated_in_app_only">…（内容过长已截断，请打开 App 查看详情后确认）</string>
     <string name="notification_credential_git_approve_body">%1$s（账号 %2$s）：容器请求已保存凭证，批准或拒绝</string>
     <string name="notification_credential_session_line">会话：%1$s</string>
     <string name="notification_credential_git_fill_title">Git 需要填写凭证</string>

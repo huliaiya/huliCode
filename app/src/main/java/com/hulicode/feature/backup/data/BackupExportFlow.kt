@@ -247,7 +247,7 @@ internal suspend fun BackupManagerImpl.writeTarGz(
                 writeMetadataEntry(tar, metadata)
                 onProgress(5)
                 if (options.workspaceFiles) {
-                    writeWorkspaceEntries(tar, metadata.workspaces.sumOf { it.fileCount }, onProgress)
+                    writeWorkspaceEntries(tar, metadata.workspaces.sumOf { it.fileCount }, onProgress, plaintextExport)
                 } else {
                     onProgress(35)
                 }
@@ -308,10 +308,37 @@ internal suspend fun BackupManagerImpl.writeTarGz(
 }
 
 /**
- * 明文/自动备份工作区秘密扫描：按名拦截秘密文件（不看大小/二进制，
- * .npmrc/.aws/credentials/id_ecdsa/.p12/kubeconfig 等），文本文件
- * 再扫内容内嵌令牌（上限 8MiB；更大文件与二进制只靠按名拦截，
- * 无法逐字节证明无令牌——明文带工作区文件本就要求可信位置）。
+ * 流式明文秘密扫描器：分块喂入文件字节（ISO-8859-1 保字节原样，
+ * 二进制里嵌的 ASCII 令牌同样可扫），块间保留重叠尾巴防令牌被
+ * 分块切断漏检。大文件不再整读内存，也不再因超过上限跳过扫描。
+ */
+internal class PlaintextSecretScanner {
+    private var tail: String = ""
+    var found: Boolean = false
+        private set
+
+    fun feed(bytes: ByteArray, length: Int) {
+        if (found || length <= 0) return
+        val text = tail + String(bytes, 0, length, Charsets.ISO_8859_1)
+        if (BackupSecurity.containsPlaintextSecret(text)) {
+            found = true
+            return
+        }
+        tail = text.takeLast(OVERLAP_CHARS)
+    }
+
+    private companion object {
+        const val OVERLAP_CHARS = 8192
+    }
+}
+
+/**
+ * 明文备份工作区秘密扫描（预检，快速失败）：
+ * - 按名拦截秘密文件（不看大小/二进制）；
+ * - `.git` 历史对象（objects/pack）无法内容扫描证明无密钥，直接拒绝；
+ * - 其余文件流式全量内容扫描，不再有 8MiB 上限与二进制跳过。
+ * 写入阶段还会对实际写入的字节复检（见 writeWorkspaceEntries），
+ * 预检与写入之间的文件变更竞态由写入复检兜底。
  */
 internal fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
     var found = false
@@ -320,30 +347,31 @@ internal fun BackupManagerImpl.workspaceSecretsPresent(): Boolean {
         val root = File(ws.path)
         walkWorkspaceFiles(ws) { file, parts ->
             if (found) return@walkWorkspaceFiles
-            if (BackupSecurity.isSensitiveWorkspacePath(parts)) {
+            if (BackupSecurity.isSensitiveWorkspacePath(parts) ||
+                BackupSecurity.isGitHistoryPath(parts)
+            ) {
                 found = true
                 return@walkWorkspaceFiles
             }
-            // .git 内部对象/引用是二进制与哈希，内容扫描只会误报；
-            // .git/config 已在写入时净化，hooks/凭据文件已排除。
-            if (parts.firstOrNull() == ".git") return@walkWorkspaceFiles
-            if (file.length() in 1..WORKSPACE_CONTENT_SCAN_BYTES) {
-                val bytes = com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
-                    root, file, WORKSPACE_CONTENT_SCAN_BYTES
-                )
-                if (bytes != null && bytes.none { it == 0.toByte() }) {
-                    val text = bytes.toString(Charsets.UTF_8)
-                    if (com.hulicode.core.util.LogRedactor.redactInlineSecrets(text) != text) {
-                        found = true
-                    }
+            // .git/config 写入时净化，不扫原文；其余 .git 内部文件
+            // （description/refs 等）照常扫。
+            if (BackupSecurity.isGitConfigPath(parts)) return@walkWorkspaceFiles
+            val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file)
+                ?: return@walkWorkspaceFiles
+            opened.use { input ->
+                val scanner = PlaintextSecretScanner()
+                val buffer = ByteArray(64 * 1024)
+                while (!scanner.found) {
+                    val n = input.stream.read(buffer)
+                    if (n < 0) break
+                    scanner.feed(buffer, n)
                 }
+                if (scanner.found) found = true
             }
         }
     }
     return found
 }
-
-private const val WORKSPACE_CONTENT_SCAN_BYTES: Long = 8L * 1024 * 1024
 
 /**
  * 导出条目数上限校验：超限显式取消导出并说明（用户可分批/清理后重试），
@@ -875,7 +903,8 @@ internal fun BackupManagerImpl.collectWorkspaceMetas(
 internal fun BackupManagerImpl.writeWorkspaceEntries(
     tar: TarArchiveOutputStream,
     totalFiles: Int = 0,
-    onProgress: (Int) -> Unit = {}
+    onProgress: (Int) -> Unit = {},
+    plaintextExport: Boolean = false
 ) {
     var done = 0
     backupLocalWorkspaces().forEach { ws ->
@@ -892,6 +921,17 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
                 }
         }
         walkWorkspaceFiles(ws) { file, parts ->
+            // 明文写入时复检（防预检-写入竞态：预检后新出现的秘密文件/
+            // git 历史对象在此拦截，整个导出中止、临时文件被删除，
+            // 不会把秘密写进明文备份）。
+            if (plaintextExport &&
+                (BackupSecurity.isSensitiveWorkspacePath(parts) ||
+                    BackupSecurity.isGitHistoryPath(parts))
+            ) {
+                throw IllegalArgumentException(
+                    context.getString(R.string.backup_plaintext_export_secrets)
+                )
+            }
             val entryName = "workspaces/${ws.name}/${parts.joinToString("/")}"
             val written = if (BackupSecurity.isGitConfigPath(parts)) {
                 // .git/config 可能带远程 URL 令牌与 hooksPath 等可执行配置：
@@ -907,7 +947,7 @@ internal fun BackupManagerImpl.writeWorkspaceEntries(
                     false
                 }
             } else {
-                writeTarFileEntry(tar, entryName, root, file)
+                writeTarFileEntry(tar, entryName, root, file, plaintextExport)
             }
             if (!written) {
                 // 单个文件写入失败跳过并记录，不毁整包；预检阶段已把
@@ -981,12 +1021,18 @@ internal fun BackupManagerImpl.writeTarFileEntry(
     tar: TarArchiveOutputStream,
     name: String,
     root: File,
-    file: File
+    file: File,
+    plaintextExport: Boolean = false
 ): Boolean {
     val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file) ?: return false
     opened.use { input ->
         val entry = TarArchiveEntry(name).apply { size = opened.size; if (file.canExecute()) mode = 0b111101101 }
         tar.putArchiveEntry(entry)
+        // 明文导出对实际写入的字节流式复检：预检后文件被改入令牌
+        // 也在此中止整个导出（临时文件删除，不落到用户输出）。
+        val scanner = if (plaintextExport &&
+            !BackupSecurity.isGitConfigPath(name.split('/').drop(2))
+        ) PlaintextSecretScanner() else null
         val buffer = ByteArray(64 * 1024)
         var remaining = opened.size
         while (remaining > 0) {
@@ -1004,6 +1050,12 @@ internal fun BackupManagerImpl.writeTarFileEntry(
                     remaining -= chunk
                 }
             } else {
+                scanner?.feed(buffer, n)
+                if (scanner?.found == true) {
+                    throw IllegalArgumentException(
+                        context.getString(R.string.backup_plaintext_export_secrets)
+                    )
+                }
                 tar.write(buffer, 0, n)
                 remaining -= n
             }

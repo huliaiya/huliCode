@@ -16,12 +16,14 @@ RATE_LIMIT_IP_PER_MINUTE = "10"
 RATE_LIMIT_TOKEN_PER_MINUTE = "5"
 RATE_LIMIT_GLOBAL_PER_MINUTE = "300"
 RATE_LIMIT_GLOBAL_PER_HOUR = "5000"
-# 未绑 D1 时 fail-closed 503，不退回内存限流多 isolate 放大。
-# 合并/部署前必须先建 D1 并把 database_id 写回下方绑定（见 README），
-# 否则代换口整体不可用（App 会回退本机 Secret 流程）。
-REQUIRE_D1_RATE_LIMIT = "false" # D1 创建并绑定后改 true（见 README）
-# 过渡期兼容旧 App（无本机秘密意图的代换）；带意图的新 App 全量后必须改 false。
-ALLOW_LEGACY_EXCHANGE = "true"
+# 未绑 D1 时 fail-closed 503，不退回内存限流多 isolate 放大（代码
+# 默认同样要求 D1，写错布尔也按要求处理）。部署前必须先建 D1、
+# 把 database_id 写回下方绑定并取消注释（见 README），否则代换口
+# 整体不可用（App 会回退本机 Secret 流程）。
+REQUIRE_D1_RATE_LIMIT = "true"
+# 过渡期兼容旧 App（无本机秘密意图的代换）默认关闭；只有协调部署
+# 过渡期才临时改 "true"，新 App 全量后必须改回 "false"。
+ALLOW_LEGACY_EXCHANGE = "false"
 # Turnstile（可选）：App 支持传 turnstile_token 前不要配置 secret
 # TURNSTILE_SECRET_KEY；配置时必须同时填下面两项清单，否则 503。
 TURNSTILE_EXPECTED_HOSTNAMES = ""

@@ -8,20 +8,19 @@ Worker 不记录任何 code/token 日志。
 
 ## 接口
 
-- `POST /gitee/intent`，JSON：`{"secret_hash": "<本机一次性秘密的 SHA-256>", "state_hash": "<授权 state 的 SHA-256，可选>"}`，返回 `{"intent_id": "...", "expires_in": 600}`；意图 10 分钟过期、只能消费一次，只存哈希。
-- `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback", "state": "...", "intent_id": "...", "local_secret": "..."}`；Worker 校验秘密/state 摘要与登记意图一致并消费意图后才代换，无秘密或不符返回 403。
+- `POST /gitee/intent`，JSON：`{"secret_hash": "<本机一次性秘密的 SHA-256>", "state_hash": "<授权 state 的 SHA-256，可选>"}`，返回 `{"intent_id": "...", "expires_in": 600}`；意图 10 分钟过期、只能消费一次（消费即删行），只存哈希；登记有同 IP + 全局限流，未过期意图全局上限 10000，过期/已用行登记与定期清理时删除。
+- `POST /gitee/token`，JSON：`{"code": "...", "redirect_uri": "http://127.0.0.1:53682/oauth/gitee/callback", "state": "...", "intent_id": "...", "local_secret": "..."}`；Worker 先过限流、再校验秘密/state 摘要与登记意图一致并消费意图后才代换（被限流拒绝不烧意图），无秘密或不符返回 403。
 - `POST /gitee/refresh`，JSON：`{"refresh_token": "...", "intent_id": "...", "local_secret": "..."}`，同样必须先登记意图。
-- `GET /health`：`{ok, rate_backend, d1_required, turnstile}`，部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`）
+- `GET /health`：`{ok, rate_backend, d1_required, legacy_exchange_allowed, turnstile}`，部署后核验 D1 绑定是否生效（`rate_backend` 应为 `d1`、`legacy_exchange_allowed` 应为 `false`）
 
 **设计残留（明示）**：本机恶意应用抢占回环端口窃取 code 时没有 App 的一次性秘密，
 无法直接经代换口换 token。但意图登记本身无鉴权，攻击者窃取后自行登记新意图仍可代换——
 Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定。防线还包括 code 一次性+
-短时效、refresh token 保密、多维限流与面板 WAF。部署顺序：先部署本 Worker 并临时设
-`ALLOW_LEGACY_EXCHANGE=true` 兼容旧 App，新 App 全量后必须关闭该变量（默认关闭）。
+短时效、refresh token 保密、多维限流与面板 WAF。部署顺序：先建 D1 并绑定（默认 `REQUIRE_D1_RATE_LIMIT="true"`，未绑代换口 503），再部署本 Worker；`ALLOW_LEGACY_EXCHANGE` 默认 `"false"`，只在协调部署过渡期临时开启、新 App 全量后必须关闭。
 
 只接受无 `Origin` 的原生请求（浏览器跨站拒绝 403 `origin_not_allowed`），回调地址固定校验，
 请求体按实际字节数限长 4KB（413 `body_too_large`）。Gitee 返回的 JSON 原样透传状态码与正文；
-上游超时（默认 15 秒）返回 504 `upstream_timeout`，连接失败 502 `upstream_unavailable`，
+上游超时（默认 15 秒）返回 504 `upstream_timeout`，连接失败 502 `upstream_unavailable`（授权码代换对瞬时故障内部重试，refresh 代换不重试、防轮换语义下烧掉新令牌），
 非 JSON 正文归一化为 `upstream_error`。
 
 ## 限流（无鉴权口的主要防线）

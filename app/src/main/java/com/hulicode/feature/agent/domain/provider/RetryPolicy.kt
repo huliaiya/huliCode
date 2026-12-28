@@ -1000,7 +1000,14 @@ suspend fun <T> retryStaircase(
                         e, maxRetries, gatewayStageRetries, alreadyUsedRetries
                     )
                     if (attempt >= keyEffectiveMax) throw e
+                    // 切 Key 后同样退避再重发（尊重 Retry-After/余额/网关口径）：
+                    // 此前立即重发，多 Key 轮换会对同一限流窗口连打一串请求。
+                    val wait = retryDelayMillis(
+                        alreadyUsedRetries.coerceAtLeast(0) + attempt, e, backoff, jitterRandom
+                    )
                     attempt++
+                    awaitNetworkIfOffline()
+                    if (wait > 0) withPermitReleased { delay(wait) }
                     continue
                 }
                 // 确定性错误（结构化 4xx、本地策略拒绝、证书失败）无 Key 可切时
@@ -1070,12 +1077,18 @@ suspend fun streamWithStaircaseRetry(
             if (!isRetriableConversationError(e)) throw e
             if (!isRetriableNetworkError(e)) {
                 if (onKeyFailure?.invoke(e, !receivedContent) == true) {
-                    // Key 切换计入总次数，不重置（见 retryStaircase 同口径）。
+                    // Key 切换计入总次数，不重置（见 retryStaircase 同口径）；
+                    // 切后退避再重发，不对同一限流窗口立即连打。
                     val keyEffectiveMax = effectiveMaxRetries(
                         e, maxRetries, gatewayStageRetries, alreadyUsedRetries
                     )
                     if (attempt >= keyEffectiveMax) throw e
+                    val wait = retryDelayMillis(
+                        alreadyUsedRetries.coerceAtLeast(0) + attempt, e, backoff, jitterRandom
+                    )
                     attempt++
+                    awaitNetworkIfOffline()
+                    if (wait > 0) withPermitReleased { delay(wait) }
                     continue
                 }
                 if (!receivedContent && isDeterministicClientError(e)) throw e

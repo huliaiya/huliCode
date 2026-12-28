@@ -16,7 +16,7 @@ CREATE INDEX IF NOT EXISTS idx_rate_limits_window_start
   ON rate_limits(window_start);
 
 -- 本机秘密一次性意图：只存 intent_id/秘密/state 的 SHA-256 哈希，
--- 10 分钟过期、原子消费一次（used 0->1）。过期行可定期清理。
+-- 10 分钟过期、原子消费即删除；登记/清理时删过期行，全局未过期上限 10000。
 CREATE TABLE IF NOT EXISTS oauth_intents (
   id_hash TEXT PRIMARY KEY,
   secret_hash TEXT NOT NULL,
@@ -24,3 +24,6 @@ CREATE TABLE IF NOT EXISTS oauth_intents (
   expires_at INTEGER NOT NULL,
   used INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE INDEX IF NOT EXISTS idx_oauth_intents_expires_at
+  ON oauth_intents(expires_at);

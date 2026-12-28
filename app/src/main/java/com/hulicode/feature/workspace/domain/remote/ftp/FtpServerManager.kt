@@ -212,7 +212,19 @@ class FtpServerManager @Inject constructor(
             val serverFactory = FtpServerFactory()
             val listenerFactory = ListenerFactory()
             listenerFactory.port = _port.value
-            runCatching { listenerFactory.serverAddress = getLocalIpAddress() }
+            // 只绑定选定的局域网地址：此前 setServerAddress 失败被
+            // runCatching 吞掉，监听器回落绑定全部网卡（含公网/VPN 接口），
+            // 明文 FTP 服务暴露面远超用户预期。绑定失败直接报错不启动。
+            val bindAddress = getLocalIpAddress()
+            check(bindAddress.isNotBlank()) { "无法确定局域网绑定地址" }
+            listenerFactory.serverAddress = bindAddress
+            // 被动数据端口收窄到固定小段并宣告绑定地址，避免全端口监听。
+            runCatching {
+                val dccFactory = org.apache.ftpserver.DataConnectionConfigurationFactory()
+                dccFactory.passivePorts = "50000-50020"
+                dccFactory.passiveExternalAddress = bindAddress
+                listenerFactory.dataConnectionConfiguration = dccFactory.createDataConnectionConfiguration()
+            }
             serverFactory.addListener("default", listenerFactory.createListener())
 
             val userManager = FtpServerUserManager(

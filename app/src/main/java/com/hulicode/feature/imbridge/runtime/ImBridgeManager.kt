@@ -1650,8 +1650,12 @@ class ImBridgeManager @Inject constructor(
         return if (detail.isNotEmpty()) "本轮执行失败：$detail" else "本轮执行失败"
     }
 
-    private fun errorReplyText(messages: List<AgentMessageRecord>, outcome: ReplyOutcome): String {
-        val trace = collectTrace(messages)
+    private fun errorReplyText(
+        messages: List<AgentMessageRecord>,
+        outcome: ReplyOutcome,
+        includeReasoning: Boolean = true
+    ): String {
+        val trace = collectTrace(messages, includeReasoning)
         return buildString {
             append(streamFailureText(outcome))
             if (trace.isNotBlank()) append("\n\n").append(trace)
@@ -1742,7 +1746,7 @@ class ImBridgeManager @Inject constructor(
         val messages = listMessagesAfter(sessionId, startCursor)
         var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
         if (outcome.status == "error" || !outcome.error.isNullOrBlank()) {
-            val failure = errorReplyText(messages, outcome)
+            val failure = errorReplyText(messages, outcome, BridgeSenderPolicy.isOwner(account, config.allowList, message.userId))
             emitText(account, message, failure, config.maxChunkChars, isFinal = true)
             return ReplyResult(lastTimestamp)
         }
@@ -1760,7 +1764,7 @@ class ImBridgeManager @Inject constructor(
         val messagesForReply = collected.first.ifEmpty { messages }
         lastTimestamp = messagesForReply.maxOfOrNull { it.timestamp } ?: lastTimestamp
         val text = collected.second.ifEmpty { collectAssistantText(messages) }
-        val trace = collectTrace(messagesForReply)
+        val trace = collectTrace(messagesForReply, BridgeSenderPolicy.isOwner(account, config.allowList, message.userId))
         val attachments = collectRunAttachments(messagesForReply)
         val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
         if (combined.isEmpty()) {
@@ -1778,7 +1782,7 @@ class ImBridgeManager @Inject constructor(
         val messages = listMessagesAfter(sessionId, startCursor)
         var lastTimestamp = messages.maxOfOrNull { it.timestamp } ?: 0L
         if (outcome.status == "error" || !outcome.error.isNullOrBlank()) {
-            val failure = errorReplyText(messages, outcome)
+            val failure = errorReplyText(messages, outcome, BridgeSenderPolicy.isOwner(account, config.allowList, message.userId))
             emitText(account, message, failure, config.maxChunkChars, isFinal = true)
             return ReplyResult(lastTimestamp)
         }
@@ -1790,7 +1794,7 @@ class ImBridgeManager @Inject constructor(
         val messagesForReply = collected.first.ifEmpty { messages }
         lastTimestamp = messagesForReply.maxOfOrNull { it.timestamp } ?: lastTimestamp
         val text = lastAssistantText(messagesForReply)
-        val trace = collectTrace(messagesForReply)
+        val trace = collectTrace(messagesForReply, BridgeSenderPolicy.isOwner(account, config.allowList, message.userId))
         val attachments = collectRunAttachments(messagesForReply)
         val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
         if (combined.isEmpty()) {
@@ -1804,7 +1808,8 @@ class ImBridgeManager @Inject constructor(
     }
 
     private suspend fun replyStream(account: ChannelAccount, message: IncomingMessage, sessionId: String, startCursor: Long): ReplyResult {
-        val tracker = BridgeStreamTracker()
+        val isOwner = BridgeSenderPolicy.isOwner(account, config.allowList, message.userId)
+        val tracker = BridgeStreamTracker(includeReasoning = isOwner, includeToolArgs = isOwner)
         val initial = awaitRunStart(sessionId)
         if (initial?.running == true) {
             val interval = config.streamIntervalMs.coerceIn(800, 1500).toLong()
@@ -1823,7 +1828,7 @@ class ImBridgeManager @Inject constructor(
                 val failure = if (tracker.sentAnything) {
                     streamFailureText(outcome)
                 } else {
-                    errorReplyText(finalMessages, outcome)
+                    errorReplyText(finalMessages, outcome, BridgeSenderPolicy.isOwner(account, config.allowList, message.userId))
                 }
                 sendStreamingText(account, message, failure, isFinal = attachments.isEmpty())
             }
@@ -1838,7 +1843,7 @@ class ImBridgeManager @Inject constructor(
                     sendStreamingText(account, message, update, isFinal = attachments.isEmpty())
                 } else {
                     val text = collectAssistantText(messagesForReply)
-                    val trace = collectTrace(messagesForReply)
+                    val trace = collectTrace(messagesForReply, BridgeSenderPolicy.isOwner(account, config.allowList, message.userId))
                     val combined = listOf(trace, text).filter { it.isNotBlank() }.joinToString("\n\n")
                     if (combined.isNotEmpty()) {
                         sendStreamingText(account, message, combined, isFinal = attachments.isEmpty())
@@ -2603,7 +2608,9 @@ class ImBridgeManager @Inject constructor(
             if (containerReadable) {
                 val size = fileAccessProvider.fileSize(containerPath)
                 if (size > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
-                bytes = fileAccessProvider.readBytes(containerPath)
+                // 有界读：检查大小与读取之间文件被换大时不整读进内存（TOCTOU/OOM）。
+                bytes = fileAccessProvider.readBytes(containerPath, maxBytes)
+                if (bytes.size > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
             } else {
                 // 无 fallback 时不再按宿主绝对路径直读（那等于任意文件外发通道）。
                 val local = fallbackLocalPath?.let(::File)
@@ -2628,7 +2635,17 @@ class ImBridgeManager @Inject constructor(
                 }
                 if (!local.isFile || java.nio.file.Files.isSymbolicLink(local.toPath())) return false to "读不到这个文件，检查路径是否正确（相对工作区）"
                 if (local.length() > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
-                bytes = java.nio.file.Files.newInputStream(local.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readBytes() }
+                bytes = java.nio.file.Files.newInputStream(local.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS).use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (out.size() + n > maxBytes) return false to "文件超过 ${maxBytes / 1024 / 1024} MB"
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                }
                 if (local.canonicalPath != canonical) return false to "只能发送工作区内的文件"
             }
             val name = displayName.trim().ifBlank {
@@ -2689,8 +2706,11 @@ class ImBridgeManager @Inject constructor(
     }
 
     /** 本轮深度思考与工具调用摘要；桥接回复会一并回传给用户。 */
-    private fun collectTrace(messages: List<AgentMessageRecord>): String {
-        val reasoning = messages.asSequence()
+    private fun collectTrace(
+        messages: List<AgentMessageRecord>,
+        includeReasoning: Boolean = true
+    ): String {
+        val reasoning = if (!includeReasoning) "" else messages.asSequence()
             .filter { it.role == MessageRole.ASSISTANT && !it.isCompactionMarker && !it.isContextSummary }
             .mapNotNull { it.reasoning?.trim()?.takeIf(String::isNotEmpty) }
             .distinct()
@@ -2706,7 +2726,7 @@ class ImBridgeManager @Inject constructor(
                     record.isError -> "失败"
                     else -> "完成"
                 }
-                val args = record.toolArgs?.let(::bridgePreviewToolArgs)
+                val args = if (includeReasoning) record.toolArgs?.let(::bridgePreviewToolArgs) else null
                 val error = if (!pending && record.isError) bridgeToolErrorPreview(record.content) else null
                 val head = "· $name（$status）${if (args != null) " $args" else ""}"
                 if (error != null) "$head\n  错误：$error" else head

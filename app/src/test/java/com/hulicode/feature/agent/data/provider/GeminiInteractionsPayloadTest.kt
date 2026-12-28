@@ -154,15 +154,17 @@ class GeminiInteractionsPayloadTest {
     }
 
     @Test
-    fun orphan_tool_result_is_dropped() {
+    fun orphan_tool_result_is_preserved_as_user_text() {
         val result = steps(
             listOf(
                 AgentMessage.UserMessage(content = "hi"),
                 AgentMessage.ToolResultMessage(id = "gone", toolName = "readFile", result = "内容")
             )
         )
-        assertEquals(1, result.size)
+        // 不发 function_result，但结果文本保留为用户输入
+        assertEquals(2, result.size)
         assertEquals(InteractionStep.USER_INPUT, result[0].type())
+        assertEquals(InteractionStep.USER_INPUT, result[1].type())
     }
 
     @Test

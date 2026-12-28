@@ -5,6 +5,8 @@ import com.hulicode.feature.execution.domain.SshPrivateKeyStore
 import com.hulicode.feature.execution.domain.RemoteAuth
 import com.hulicode.feature.workspace.domain.remote.RemoteFileInfo
 import com.hulicode.feature.workspace.domain.remote.RemoteSyncClient
+import com.hulicode.feature.workspace.domain.remote.isSafeRemoteChildName
+import com.hulicode.feature.workspace.domain.remote.replaceDownloadedFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -106,8 +108,7 @@ class SftpSyncClient(
                 val tmp = File.createTempFile(".hulicode-", ".part", parent)
                 try {
                     sftp.get(remotePath, tmp.absolutePath)
-                    if (target.exists() && !target.delete()) throw java.io.IOException("Cannot replace $localPath")
-                    if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = false); tmp.delete() }
+                    replaceDownloadedFile(tmp, target)
                 } catch (e: Exception) { tmp.delete(); throw e }
             }
         }
@@ -140,6 +141,13 @@ class SftpSyncClient(
                         fun rmTree(path: String) {
                             for (child in sftp.ls(path)) {
                                 if (child.name == "." || child.name == "..") continue
+                                // 服务端返回的名称必须单段校验：含 ../ 或绝对
+                                // 路径的名称拼下去会越出挂载目录删远程其它路径。
+                                if (!isSafeRemoteChildName(child.name)) {
+                                    throw java.io.IOException(
+                                        "Refusing to delete unsafe remote entry name: ${child.name}"
+                                    )
+                                }
                                 val cp = "$path/${child.name}"
                                 if (child.attributes.type == FileMode.Type.DIRECTORY) rmTree(cp) else sftp.rm(cp)
                             }

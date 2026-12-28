@@ -111,6 +111,47 @@ class ProviderRequestConcurrencyLimiterTest {
     }
 
     @Test
+    fun staleSnapshotDoesNotOverwriteAuthoritativeLimit() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        // 配置保存写入权威上限 1；旧快照（不限/更高）到达不能覆盖或绕过。
+        limiter.updateLimit("provider-a", 1)
+        val releaseFirst = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 0) {
+                releaseFirst.await()
+            }
+        }
+        val second = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 99) {
+                secondEntered.complete(Unit)
+            }
+        }
+        assertFalse(secondEntered.isCompleted)
+        releaseFirst.complete(Unit)
+        first.await()
+        second.await()
+        assertTrue(secondEntered.isCompleted)
+    }
+
+    @Test
+    fun authoritativeUnlimitedIgnoresStaleFiniteSnapshot() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        limiter.updateLimit("provider-a", 0)
+        val releaseFirst = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit("provider-a", maxConcurrentRequests = 1) {
+                releaseFirst.await()
+            }
+        }
+        var secondEntered = false
+        limiter.withPermit("provider-a", maxConcurrentRequests = 1) { secondEntered = true }
+        assertTrue(secondEntered)
+        releaseFirst.complete(Unit)
+        first.await()
+    }
+
+    @Test
     fun backoffReleasesPermitForQueuedRequest() = runTest {
         val limiter = ProviderRequestConcurrencyLimiter()
         val secondEntered = CompletableDeferred<Unit>()

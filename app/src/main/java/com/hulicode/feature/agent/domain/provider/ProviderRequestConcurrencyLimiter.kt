@@ -1,17 +1,21 @@
 package com.hulicode.feature.agent.domain.provider
 
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.collections.ArrayDeque
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * 退避期间临时释放并发许可的句柄（经协程上下文传递给重试层）：
  * 退避等待不占许可，排队请求可先行；退避结束重新排队获取。
+ * release/reacquire 可能被不同协程并发调用，句柄内部必须并发安全。
  */
 class RequestPermitSuspension internal constructor(
     private val releasePermit: () -> Unit,
@@ -28,13 +32,23 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
     private val lock = Any()
     private val gates = mutableMapOf<String, Gate>()
 
+    /**
+     * 经 [updateLimit] 写入的权威上限（保存供应商配置时调用）。
+     * 此前每个 withPermit 调用方都把自己配置快照里的上限写回 gate：
+     * 旧快照的请求（改配置前装配的 provider/judge/生图等）到达时，
+     * 会把刚调高/调低的新上限覆盖回旧值；上限为 0 的旧快照甚至直接绕过限流。
+     * 现在权威上限一旦写入，withPermit 的入参只作首次建 gate 的种子，不再覆盖。
+     */
+    private val authoritativeLimits = mutableMapOf<String, Int>()
+
     /** 用户调高并发上限后立即放行排队者，不等当前请求结束或新请求到达。 */
     fun updateLimit(providerId: String, maxConcurrentRequests: Int) {
         if (providerId.isBlank()) return
         val admitted = synchronized(lock) {
+            val limit = normalizeLimit(maxConcurrentRequests)
+            authoritativeLimits[providerId] = limit
             val gate = gates[providerId] ?: return
-            // 0 表示不限：已有排队者全部放行。
-            gate.limit = if (maxConcurrentRequests <= 0) Int.MAX_VALUE else maxConcurrentRequests
+            gate.limit = limit
             admitWaitersLocked(gate)
         }
         admitted.forEach { it.admitted.complete(Unit) }
@@ -47,55 +61,76 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
         onAdmitted: suspend () -> Unit = {},
         block: suspend () -> T
     ): T {
-        if (providerId.isBlank() || maxConcurrentRequests <= 0) return block()
+        if (providerId.isBlank()) return block()
 
+        // 不限时 gate 为 null 直接放行；block 绝不能在锁内执行。
         val gate = synchronized(lock) {
-            val current = gates[providerId]
-            val selected = if (current == null || current.users == 0 && current.limit != maxConcurrentRequests) {
-                Gate(maxConcurrentRequests).also { gates[providerId] = it }
-            } else {
-                // 用户中途改并发上限即时生效：调高后立即放行排队者（见下方 admit），
-                // 调低后不再放行到旧上限。
-                current.limit = maxConcurrentRequests
-                current
+            val authoritative = authoritativeLimits[providerId]
+            // 权威上限为不限：直接放行（旧快照的有限值也不能把不限改回有限）。
+            if (authoritative == Int.MAX_VALUE) return@synchronized null
+            // 无权威上限且入参不限：放行且不建 gate，后续 updateLimit 仍可生效。
+            if (authoritative == null && maxConcurrentRequests <= 0) return@synchronized null
+            val existing = gates[providerId]
+            val selected = when {
+                existing == null -> Gate(authoritative ?: normalizeLimit(maxConcurrentRequests))
+                    .also { gates[providerId] = it }
+                // gate 已空闲且无权威上限时，允许新快照刷新种子上限；有权威上限时绝不被入参覆盖。
+                existing.users == 0 && authoritative == null -> {
+                    existing.limit = normalizeLimit(maxConcurrentRequests)
+                    existing
+                }
+                else -> existing
             }
             selected.users++
             selected
-        }
-        // 新请求带着调高后的上限到达时，先放行已有排队者再处理自己（公平序）。
+        } ?: return block()
+        // 上限被调高后到达的新请求，先放行已有排队者再处理自己（公平序）。
         admitWaiters(gate)
 
-        var hasPermit = false
+        // 许可持有状态原子化：release/reacquire/收尾可能并发，
+        // 普通 Boolean 的读-改-写会双重释放（activeRequests 变负、超限放行）。
+        val hasPermit = AtomicBoolean(false)
+        val acquireMutex = Mutex()
+
         suspend fun acquire() {
-            val (waiter, requestsAhead) = synchronized(lock) {
-                if (gate.activeRequests < gate.limit && gate.waiters.isEmpty()) {
-                    gate.activeRequests++
-                    hasPermit = true
-                    null to 0
-                } else {
-                    val queued = Waiter().also(gate.waiters::addLast)
-                    queued to (gate.activeRequests + gate.waiters.size - 1)
+            // 并发 reacquire 串行化：第二个等第一个完成后再看是否已持有，避免重复排队占名额。
+            acquireMutex.withLock {
+                if (hasPermit.get()) return
+                val (waiter, requestsAhead) = synchronized(lock) {
+                    if (gate.activeRequests < gate.limit && gate.waiters.isEmpty()) {
+                        gate.activeRequests++
+                        hasPermit.set(true)
+                        null to 0
+                    } else {
+                        val queued = Waiter().also(gate.waiters::addLast)
+                        queued to (gate.activeRequests + gate.waiters.size - 1)
+                    }
                 }
-            }
-            if (waiter == null) return
-            try {
-                onQueued(requestsAhead)
-                waiter.admitted.await()
-                hasPermit = true
-            } catch (failure: Throwable) {
-                synchronized(lock) {
-                    if (waiter.granted) hasPermit = true else gate.waiters.remove(waiter)
+                if (waiter == null) return
+                try {
+                    onQueued(requestsAhead)
+                    waiter.admitted.await()
+                    hasPermit.set(true)
+                } catch (failure: Throwable) {
+                    synchronized(lock) {
+                        if (waiter.granted) {
+                            // 已被放行但等待被取消：名额已计入，标记持有交收尾统一释放。
+                            hasPermit.set(true)
+                        } else {
+                            gate.waiters.remove(waiter)
+                        }
+                    }
+                    throw failure
                 }
-                throw failure
+                onAdmitted()
             }
-            onAdmitted()
         }
 
         fun release() {
+            // CAS 保证只有真正持有者能释放一次，并发重复 release 直接无操作。
+            if (!hasPermit.compareAndSet(true, false)) return
             val admitted = synchronized(lock) {
-                if (!hasPermit) return
-                hasPermit = false
-                gate.activeRequests--
+                gate.activeRequests = (gate.activeRequests - 1).coerceAtLeast(0)
                 admitWaitersLocked(gate)
             }
             admitted.forEach { it.admitted.complete(Unit) }
@@ -105,7 +140,7 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
             acquire()
             val suspension = RequestPermitSuspension(
                 releasePermit = { release() },
-                reacquirePermit = { if (!hasPermit) acquire() }
+                reacquirePermit = { acquire() }
             )
             withContext(suspension) { block() }
         } finally {
@@ -116,6 +151,9 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
             }
         }
     }
+
+    private fun normalizeLimit(maxConcurrentRequests: Int): Int =
+        if (maxConcurrentRequests <= 0) Int.MAX_VALUE else maxConcurrentRequests
 
     private fun admitWaiters(gate: Gate) {
         val admitted = synchronized(lock) { admitWaitersLocked(gate) }

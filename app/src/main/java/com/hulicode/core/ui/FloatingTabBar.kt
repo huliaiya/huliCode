@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,7 +104,7 @@ private fun StyledFloatingTabBar(
         FloatingTabBarStyle.DEFAULT -> Row(
             modifier = modifier
                 .fillMaxWidth()
-                .height(68.dp)
+                .heightIn(min = 68.dp)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .selectableGroup()
         ) {
@@ -149,7 +150,8 @@ private fun StyledFloatingTabBar(
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isSelected) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }
@@ -165,7 +167,7 @@ private fun StyledFloatingTabBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(67.dp)
+                    .heightIn(min = 67.dp)
                     .padding(vertical = 6.dp)
                     .selectableGroup(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -226,7 +228,8 @@ private fun StyledFloatingTabBar(
                             else FontWeight.Normal,
                             color = if (isSelected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -351,7 +354,7 @@ fun FloatingTabBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .heightIn(min = 68.dp)
             .background(
                 Brush.verticalGradient(
                     listOf(maskColor.copy(alpha = 0f), maskColor.copy(alpha = 0.98f))
@@ -419,6 +422,11 @@ fun FloatingTabBar(
 
             if (tabWidth > 0f) {
                 val indicatorWidthDp = with(density) { tabWidth.toDp() }
+                // 滑块高度与 tab 实测高度一致（此前固定 44dp，内容约 53dp，
+                // 大字体下差距更大，滑块与图标/标签不对齐）。
+                val indicatorHeightDp = with(density) {
+                    (tabBounds.values.firstOrNull()?.height ?: 44f).toDp()
+                }
                 val indicatorBrush = remember(isLight, primaryContainerColor) {
                     if (isLight) {
                         Brush.verticalGradient(
@@ -449,7 +457,7 @@ fun FloatingTabBar(
                             scaleY = (2f - stretchScaleX).coerceIn(0.94f, 1f)
                         }
                         .width(indicatorWidthDp)
-                        .height(44.dp)
+                        .height(indicatorHeightDp)
                         .shadow(
                             elevation = 2.dp,
                             shape = RoundedCornerShape(Radius.pill),
@@ -532,7 +540,8 @@ fun FloatingTabBar(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = fgColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -646,7 +655,7 @@ fun FloatingTabBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .heightIn(min = 68.dp)
             .background(
                 Brush.verticalGradient(
                     listOf(maskColor.copy(alpha = 0f), maskColor.copy(alpha = 0.98f))
@@ -695,6 +704,11 @@ fun FloatingTabBar(
 
             if (tabWidth > 0f) {
                 val indicatorWidthDp = with(density) { tabWidth.toDp() }
+                // 滑块高度与 tab 实测高度一致（此前固定 44dp，内容约 53dp，
+                // 大字体下差距更大，滑块与图标/标签不对齐）。
+                val indicatorHeightDp = with(density) {
+                    (tabBounds.values.firstOrNull()?.height ?: 44f).toDp()
+                }
                 val indicatorBrush = remember(isLight, primaryContainerColor) {
                     if (isLight) {
                         Brush.verticalGradient(
@@ -725,7 +739,7 @@ fun FloatingTabBar(
                             scaleY = if (isDragging) 0.98f else (2f - stretchScale.value).coerceIn(0.95f, 1f)
                         }
                         .width(indicatorWidthDp)
-                        .height(44.dp)
+                        .height(indicatorHeightDp)
                         .shadow(
                             elevation = 2.dp,
                             shape = RoundedCornerShape(Radius.pill),
@@ -801,7 +815,8 @@ fun FloatingTabBar(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                             color = fgColor,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                         )
                     }
                 }

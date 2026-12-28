@@ -23,5 +23,10 @@ class GeminiPenaltyCapabilityTest {
         assertFalse(supportsGeminiRepetitionPenalty("gemini-2.5-flash-tts"))
         assertFalse(supportsGeminiRepetitionPenalty("gemini-3.1-flash-image"))
         assertFalse(supportsGeminiRepetitionPenalty("other-model"))
+        // 子串误判：版本段必须锚定在 gemini- 之后。
+        assertFalse(supportsGeminiRepetitionPenalty("gemini-foo-2.5-flash"))
+        assertFalse(supportsGeminiRepetitionPenalty("my-gemini-2.5-flash"))
+        assertTrue(supportsGeminiRepetitionPenalty("google/gemini-2.5-flash"))
+        assertTrue(supportsGeminiRepetitionPenalty("models/gemini-2.5-flash"))
     }
 }
