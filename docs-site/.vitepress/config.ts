@@ -48,6 +48,7 @@ export default defineConfig({
         nav: [
           { text: 'Guide', link: '/en/guide/quick-start', activeMatch: '/en/guide/' },
           { text: 'Advanced Tutorials', link: '/en/advanced/build-android-app', activeMatch: '/en/advanced/' },
+          { text: 'Deployment', link: '/en/deploy/', activeMatch: '/en/deploy/' },
           { text: 'Download', link: 'https://github.com/huliaiya/huliCode/releases/latest' },
           { text: 'User Agreement', link: '/en/terms' },
           { text: 'Privacy', link: '/en/privacy' }
@@ -133,6 +134,18 @@ export default defineConfig({
                 { text: 'About & Updates', link: '/en/guide/about' },
                 { text: 'User Agreement', link: '/en/terms' },
                 { text: 'Privacy Policy', link: '/en/privacy' }
+              ]
+            }
+          ],
+          '/en/deploy/': [
+            {
+              text: 'Deployment',
+              items: [
+                { text: 'Deployment Overview', link: '/en/deploy/' },
+                { text: 'Self-host Your Own Public Station', link: '/en/deploy/gateway' },
+                { text: 'Email Registration & Sending Setup', link: '/en/deploy/email-registration' },
+                { text: 'GitHub Sign-in Setup', link: '/en/deploy/github-login' },
+                { text: 'Admin Console', link: '/en/deploy/admin' }
               ]
             }
           ],
@@ -243,6 +256,7 @@ export default defineConfig({
     nav: [
       { text: '使用手册', link: '/guide/quick-start', activeMatch: '/guide/' },
       { text: '进阶教程', link: '/advanced/build-android-app', activeMatch: '/advanced/' },
+      { text: '部署', link: '/deploy/', activeMatch: '/deploy/' },
       { text: '下载', link: 'https://github.com/huliaiya/huliCode/releases/latest' },
       { text: '用户协议', link: '/terms' },
       { text: '隐私政策', link: '/privacy' }
@@ -328,6 +342,18 @@ export default defineConfig({
             { text: '关于与更新', link: '/guide/about' },
             { text: '用户协议', link: '/terms' },
             { text: '隐私政策', link: '/privacy' }
+          ]
+        }
+      ],
+      '/deploy/': [
+        {
+          text: '部署',
+          items: [
+            { text: '部署总览', link: '/deploy/' },
+            { text: '复刻部署自己的公益站', link: '/deploy/gateway' },
+            { text: '邮箱注册与发信配置', link: '/deploy/email-registration' },
+            { text: 'GitHub 登录配置', link: '/deploy/github-login' },
+            { text: '管理后台', link: '/deploy/admin' }
           ]
         }
       ],

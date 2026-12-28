@@ -42,7 +42,9 @@ MAIL_FROM = "hulicode@hello.huliaiya.icu"
 # allowed_models_not_explicit、/health ok=false（/auth 不受影响）。
 # 合并/部署前先按上游 /models 与单价填显式清单（示例格式：
 # "model-a,model-b"），不要留空或通配上线。
-ALLOWED_MODELS = "bu-deepseek-v4.1-flash,huli-flash,bai-deepseek-v4.1-flash-1214,bai-hy4,tok-deepseek/deepseek-v4.1-flash-1214-free,bai-hy4-free,huli-free"
+# 只填上游 /models 里真实存在的模型；上游下线后及时删，后台「恢复
+# env 默认」也会按上游清单过滤不存在的模型、不会把它们加回来。
+ALLOWED_MODELS = "huli-free"
 # 每账号每日对话请求上限（北京时间自然日）。
 DAILY_REQUEST_LIMIT = "500"
 # 每账号每日 token 上限（预扣/按实际 usage 结算；上游失败退还）。

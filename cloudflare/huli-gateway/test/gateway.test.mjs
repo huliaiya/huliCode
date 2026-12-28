@@ -1331,6 +1331,46 @@ test("admin: settings override models/limits/pause, wildcard rejected, clear res
   assert.equal(cleared.json.settings.effective.chat_enabled, true);
 });
 
+test("admin: restore env default skips models missing upstream", async (t) => {
+  // env 清单含上游已不存在的 ghost-model：恢复 env 默认不能把它加回来。
+  const h = makeHarness(t, {
+    ADMIN_TOKEN,
+    ALLOWED_MODELS: "test-model,ghost-model",
+  });
+  const put = (values) => h.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values },
+  });
+  assert.equal(
+    (await put({ allowed_models: ["other-model"] })).status, 200,
+  );
+  const restored = await put({ allowed_models: null });
+  assert.equal(restored.status, 200);
+  assert.deepEqual(restored.json.models_restore.kept, ["test-model"]);
+  assert.deepEqual(restored.json.models_restore.dropped, ["ghost-model"]);
+  assert.deepEqual(
+    restored.json.settings.effective.allowed_models, ["test-model"],
+  );
+
+  // env 默认在上游全不存在：报错并保留现有白名单，不清空不加幽灵模型。
+  const h2 = makeHarness(t, {
+    ADMIN_TOKEN,
+    ALLOWED_MODELS: "ghost-only",
+  });
+  const put2 = (values) => h2.call("PUT", "/admin/api/settings", {
+    token: ADMIN_TOKEN, body: { values },
+  });
+  assert.equal(
+    (await put2({ allowed_models: ["other-model"] })).status, 200,
+  );
+  const failed = await put2({ allowed_models: null });
+  assert.equal(failed.status, 400);
+  assert.equal(failed.json.error.code, "env_models_not_in_upstream");
+  const models = await h2.call("GET", "/admin/api/models", {
+    token: ADMIN_TOKEN,
+  });
+  assert.deepEqual(models.json.allowed_models, ["other-model"]);
+});
+
 test("admin: user management limits/reset/disable/delete + model usage stats", async (t) => {
   const h = makeHarness(t, { ADMIN_TOKEN });
   await h.seedAccount({ id: "acct", email: "a@example.com", token: "huli_tok" });
