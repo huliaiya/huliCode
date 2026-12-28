@@ -54,7 +54,7 @@ class SessionRepoAutoBinder @Inject constructor(
     )
 
     private val pendingLock = Any()
-    private val pendingChecks = mutableListOf<PendingCheck>()
+    private val pendingChecks = mutableListOf<PendingCheck>(); private fun pruneExpiredPendingLocked() { val nowMs = System.currentTimeMillis(); pendingChecks.removeAll { RepoAutoBindScan.isPendingExpired(it.createdAtMs, nowMs, PENDING_TTL_MS) } }
 
     fun mightChangeRepo(command: String): Boolean = RepoAutoBindScan.mightChangeRepo(command)
 
