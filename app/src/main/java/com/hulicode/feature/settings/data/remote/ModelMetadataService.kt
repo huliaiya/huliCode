@@ -224,7 +224,8 @@ class ModelMetadataService @Inject constructor(
                 displayName = "免费模型",
                 contextTokens = 1_000_000,
                 inputTokens = 1_000_000,
-                outputTokens = DEFAULT_OUTPUT_TOKENS,
+                // 免费模型输出上限 640k（用户定版），不再套通用 64k 默认。
+                outputTokens = FREE_OUTPUT_TOKENS,
                 supportsTools = true,
                 supportsVision = false,
                 supportsReasoning = false,
@@ -560,6 +561,7 @@ class ModelMetadataService @Inject constructor(
         const val MODELS_REPO_PATH = "data/models.json"
         const val DEFAULT_CONTEXT_TOKENS = 128_000
         const val DEFAULT_OUTPUT_TOKENS = 64_000
+        const val FREE_OUTPUT_TOKENS = 640_000
 
         /** Gemini 风格的模型 id 前缀（`models/gemini-2.5-pro`），匹配前剥离，忽略大小写。 */
         private const val MODELS_PREFIX = "models/"

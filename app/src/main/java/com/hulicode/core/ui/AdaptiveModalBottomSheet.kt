@@ -100,9 +100,10 @@ fun AdaptiveModalBottomSheet(
     dialogMaxWidth: Dp = 560.dp,
     alwaysBottom: Boolean = false,
     // 全局材质弹层：默认开启，全站底部弹层（模型选择、终端设置等
-    // 85 处调用）统一跟随——全局液态玻璃时容器走与弹出菜单玻璃一致
-    // 的高不透明主题磨砂面（0.94）+ 高光描边，独立窗口跨窗口采样
-    // 主窗口 Backdrop 不可靠，不冒充真折射，下层文字不透上来；
+    // 85 处调用）统一跟随——全局液态玻璃时容器走主题磨砂面 + 高光描边，
+    // 独立窗口跨窗口采样主窗口 Backdrop 不可靠，不冒充真折射；
+    // 容器必须全不透明：0.94 时下层对话文字与输入框边框仍透上来，
+    // 在模型弹层搜索框下形成一条横线、卡片下透字（rc.16 真机反馈）；
     // 全局 MIUI 时 miuix surfaceContainer 纯色面。都关时原样，
     // 调用方自带 containerColor 只在都关时生效。确需例外才传 false。
     globalMaterialSheet: Boolean = true,
@@ -114,7 +115,7 @@ fun AdaptiveModalBottomSheet(
     val effectiveContainerColor = when {
         !globalMaterialSheet -> containerColor
         miuiGlobal -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
-        glassGlobal -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+        glassGlobal -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
         else -> containerColor
     }
     // 高光描边只画在弹层容器外缘一层：此前画在内层 Column 上，
@@ -141,7 +142,7 @@ fun AdaptiveModalBottomSheet(
             sheetState = sheetState,
             shape = shape,
             containerColor = effectiveContainerColor.copy(
-                alpha = maxOf(effectiveContainerColor.alpha, if (globalMaterialSheet && glassGlobal) 0.94f else 0.96f)
+                alpha = maxOf(effectiveContainerColor.alpha, 1f)
             ),
             contentColor = contentColor,
             tonalElevation = tonalElevation,
@@ -180,7 +181,7 @@ fun AdaptiveModalBottomSheet(
                     maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
                 ),
                 color = effectiveContainerColor.copy(
-                    alpha = maxOf(effectiveContainerColor.alpha, if (globalMaterialSheet && glassGlobal) 0.94f else 0.96f)
+                    alpha = maxOf(effectiveContainerColor.alpha, 1f)
                 ),
                 contentColor = contentColor,
                 tonalElevation = tonalElevation

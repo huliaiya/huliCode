@@ -18,10 +18,10 @@ object ProviderCatalog {
             group = ProviderGroup.FREE,
             iconKey = "hulicode",
             getKeyUrl = null,
-            tags = listOf("免费额度", "免注册", "无需 Key", "上下文 1M", "每天最多 1000 次"),
+            tags = listOf("免费额度", "免注册", "无需 Key", "上下文 1M", "输出 640k", "每天最多 1000 次"),
             keylessAllowed = true,
             presets = listOf(
-                ProviderModelPreset(FREE_PROVIDER_MODEL, "免费模型（上下文 1M · 每天最多 1000 次）", contextTokens = 1_000_000)
+                ProviderModelPreset(FREE_PROVIDER_MODEL, "免费模型（上下文 1M · 输出 640k · 每天最多 1000 次）", contextTokens = 1_000_000)
             )
         ),
 

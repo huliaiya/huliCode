@@ -1,0 +1,9 @@
+name = "hulicode-free-proxy"
+main = "src/worker.js"
+compatibility_date = "2026-12-29"
+
+# 拦截免费网关的 OpenAI 兼容入口，服务端注入令牌后回源 New API。
+# 令牌用 wrangler secret put FREE_GATEWAY_TOKEN 设置，不写进仓库。
+routes = [
+  { pattern = "aiapi.huliaiya.icu/v1/*", zone_name = "huliaiya.icu" },
+]

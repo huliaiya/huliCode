@@ -400,7 +400,7 @@ class LlmRequestPipeline @Inject constructor(
                 predictedInput,
                 roomSessionId,
                 sendEvent,
-                contextLimitHint = (predictedInput * 0.45).toInt()
+                contextLimitHint = (predictedInput * 0.30).toInt()
                     .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
             )
             if (preRecovery.compacted) {
@@ -526,10 +526,16 @@ class LlmRequestPipeline @Inject constructor(
             }
             var attemptPrompt = effectiveSystemPrompt
             var attemptEffort = if (preSlim >= 2) {
+                GatewayTimeoutRecovery.lowerEffort(effectiveReasoningEffort, steps = 99, forceLowWhenUnknown = true)
+            } else if (preSlim == 1) {
                 GatewayTimeoutRecovery.lowerEffort(effectiveReasoningEffort, steps = 2, forceLowWhenUnknown = true)
             } else {
                 effectiveReasoningEffort
             }
+            // 大包同时压输出上限：网关窗口耗在首字节+生成时长上，
+            // 64k/640k 输出上限与大输入叠加只会更慢撞 504。
+            if (preSlim >= 2) outputLimit = minOf(outputLimit, 16_384)
+            else if (preSlim == 1) outputLimit = minOf(outputLimit, 32_768)
             if (preSlim > 0) {
                 FileLogger.w(
                     TAG,
@@ -557,11 +563,15 @@ class LlmRequestPipeline @Inject constructor(
             // 大上下文且瘦身级别未用完时给重试层阶段预算：原样试满后抛回这里瘦身；
             // 体量越大原样重发越少（300k+ 为 0，第一次 504 就换更小的包）。
             // 瘦身用完（或小上下文）不设阶段预算，按用户总次数的剩余次数继续重试。
+            // 阶段预算与下方瘦身判定同口径取较大者：预瘦身后 attemptPredicted
+            // 变小，若只看它会判不恢复、重试层按用户总次数原样重发大包，
+            // 永远回不到这里瘦身（真机 504 不重试/小请求正常的根因之一）。
+            val stagePredicted = maxOf(predictedInput, attemptPredicted)
             provider.gatewayStageRetries = if (
-                GatewayTimeoutRecovery.shouldRecover(attemptPredicted, gatewayRecoveriesUsed)
+                GatewayTimeoutRecovery.shouldRecover(stagePredicted, gatewayRecoveriesUsed)
             ) {
                 GatewayTimeoutRecovery.identicalStageRetries(
-                    attemptPredicted, GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
+                    stagePredicted, GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
                 )
             } else {
                 null
@@ -899,9 +909,12 @@ class LlmRequestPipeline @Inject constructor(
                 gatewayRecoveriesUsed++
                 when (gatewayRecoveriesUsed) {
                     1 -> {
-                        attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
+                        attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                            attemptEffort, steps = 99, forceLowWhenUnknown = true
+                        )
+                        outputLimit = minOf(outputLimit, 16_384)
                         val (trimmed, trimmedChars) = GatewayTimeoutRecovery.trimOldToolOutputs(
-                            attemptMessages, keepRecent = 3, maxChars = 1_000
+                            attemptMessages, keepRecent = 2, maxChars = 600
                         )
                         attemptMessages = trimmed
                         FileLogger.w(
@@ -918,6 +931,7 @@ class LlmRequestPipeline @Inject constructor(
                         attemptEffort = GatewayTimeoutRecovery.lowerEffort(
                             attemptEffort, steps = 99, forceLowWhenUnknown = true
                         )
+                        outputLimit = minOf(outputLimit, 8_192)
                         val (trimmed, trimmedChars) =
                             GatewayTimeoutRecovery.aggressiveTrim(attemptMessages)
                         attemptMessages = trimmed
@@ -943,9 +957,10 @@ class LlmRequestPipeline @Inject constructor(
                             predictedInput,
                             roomSessionId,
                             sendEvent,
-                            // 压到约三成半：前两级瘦身仍 504 说明网关窗口远小于
-                            // 当前体量，温和压缩只会再撞一次。
-                            contextLimitHint = (predictedInput * 0.35).toInt()
+                            // 压到约两成半（第 4/5 级再深压）：前两级瘦身仍
+                            // 504 说明网关窗口远小于当前体量，温和压缩只会再撞。
+                            contextLimitHint = (predictedInput *
+                                if (gatewayRecoveriesUsed >= 4) 0.15 else 0.25).toInt()
                                 .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
                             // 临时恢复不落库、不改会话状态：这次网关故障不该永久压缩历史，
                             // 只有本次重发的 attemptMessages 用瘦身结果。
@@ -962,9 +977,23 @@ class LlmRequestPipeline @Inject constructor(
                                 attemptMessages, keepRecentMessages = 0
                             ).first
                         }
+                        // 第 4 级起全量最小包：连最近消息的旧工具输出也裁到
+                        // 400 字符、输出上限压到 4k，只保当前轮能过网关；
+                        // 第 5 级工具结果一条原文不留。
+                        if (gatewayRecoveriesUsed >= 4) {
+                            outputLimit = minOf(outputLimit, 4_096)
+                            attemptMessages = GatewayTimeoutRecovery.aggressiveTrim(
+                                attemptMessages, keepRecentMessages = 0
+                            ).first
+                            attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
+                                attemptMessages,
+                                keepRecent = if (gatewayRecoveriesUsed >= 5) 0 else 1,
+                                maxChars = 400
+                            ).first
+                        }
                         FileLogger.w(
                             TAG,
-                            "大上下文网关压缩重试(3/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                            "大上下文网关压缩重试($gatewayRecoveriesUsed/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
                                 "predictedInput=$predictedInput, effort=$attemptEffort, " +
                                 "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
                         )

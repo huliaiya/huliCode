@@ -10,6 +10,7 @@ import com.hulicode.feature.workspace.domain.CredentialInjectSettings
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.core.workspace.model.WorkspaceType
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -55,14 +56,29 @@ internal class RemoteSshWorkspaceAccess(
         if (!remoteSshConnection.isConnected()) return false
         val wsRoot = pathHomeResolver.expandHome(cfg.remoteWorkspacePath.trimEnd('/'))
         if (wsRoot.isEmpty()) return false
-        val exit = execRemoteExit("mkdir -p ${shellQuote(wsRoot)}")
-        checkCurrent()
-        if (exit != 0) {
-            FileLogger.w(WORKSPACE_TAG, "创建远程工作区根目录失败: $wsRoot (exit=$exit)")
-            onCreateFailed()
-            return false
+        // 连接刚建立时 exec 通道可能尚未就绪（网关/InstaBox 常见），
+        // 一次 mkdir 失败就弹「目录创建失败」是误报（rc.16 截图 SSH
+        // 还在连接中就弹了）。重试三轮，每轮 mkdir 后以 test -d 验活：
+        // 目录已存在即成功，不看 mkdir 退出码；中途断开不弹提示，
+        // 等重连后的初始化再确保。
+        repeat(3) { attempt ->
+            if (!remoteSshConnection.isConnected()) return false
+            val exit = execRemoteExit("mkdir -p ${shellQuote(wsRoot)}")
+            checkCurrent()
+            if (exit == 0 || execRemoteExit("test -d ${shellQuote(wsRoot)}") == 0) {
+                return true
+            }
+            FileLogger.w(
+                WORKSPACE_TAG,
+                "创建远程工作区根目录未就绪: $wsRoot (exit=$exit, attempt=${attempt + 1}/3)"
+            )
+            if (attempt < 2) delay(1_500L * (attempt + 1))
         }
-        return true
+        checkCurrent()
+        if (!remoteSshConnection.isConnected()) return false
+        FileLogger.w(WORKSPACE_TAG, "创建远程工作区根目录失败: $wsRoot")
+        onCreateFailed()
+        return false
     }
 
     /** 按 SSH 配置把凭证注入配置上传到工作区目录（凭据列表由 execution 侧的凭据来源提供）。 */
@@ -119,7 +135,8 @@ internal class RemoteSshWorkspaceAccess(
             return null
         }
         checkCurrent()
-        if (execRemoteExit("mkdir -p ${shellQuote(remotePath)}") != 0) return null
+        val mkdirExit = execRemoteExit("mkdir -p ${shellQuote(remotePath)}")
+        if (mkdirExit != 0 && execRemoteExit("test -d ${shellQuote(remotePath)}") != 0) return null
         return Workspace(
             name = name,
             path = remotePath,

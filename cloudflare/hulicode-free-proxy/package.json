@@ -1,0 +1,6 @@
+{
+  "name": "hulicode-free-proxy",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/worker.test.js" }
+}

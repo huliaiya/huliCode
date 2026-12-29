@@ -153,7 +153,7 @@ fun Modifier.liquidGlassSurface(
         clip(shape)
             .background(
                 (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
-                    alpha = ((tintAlpha + if (frostedOverlay) 0.34f else 0.62f) * alphaScale)
+                    alpha = ((tintAlpha + if (frostedOverlay) 0.62f else 0.62f) * alphaScale)
                         .coerceIn(0.25f, 0.96f)
                 )
             )

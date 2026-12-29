@@ -13,7 +13,8 @@ class GatewayTimeoutRecoveryTest {
         assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 0))
         assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 1))
         assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 2))
-        assertFalse(GatewayTimeoutRecovery.shouldRecover(842_600, 3))
+        assertTrue(GatewayTimeoutRecovery.shouldRecover(842_600, 4))
+        assertFalse(GatewayTimeoutRecovery.shouldRecover(842_600, 5))
         assertTrue(GatewayTimeoutRecovery.shouldRecover(80_000, 0))
         assertFalse(GatewayTimeoutRecovery.shouldRecover(10_000, 0))
     }
@@ -33,9 +34,10 @@ class GatewayTimeoutRecoveryTest {
 
     @Test
     fun identicalStageRetries_shrinksWithContextSize() {
-        assertEquals(2, GatewayTimeoutRecovery.identicalStageRetries(50_000, 2))
-        assertEquals(1, GatewayTimeoutRecovery.identicalStageRetries(150_000, 2))
-        // 300k+ 第一次 504 就瘦身，不原样重发大包
+        assertEquals(2, GatewayTimeoutRecovery.identicalStageRetries(30_000, 2))
+        assertEquals(1, GatewayTimeoutRecovery.identicalStageRetries(50_000, 2))
+        // 150k+ 第一次 504 就瘦身，不原样重发大包
+        assertEquals(0, GatewayTimeoutRecovery.identicalStageRetries(150_000, 2))
         assertEquals(0, GatewayTimeoutRecovery.identicalStageRetries(901_000, 2))
     }
 

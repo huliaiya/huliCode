@@ -22,24 +22,26 @@ import kotlinx.serialization.json.JsonPrimitive
 internal object GatewayTimeoutRecovery {
 
     // 预测输入达到此量级才走瘦身恢复；小请求网关错误多为瞬时拥堵，退避重试即可。
-    // 从 150k 提前到 80k：中转网关的首字节窗口对 80k+ 请求已经明显吃紧。
-    const val LARGE_CONTEXT_TOKENS = 80_000
+    // 80k 仍太晚：真机 504 时模型测试（极短请求）正常、新开小会话能调，
+    // 唯独大包过不了，说明网关窗口远小于 80k 量级对工具输出的实际字节数
+    // （预测 token 还低估 JSON/代码密度）。提前到 40k。
+    const val LARGE_CONTEXT_TOKENS = 40_000
 
-    // 达到此量级首发前就预瘦身，且 504 后不再原样重发同一大包。
-    const val HUGE_CONTEXT_TOKENS = 300_000
+    // 达到此量级首发前就激进预瘦身，且 504 后不再原样重发同一大包。
+    const val HUGE_CONTEXT_TOKENS = 150_000
 
     // 达到此量级首发前预压缩（配合预算占比判定，见 preSlimLevel）。
-    const val EXTREME_CONTEXT_TOKENS = 600_000
+    const val EXTREME_CONTEXT_TOKENS = 300_000
 
-    // 瘦身恢复最多三级（裁剪、激进裁剪、压缩）；用完后以瘦身后的请求
-    // 继续用用户总次数的剩余次数重试。
-    const val MAX_RECOVERIES = 3
+    // 瘦身恢复最多五级（裁剪、激进裁剪、压缩、深压缩、全量最小包）；
+    // 用完后以最小包继续用用户总次数的剩余次数重试。
+    const val MAX_RECOVERIES = 5
 
     // 裁剪时保留最近多少条工具结果原文（当前工作现场不能动）。
-    const val KEEP_RECENT_TOOL_RESULTS = 6
+    const val KEEP_RECENT_TOOL_RESULTS = 3
 
     // 旧工具结果裁剪后保留的字符数（头尾各半，中间标注省略）。
-    const val TRIMMED_TOOL_RESULT_CHARS = 2_000
+    const val TRIMMED_TOOL_RESULT_CHARS = 800
 
     fun shouldRecover(predictedInputTokens: Int, recoveriesUsed: Int): Boolean =
         predictedInputTokens >= LARGE_CONTEXT_TOKENS && recoveriesUsed < MAX_RECOVERIES
@@ -49,7 +51,7 @@ internal object GatewayTimeoutRecovery {
     // 这只是阶段预算，总次数口径不变。
     fun identicalStageRetries(predictedInputTokens: Int, defaultStageRetries: Int): Int = when {
         predictedInputTokens >= HUGE_CONTEXT_TOKENS -> 0
-        predictedInputTokens >= 120_000 -> minOf(1, defaultStageRetries)
+        predictedInputTokens >= LARGE_CONTEXT_TOKENS -> minOf(1, defaultStageRetries)
         else -> defaultStageRetries
     }
 
@@ -59,9 +61,9 @@ internal object GatewayTimeoutRecovery {
     fun preSlimLevel(predictedInputTokens: Int, inputBudget: Int): Int {
         val ratio = if (inputBudget > 0) predictedInputTokens.toDouble() / inputBudget else 0.0
         return when {
-            predictedInputTokens >= EXTREME_CONTEXT_TOKENS && ratio >= 0.80 -> 3
-            predictedInputTokens >= HUGE_CONTEXT_TOKENS || ratio >= 0.92 -> 2
-            predictedInputTokens >= LARGE_CONTEXT_TOKENS || ratio >= 0.75 -> 1
+            predictedInputTokens >= EXTREME_CONTEXT_TOKENS && ratio >= 0.60 -> 3
+            predictedInputTokens >= HUGE_CONTEXT_TOKENS || ratio >= 0.75 -> 2
+            predictedInputTokens >= LARGE_CONTEXT_TOKENS || ratio >= 0.50 -> 1
             else -> 0
         }
     }
@@ -122,22 +124,22 @@ internal object GatewayTimeoutRecovery {
     // 只改本次喂模型的消息副本，不落库。
     fun aggressiveTrim(
         messages: List<AgentMessage>,
-        keepRecentMessages: Int = 8
+        keepRecentMessages: Int = 4
     ): Pair<List<AgentMessage>, Int> {
-        val (toolTrimmed, toolChars) = trimOldToolOutputs(messages, keepRecent = 2, maxChars = 800)
+        val (toolTrimmed, toolChars) = trimOldToolOutputs(messages, keepRecent = 1, maxChars = 400)
         var trimmedChars = toolChars
         val cutoff = (toolTrimmed.size - keepRecentMessages.coerceAtLeast(0)).coerceAtLeast(0)
         val result = toolTrimmed.mapIndexed { index, message ->
             if (index >= cutoff) return@mapIndexed message
             when (message) {
                 is AgentMessage.UserMessage -> {
-                    val content = trimLongText(message.content, 2_000).also {
+                    val content = trimLongText(message.content, 800).also {
                         trimmedChars += message.content.length - it.length
                     }
                     message.copy(content = content, images = emptyList())
                 }
                 is AgentMessage.AssistantMessage -> {
-                    val content = trimLongText(message.content, 2_000).also {
+                    val content = trimLongText(message.content, 800).also {
                         trimmedChars += message.content.length - it.length
                     }
                     trimmedChars += message.reasoning.length + message.thinkingBlocksJson.length
@@ -172,7 +174,7 @@ internal object GatewayTimeoutRecovery {
     private fun trimArgumentValue(value: JsonElement): JsonElement = when (value) {
         is JsonPrimitive -> {
             val raw = if (value.isString) value.content else return value
-            if (raw.length <= 1_000) value else JsonPrimitive(trimLongText(raw, 1_000))
+            if (raw.length <= 400) value else JsonPrimitive(trimLongText(raw, 400))
         }
         is JsonObject -> JsonObject(value.mapValues { (_, entry) -> trimArgumentValue(entry) })
         else -> value

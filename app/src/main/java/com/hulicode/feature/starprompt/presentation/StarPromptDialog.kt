@@ -71,8 +71,10 @@ fun StarPromptDialog(
                 .padding(horizontal = Spacing.xl)
                 .widthIn(max = 360.dp),
             shape = RoundedCornerShape(Radius.xl),
-            color = MaterialTheme.semanticColors.cardSurface,
-            border = BorderStroke(1.dp, MaterialTheme.semanticColors.subtleBorder),
+            // 全不透明面且不叠描边：cardSurface 在全局液态玻璃下只有约
+            // 0.68 alpha，下层工作区卡片透上来与外框并行成双框+透字
+            // （rc.16 真机反馈）；单框只靠阴影分层。
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
             tonalElevation = 0.dp,
             shadowElevation = 6.dp
         ) {
@@ -203,7 +205,7 @@ private fun StarBadge() {
                 .align(Alignment.BottomEnd),
             shape = CircleShape,
             color = MaterialTheme.semanticColors.warningContainer,
-            border = BorderStroke(1.5.dp, MaterialTheme.semanticColors.cardSurface)
+            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f))
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
