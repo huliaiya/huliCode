@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.sp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.globalCardSurface
+import com.hulicode.core.ui.liquidGlassSurface
 import com.hulicode.core.ui.LocalFloatingTabBarStyle
 import com.hulicode.core.ui.navBarBorder
 import com.hulicode.core.ui.navBarContainerColor
@@ -459,12 +461,32 @@ internal fun GroupChatMenuDrawer(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .clip(drawerShape)
-            .background(MaterialTheme.colorScheme.surface)
-            .background(
-                navBarContainerColor(navStyle, MaterialTheme.colorScheme.surface)
+            .then(
+                // 群抽屉跟随全局材质：全局 MIUI 微染柔影、全局液态玻璃/自定义
+                // 背景真折射加磨砂 tint 保可读；此前实心 surface 叠半透明导航色
+                // 仍是不透明白板，开全局玻璃也不是液态玻璃。
+                when {
+                    com.hulicode.core.theme.LocalMiuiGlobal.current ->
+                        Modifier.globalCardSurface(
+                            drawerShape,
+                            MaterialTheme.colorScheme.surface
+                        )
+                    com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+                        MaterialTheme.colorScheme.background.alpha < 1f ->
+                        Modifier.liquidGlassSurface(
+                            drawerShape,
+                            tintAlpha = 0.42f +
+                                0.3f * com.hulicode.core.theme.LocalCardAlpha.current,
+                            strongRefraction = false
+                        )
+                    else -> Modifier
+                        .clip(drawerShape)
+                        .background(
+                            navBarContainerColor(navStyle, MaterialTheme.colorScheme.surface)
+                        )
+                        .navBarBorder(navStyle, drawerShape)
+                }
             )
-            .navBarBorder(navStyle, drawerShape)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {

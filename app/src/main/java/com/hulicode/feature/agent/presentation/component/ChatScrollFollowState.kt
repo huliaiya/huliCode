@@ -162,7 +162,8 @@ internal class ChatScrollFollowState(
      */
     suspend fun calibrateToAnchor() {
         // 无向下滚动空间（内容不满屏或已滚到锚点）：最后内容必然在安全区上方，无需校准。
-        if (followBottom && !pointerDown && !userScrollGesture && !nestedFling && listState.canScrollForward) {
+        if (followBottom && !pointerDown && !userScrollGesture && !nestedFling &&
+            !listState.isScrollInProgress && listState.canScrollForward) {
             val layout = listState.layoutInfo
             val lastIndex = layout.totalItemsCount - 1
             if (lastIndex >= 0) {
@@ -190,8 +191,9 @@ internal class ChatScrollFollowState(
      * 视口一动不动；只暂停贴底跟随（用户滚回底部时由 [isAtBottom] 监测自动恢复）。
      */
     fun onToolItemToggled() {
+        // 只暂停跟随，不置 userScrollGesture：那会触发手势收尾逻辑在 150ms 后
+        // 按 isAtBottom 把跟随恢复回来，展开/收起后又被校准拉回底部。
         followBottom = false
-        userScrollGesture = true
     }
 }
 
@@ -246,8 +248,13 @@ internal fun ChatScrollFollowEffect(
 ) {
     val listState = state.listState
 
+    // 手势收尾判定：手指抬起且滚动停稳后，才按是否停在底部决定恢复跟随。
+    // 不要求 userScrollGesture：手指落下已暂停跟随（见 chatScrollFollowGestures），
+    // 在底部轻点（点链接/复制）没有滚动手势，抬手后也要恢复，否则之后的新消息
+    // 不再跟随。只在手势相关状态变化时判定，不常驻监测 isAtBottom，避免完成
+    // 总结后高度变化误判在底部、把翻看历史的用户拉回。
     LaunchedEffect(state.pointerDown, state.userScrollGesture, state.nestedFling, listState.isScrollInProgress) {
-        if (!state.pointerDown && state.userScrollGesture && !state.nestedFling && !listState.isScrollInProgress) {
+        if (!state.pointerDown && !state.nestedFling && !listState.isScrollInProgress) {
             delay(150)
             state.userScrollGesture = false
             state.followBottom = state.isAtBottom.value
@@ -275,14 +282,11 @@ internal fun ChatScrollFollowEffect(
             }
         }
     }
-    LaunchedEffect(listState) {
-        snapshotFlow {
-            latestIsAtBottom.value && !state.pointerDown && !state.userScrollGesture && !state.nestedFling &&
-                !listState.isScrollInProgress
-        }.collect { atBottom ->
-            if (atBottom) state.followBottom = true
-        }
-    }
+    // 不再常驻监测「在底部就恢复跟随」：完成总结后内容高度/悬浮层高度变化会让
+    // isAtBottom 在用户已翻看历史时短暂为真，常驻监测随即恢复跟随、校准循环把
+    // 视口拉回底部，用户怎么上滑都被拽回去。恢复跟随只认用户自己的滚动收尾
+    // （上方手势收尾与 DragInteraction.Stop 判定停在底部），以及发送/回底按钮
+    // 的显式置位；新消息到达不强制拉回，除非用户本来就停在底部跟随中。
 
     // 只在「跟随中且内容可能还在动」时逐帧校准。原来是无条件 while(true)，followBottom
     // 为 false 也只 continue、帧回调照旧注册，等于让主线程全程每帧醒一次（空闲也在耗电）。
@@ -294,7 +298,7 @@ internal fun ChatScrollFollowEffect(
         // 先暂停校准，键盘落定后 collectLatest 会按最新状态恢复。
         snapshotFlow {
             Triple(
-                state.followBottom && (state.isBusy.value || listState.isScrollInProgress),
+                state.followBottom && state.isBusy.value,
                 latestImeVisible.value,
                 state.isBusy.value,
             )
@@ -367,6 +371,11 @@ internal fun Modifier.chatScrollFollowGestures(state: ChatScrollFollowState): Mo
             awaitEachGesture {
                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 state.pointerDown = true
+                // 手指落下即暂停贴底跟随：此前只靠 pointerDown 挡校准、followBottom
+                // 仍为 true，抬手/惯性滚动的帧间隙里校准 scrollToItem 会抢在手势
+                // 识别（DragInteraction/onPreScroll）之前把视口拽回底部，完成总结后
+                // 上滑查看历史被反复拉回。松手停在底部时由手势收尾逻辑恢复跟随。
+                state.followBottom = false
                 try {
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Final)

@@ -6,7 +6,11 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,8 +51,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -64,6 +71,8 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.EndModalDrawer
+import com.hulicode.core.ui.globalCardCornerDp
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
@@ -481,7 +490,13 @@ private fun GroupChatTopBar(
     onBack: () -> Unit,
     actions: @Composable () -> Unit
 ) {
-    Surface(color = MaterialTheme.colorScheme.background) {
+    // 顶栏跟随全局材质：全局液态玻璃真折射 / 全局 MIUI 微染，此前恒实心背景色。
+    Box(
+        modifier = Modifier.globalCardSurface(
+            RoundedCornerShape(0.dp),
+            MaterialTheme.colorScheme.background
+        )
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -540,10 +555,13 @@ private fun GroupChatList(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.padding(top = Spacing.xs))
-                Surface(
-                    onClick = onCreateGroup,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
+                Box(
+                    modifier = Modifier
+                        .globalCardSurface(
+                            RoundedCornerShape(globalCardCornerDp(10f).dp),
+                            MaterialTheme.colorScheme.primaryContainer
+                        )
+                        .clickable(onClick = onCreateGroup)
                 ) {
                     Text(
                         text = stringResource(R.string.group_chat_new_group),
@@ -592,14 +610,17 @@ private fun GroupChatCard(
     lastMessage: GroupChatMessage?,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.semanticColors.cardSurface,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier.padding(Spacing.md),
+    // 群列表卡接入全局卡面：全局液态玻璃真折射 / 全局 MIUI 微染柔影，
+    // 此前恒 cardSurface 实心面，开全局玻璃仍是毛玻璃白卡。
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .globalCardSurface(
+                RoundedCornerShape(globalCardCornerDp(14f).dp),
+                MaterialTheme.semanticColors.cardSurface
+            )
+            .clickable(onClick = onClick)
+            .padding(Spacing.md),
             verticalAlignment = Alignment.CenterVertically
         ) {
             GroupAvatar(group.avatar, group.colorArgb, size = 48.dp, imagePath = group.avatarImagePath)
@@ -638,7 +659,6 @@ private fun GroupChatCard(
                     )
                 }
             }
-        }
     }
 }
 
@@ -663,11 +683,41 @@ private fun GroupChatConversation(
     val markdownCache = remember(group.id) { MarkdownRenderCache() }
     val totalCount = messages.size + streaming.size
     val streamingChars = streaming.sumOf { it.content.length }
+    // 贴底跟随与主对话同规则：手指落下/开始拖拽即暂停，流式增长与新消息
+    // 不强制拉回；只有用户本来停在底部跟随中才滚底，松手停稳在底部才恢复。
+    // 此前 nearBottom 取「最后可见项在末尾 3 项内」，长消息时用户已上滑翻看
+    // 仍被判 nearBottom，流式每变一个字就 scrollToItem 抢回底部、无法上滑；
+    // 且 scrollToItem 不带 offset，长总结只对齐顶部、底部永远看不到。
+    var followBottom by remember(group.id) { mutableStateOf(true) }
+    var pointerDown by remember(group.id) { mutableStateOf(false) }
+    fun isAtBottom(): Boolean {
+        val layout = listState.layoutInfo
+        val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return true
+        if (!listState.canScrollForward) return true
+        return lastVisible.index >= layout.totalItemsCount - 1 &&
+            lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 2
+    }
+    LaunchedEffect(listState, group.id) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) followBottom = false
+        }
+    }
+    LaunchedEffect(listState, group.id) {
+        snapshotFlow { pointerDown to listState.isScrollInProgress }
+            .collect { (down, scrolling) ->
+                if (!down && !scrolling) {
+                    // 手势收尾才判定恢复跟随，不常驻监测 isAtBottom，
+                    // 避免完成总结后高度变化误判、把翻看历史的用户拉回。
+                    kotlinx.coroutines.delay(150)
+                    if (!pointerDown && !listState.isScrollInProgress) {
+                        followBottom = isAtBottom()
+                    }
+                }
+            }
+    }
     LaunchedEffect(group.id, totalCount, streamingChars) {
-        if (totalCount > 0) {
-            val nearBottom = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-                ?.let { it >= totalCount - 3 } ?: true
-            if (nearBottom) listState.scrollToItem(totalCount - 1)
+        if (totalCount > 0 && followBottom && !pointerDown && !listState.isScrollInProgress) {
+            listState.scrollToItem(totalCount - 1, Int.MAX_VALUE)
         }
     }
 
@@ -675,6 +725,15 @@ private fun GroupChatConversation(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
+            .then(
+                // 自定义背景/全局玻璃时消息区加磨砂底保可读（与主对话一致），
+                // 此前群聊消息直接压背景图、长回复看不清。
+                if (MaterialTheme.colorScheme.background.alpha < 1f) {
+                    Modifier.background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.52f)
+                    )
+                } else Modifier
+            )
     ) {
         // QQ 群式成员头像行：头像 + 昵称 + 在线/忙碌/停用状态点，点击 @ 该成员。
         Row(
@@ -688,7 +747,14 @@ private fun GroupChatConversation(
                 val busyMember = streaming.any { it.agentId == member.id }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(52.dp).clickable { if (member.enabled) onMention(member.name) }
+                    modifier = Modifier
+                        .width(56.dp)
+                        .globalCardSurface(
+                            RoundedCornerShape(globalCardCornerDp(16f).dp),
+                            MaterialTheme.semanticColors.cardSurface
+                        )
+                        .clickable { if (member.enabled) onMention(member.name) }
+                        .padding(vertical = Spacing.xs)
                 ) {
                     Box {
                         GroupAvatar(member.avatar, member.colorArgb, size = 40.dp, imagePath = member.avatarImagePath)
@@ -715,9 +781,14 @@ private fun GroupChatConversation(
             }
         }
         if (group.announcement.isNotBlank()) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.fillMaxWidth()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    .globalCardSurface(
+                        RoundedCornerShape(globalCardCornerDp(12f).dp),
+                        MaterialTheme.colorScheme.surfaceVariant
+                    )
             ) {
                 Text(
                     text = stringResource(R.string.group_chat_announcement_strip, group.announcement),
@@ -725,7 +796,7 @@ private fun GroupChatConversation(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
                 )
             }
         }
@@ -740,7 +811,24 @@ private fun GroupChatConversation(
         } else {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+                    .pointerInput(listState) {
+                        awaitEachGesture {
+                            awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial
+                            )
+                            pointerDown = true
+                            followBottom = false
+                            try {
+                                do {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                pointerDown = false
+                            }
+                        }
+                    },
                 contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(Spacing.md)
             ) {
@@ -766,7 +854,11 @@ private fun GroupChatConversation(
             queuedCount = queuedCount,
             onInputChange = onInputChange,
             onMention = onMention,
-            onSend = onSend,
+            onSend = {
+                // 自己发送恢复贴底跟随，新消息滚到底；他人/流式消息不强制拉回。
+                followBottom = true
+                onSend()
+            },
             onStop = onStop
         )
     }
@@ -814,7 +906,13 @@ private fun GroupChatMessageRow(
                 Text(
                     text = message.content,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .globalCardSurface(
+                            RoundedCornerShape(globalCardCornerDp(12f).dp),
+                            MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .padding(horizontal = Spacing.md, vertical = 4.dp)
                 )
             }
         }
@@ -842,9 +940,11 @@ private fun GroupChatMessageRow(
                         )
                         Spacer(Modifier.padding(top = 2.dp))
                     }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                    Box(
+                        modifier = Modifier.globalCardSurface(
+                            RoundedCornerShape(globalCardCornerDp(14f).dp),
+                            MaterialTheme.colorScheme.primaryContainer
+                        )
                     ) {
                         Text(
                             text = message.content,
@@ -897,10 +997,13 @@ private fun GroupChatMessageRow(
                         }
                     }
                     Spacer(Modifier.padding(top = 2.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.semanticColors.cardSurface,
-                        modifier = Modifier.widthIn(max = 320.dp)
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 320.dp)
+                            .globalCardSurface(
+                                RoundedCornerShape(globalCardCornerDp(14f).dp),
+                                MaterialTheme.semanticColors.cardSurface
+                            )
                     ) {
                         MarkdownContent(
                             text = message.content,
@@ -956,12 +1059,22 @@ private fun GroupChatStreamingRow(
                 )
             } else {
                 Spacer(Modifier.padding(top = 2.dp))
-                MarkdownContent(
-                    text = state.content,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    cache = markdownCache,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // 流式气泡此前裸 Markdown 直接压背景图；与落库气泡同走全局卡面。
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 320.dp)
+                        .globalCardSurface(
+                            RoundedCornerShape(globalCardCornerDp(14f).dp),
+                            MaterialTheme.semanticColors.cardSurface
+                        )
+                ) {
+                    MarkdownContent(
+                        text = state.content,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        cache = markdownCache,
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                    )
+                }
                 if (activityText != null) {
                     Text(
                         text = activityText,
@@ -990,7 +1103,12 @@ private fun GroupChatInputBar(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+            .globalCardSurface(
+                RoundedCornerShape(globalCardCornerDp(20f).dp),
+                MaterialTheme.colorScheme.surface
+            )
+            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         val mentionAllLabel = stringResource(R.string.group_chat_mention_all)
@@ -1001,17 +1119,45 @@ private fun GroupChatInputBar(
             val candidates = members.filter {
                 mentionQuery.isEmpty() || it.name.contains(mentionQuery, ignoreCase = true)
             }
-            if (candidates.isNotEmpty()) {
+            // 输入 @ 时下拉首项给 @全体（此前只有成员，@全体只能去点下方 chip 行），
+            // 片段与「全体」不匹配时不显示。
+            val showMentionAll = mentionAllLabel.contains(mentionQuery, ignoreCase = true)
+            if (candidates.isNotEmpty() || showMentionAll) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    if (showMentionAll) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .globalCardSurface(
+                                    RoundedCornerShape(globalCardCornerDp(10f).dp),
+                                    MaterialTheme.colorScheme.primaryContainer
+                                )
+                                .clickable { onMention(mentionAllLabel) }
+                        ) {
+                            Text(
+                                text = "@$mentionAllLabel",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(
+                                    horizontal = Spacing.sm,
+                                    vertical = 6.dp
+                                )
+                            )
+                        }
+                    }
                     candidates.take(6).forEach { member ->
-                        Surface(
-                            onClick = { onMention(member.name) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .globalCardSurface(
+                                    RoundedCornerShape(globalCardCornerDp(10f).dp),
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .clickable { onMention(member.name) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = Spacing.sm, vertical = 6.dp),
@@ -1132,10 +1278,13 @@ private fun MentionChip(
     text: String,
     onClick: () -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant
+    Box(
+        modifier = Modifier
+            .globalCardSurface(
+                RoundedCornerShape(globalCardCornerDp(16f).dp),
+                MaterialTheme.colorScheme.surfaceVariant
+            )
+            .clickable(onClick = onClick)
     ) {
         Text(
             text = text,

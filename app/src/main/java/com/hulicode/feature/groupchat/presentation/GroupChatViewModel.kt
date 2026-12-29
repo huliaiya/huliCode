@@ -115,6 +115,9 @@ class GroupChatViewModel @Inject constructor(
     fun appendMention(name: String) {
         val current = _inputText.value
         val token = "@$name "
+        // 已 @ 过同一成员/@全体 不重复插入：连点 chip 会堆出「@全体 @全体」，
+        // 派发解析虽能容错，输入框观感与指挥官派发判断都受影响。
+        if (current.contains("@$name ") || current.endsWith("@$name")) return
         val atIndex = current.lastIndexOf('@')
         val partial = if (atIndex >= 0) current.substring(atIndex + 1) else null
         _inputText.value = when {
