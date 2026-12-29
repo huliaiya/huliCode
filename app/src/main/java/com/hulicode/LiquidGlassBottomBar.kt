@@ -284,6 +284,11 @@ internal fun LiquidGlassBottomBar(
             }
 
             // 底栏本体：真采样页面背景，vibrancy + blur + lens 折射。
+            // 流光必须常驻：此前本体没挂 highlight/shadow/innerShadow，边缘高光
+            // 只在按压选中滑块时才出现（滑块那层 alpha=pressProgress），加上
+            // lens 被削到 12dp，滚动时折射流光时有时无。现照 Kyant 卡片配方
+            // 给本体常驻 Highlight + 内阴影并恢复 lens 强度，tint 仍低透明
+            // 不回白胶囊；常驻参数不随帧变化，静止时不额外重绘。
             Row(
                 Modifier
                     .graphicsLayer { translationX = panelOffset; alpha = navAlpha.coerceIn(0.4f, 1f) }
@@ -293,8 +298,11 @@ internal fun LiquidGlassBottomBar(
                         effects = {
                             vibrancy()
                             blur(2f.dp.toPx())
-                            lens(12f.dp.toPx(), 24f.dp.toPx())
+                            lens(18f.dp.toPx(), 24f.dp.toPx())
                         },
+                        highlight = { Highlight.Default.copy(alpha = 0.9f) },
+                        shadow = { Shadow(alpha = 0.25f) },
+                        innerShadow = { InnerShadow(radius = 8.dp, alpha = 0.2f) },
                         layerBlock = {
                             val progress = dampedDragAnimation.pressProgress
                             val scale = lerp(1f, 1f + 16f.dp.toPx() / size.width, progress)
@@ -303,6 +311,9 @@ internal fun LiquidGlassBottomBar(
                         },
                         onDrawSurface = { drawRect(containerColor) }
                     )
+                    // 按压流光手势挂整栏（Initial pass 只观察不吞点击）：
+                    // 此前只挂选中滑块那一格，点其他 tab 没有流光跟随。
+                    .then(interactiveHighlight.gestureModifier)
                     .then(interactiveHighlight.modifier)
                     .height(barHeight)
                     .fillMaxWidth()
@@ -330,7 +341,9 @@ internal fun LiquidGlassBottomBar(
                                 androidx.compose.foundation.shape.RoundedCornerShape(50)
                             },
                             effects = {
-                                val progress = dampedDragAnimation.pressProgress
+                                // 静止也保留一半折射：全靠 pressProgress 时
+                                // 不按压就没有水滴流光，观感时有时无。
+                                val progress = 0.5f + 0.5f * dampedDragAnimation.pressProgress
                                 vibrancy()
                                 blur(2f.dp.toPx())
                                 lens(
@@ -339,7 +352,7 @@ internal fun LiquidGlassBottomBar(
                                 )
                             },
                             highlight = {
-                                val progress = dampedDragAnimation.pressProgress
+                                val progress = 0.5f + 0.5f * dampedDragAnimation.pressProgress
                                 Highlight.Default.copy(alpha = progress)
                             },
                             onDrawSurface = { drawRect(containerColor) }
@@ -364,13 +377,14 @@ internal fun LiquidGlassBottomBar(
                             else size.width -
                                 (dampedDragAnimation.value + 1f) * tabWidth + panelOffset
                     }
-                    .then(interactiveHighlight.gestureModifier)
                     .then(dampedDragAnimation.modifier)
                     .drawBackdrop(
                         backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
                         shape = { androidx.compose.foundation.shape.RoundedCornerShape(50) },
                         effects = {
-                            val progress = dampedDragAnimation.pressProgress
+                            // 色差 lens 静止保留四成：选中水滴边缘常驻流光，
+                            // 按压/拖动再涨满；此前静止为 0 只剩白 pill。
+                            val progress = 0.4f + 0.6f * dampedDragAnimation.pressProgress
                             lens(
                                 10f.dp.toPx() * progress,
                                 14f.dp.toPx() * progress,
@@ -378,15 +392,15 @@ internal fun LiquidGlassBottomBar(
                             )
                         },
                         highlight = {
-                            val progress = dampedDragAnimation.pressProgress
+                            val progress = 0.55f + 0.45f * dampedDragAnimation.pressProgress
                             Highlight.Default.copy(alpha = progress)
                         },
                         shadow = {
-                            val progress = dampedDragAnimation.pressProgress
+                            val progress = 0.3f + 0.7f * dampedDragAnimation.pressProgress
                             Shadow(alpha = progress)
                         },
                         innerShadow = {
-                            val progress = dampedDragAnimation.pressProgress
+                            val progress = 0.4f + 0.6f * dampedDragAnimation.pressProgress
                             InnerShadow(
                                 radius = 8.dp * progress,
                                 alpha = progress
@@ -576,7 +590,10 @@ private class InteractiveHighlight(
     private var startPosition = Offset.Zero
 
     val modifier: Modifier = Modifier.drawWithContent {
-        val progress = pressProgressAnimation.value
+        // 静止保留三成柔光停在选中 tab 上（position 读滑块动画值，
+        // 切 tab 时流光随水滴滑动），按压涨满；此前静止为 0，
+        // 流光只在按压瞬间出现。读动画值在绘制阶段，静止不重绘。
+        val progress = 0.35f + 0.65f * pressProgressAnimation.value
         if (progress > 0f) {
             val center = position(size, positionAnimation.value)
             val radius = size.minDimension * 1.5f

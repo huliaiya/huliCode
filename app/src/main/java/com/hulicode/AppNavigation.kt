@@ -840,7 +840,11 @@ fun AppNavigation(
       // 主栏采样合并层：静态背景图 + 页面内容；只采内容时底色不透明白被采样成实心白胶囊。
       val glassBgBackdrop = com.hulicode.core.ui.LocalGlassBackdrop.current
       // 无条件调用 rememberCombinedBackdrop：条件调用在背景层开关切换时槽位错位会崩。
-      val mainBarBackdrop = rememberCombinedBackdrop(glassBgBackdrop ?: backdrop, backdrop)
+      val combinedBarBackdrop = rememberCombinedBackdrop(glassBgBackdrop ?: backdrop, backdrop)
+      // 无静态背景层时只采内容一层：此前 combined(backdrop, backdrop)
+      // 同层叠两次，背景层有无（背景图加载/开关切换）会让主栏明暗与
+      // 折射流光跳变，表现为有时有有时没有。
+      val mainBarBackdrop = if (glassBgBackdrop != null) combinedBarBackdrop else backdrop
       if (showBottomBar) {
           Box(modifier = Modifier.align(Alignment.BottomCenter)) {
               MainBottomBar(
