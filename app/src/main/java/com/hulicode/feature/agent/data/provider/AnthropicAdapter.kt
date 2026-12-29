@@ -92,6 +92,7 @@ class AnthropicAdapter @Inject constructor(
     override var providerType: ProviderType = ProviderType.ANTHROPIC
     override var requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter? = null
     override var maxConcurrentRequests: Int = DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+    override var concurrencyGateId: String = ""
     override var logSessionId: String? = null
     override var firstByteTimeoutMs: Long = FIRST_BYTE_TIMEOUT_MS
     override var streamIdleTimeoutMs: Long = 0L

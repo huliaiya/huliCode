@@ -18,6 +18,8 @@ import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderDashboardState
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
+import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
 import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.modelMetadataKey
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
@@ -178,7 +180,7 @@ class ProviderSettingsStateHolder @Inject constructor(
     fun fetchModels(provider: AIProviderConfig) {
         viewModelScope.launch {
             _fetchState.value = FetchState.Loading
-            requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
+            requestConcurrencyLimiter.withPermit(provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()) {
                 modelApiService.fetchModels(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.customHeaders, provider.vendorProfileId, provider.effectiveModel)
             }.onSuccess { result ->
                 _fetchState.value = FetchState.Success(result.models, result.debugInfo)
@@ -234,11 +236,16 @@ class ProviderSettingsStateHolder @Inject constructor(
             ?.takeIf { it.first == fingerprint && now - it.second < 5 * 60_000L }
             ?.third
             ?: runCatching {
-                modelApiService.fetchModels(
-                    config.effectiveBaseUrl(), config.firstUsableApiKey,
-                    config.type, config.useFullUrl, config.customHeaders,
-                    config.vendorProfileId, config.effectiveModel
-                ).getOrNull()?.apiMetadata.orEmpty()
+                // 拉模型同样占并发许可：免费条目共用共享 gate，不能旁路并发 2。
+                requestConcurrencyLimiter.withPermit(
+                    config.concurrencyGateId(), config.effectiveMaxConcurrentRequests()
+                ) {
+                    modelApiService.fetchModels(
+                        config.effectiveBaseUrl(), config.firstUsableApiKey,
+                        config.type, config.useFullUrl, config.customHeaders,
+                        config.vendorProfileId, config.effectiveModel
+                    )
+                }.getOrNull()?.apiMetadata.orEmpty()
             }.getOrDefault(emptyMap()).also { fetched ->
                 apiMetadataCache = Triple(fingerprint, now, fetched)
                 if (fetched.isNotEmpty() && config.id.isNotBlank()) {
@@ -299,7 +306,7 @@ class ProviderSettingsStateHolder @Inject constructor(
     fun testModel(provider: AIProviderConfig, model: String) {
         viewModelScope.launch {
             _testing.update { it + model }
-            val result = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
+            val result = requestConcurrencyLimiter.withPermit(provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()) {
                 modelApiService.testModel(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.useResponseApi, model, provider.customHeaders, provider.vendorProfileId)
             }
             _testResults.update { it + (model to result) }
@@ -313,7 +320,7 @@ class ProviderSettingsStateHolder @Inject constructor(
      * 测试中的行集合与结果由弹层自己按 provider+模型持有。
      */
     suspend fun runModelTest(provider: AIProviderConfig, model: String): ModelTestResult =
-        requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
+        requestConcurrencyLimiter.withPermit(provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()) {
             modelApiService.testModel(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.useResponseApi, model, provider.customHeaders, provider.vendorProfileId)
         }
 

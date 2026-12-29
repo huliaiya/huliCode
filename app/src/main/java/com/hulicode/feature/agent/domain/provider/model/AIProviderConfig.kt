@@ -96,7 +96,9 @@ data class AIProviderConfig(
             selectedModel = selectedModel,
             models = models,
             useFullUrl = useFullUrl,
-            keyBaseUrls = apiKeys.map { it.baseUrl }
+            // 多 Key 关闭时条目不参与发送，其覆盖地址不算偏离；开启时任一条目
+            // 改走别处即不再是钉扎通道（判定跟随实际取用的条目地址）。
+            keyBaseUrls = if (multiKeyEnabled) apiKeys.map { it.baseUrl } else emptyList()
         )
 
     /** 允许不填 API Key：本地免鉴权运行时（Ollama / LM Studio），或钉扎的免费模型通道。 */
@@ -170,8 +172,13 @@ fun AIProviderConfig.sanitized(): AIProviderConfig {
     // 存量账号供应商（旧登录落库、带账号令牌指向已删网关）：读/写两侧都改写为
     // 免费预设并清掉令牌，升级与旧备份还原都不会再把旧令牌发往旧网关。
     if (cleaned.isLegacyHuliGatewayProvider()) return cleaned.migratedFromLegacyHuliGateway()
-    // 完整 URL 开关不算偏离：归一化时关掉即可，其余字段仍须满足钉扎。
-    if (!cleaned.copy(useFullUrl = false).isPinnedFreeProvider) {
+    // 完整 URL / Responses / WebSocket 开关不算偏离：归一化时关掉即可，
+    // 其余字段仍须满足钉扎。无档案但精确同源+免费模型+空 Key 的副本同样
+    // 按免费通道收敛（并发/协议/鉴权头），防复制条目绕过并发 2。
+    val protocolCleaned = cleaned.copy(
+        useFullUrl = false, useResponseApi = false, useResponseWebSocket = false
+    )
+    if (!protocolCleaned.isPinnedFreeProvider && !protocolCleaned.isFreeQuotaChannel()) {
         // 档案指向免费网关但模型/类型等已偏离钉扎时，鉴权类自定义头仍剥离，
         // 防止借免费条目把 Authorization 等凭据头带进请求。
         return if (isFreeGatewayEndpoint(cleaned.vendorProfileId, cleaned.baseUrl)) {
@@ -180,15 +187,16 @@ fun AIProviderConfig.sanitized(): AIProviderConfig {
             cleaned
         }
     }
-    // 钉扎免费通道归一化：Base URL 收敛到预设原址、关完整 URL、剥离鉴权类自定义头、
-    // 并发收敛到小值（0=不限与过大值都压到上限），防免费端点被打出数倍请求量。
+    // 钉扎免费通道归一化：Base URL 收敛到预设原址、关完整 URL 与
+    // Responses/WebSocket 协议开关、剥离鉴权类自定义头、并发收敛到小值
+    // （0=不限与过大值都压到上限），防免费端点被打出数倍请求量。
     return cleaned.copy(
         baseUrl = FREE_PROVIDER_BASE_URL,
         useFullUrl = false,
+        useResponseApi = false,
+        useResponseWebSocket = false,
         customHeaders = stripAuthHeaders(cleaned.customHeaders),
-        maxConcurrentRequests = cleaned.maxConcurrentRequests
-            .takeIf { it in 1..FREE_PROVIDER_MAX_CONCURRENT_REQUESTS }
-            ?: FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+        maxConcurrentRequests = freeConcurrencyLimit(cleaned.maxConcurrentRequests)
     )
 }
 
@@ -210,7 +218,13 @@ private fun AIProviderConfig.sanitizedFields(): AIProviderConfig = copy(
     maxConcurrentRequests = maxConcurrentRequests.coerceAtLeast(0),
     baseUrl = baseUrl.stripAllWhitespace(),
     defaultModel = defaultModel.stripLineBreaks(),
-    models = models.map { it.stripLineBreaks() }.filter { it.isNotEmpty() }.distinct(),
+    // models 为空但默认/选中还在时补回列表：保存不能把默认/选中模型丢掉
+    // （delete_model 删最后一个模型时三者同空，不受影响）。
+    models = models.map { it.stripLineBreaks() }.filter { it.isNotEmpty() }.distinct()
+        .ifEmpty {
+            listOf(defaultModel, selectedModel)
+                .map { it.stripLineBreaks() }.filter { it.isNotEmpty() }.distinct()
+        },
     selectedModel = selectedModel.stripLineBreaks(),
     dashboardScriptPath = dashboardScriptPath.stripLineBreaks(),
     customHeaders = customHeaders
@@ -261,6 +275,14 @@ const val FREE_PROVIDER_MODEL: String = "huli-free"
 
 /** 免费通道默认/上限并发：小并发排队，避免单用户对无鉴权端点打出数倍请求量。 */
 const val FREE_PROVIDER_MAX_CONCURRENT_REQUESTS: Int = 2
+
+/** 内置免费供应商固定 id，同时是所有免费条目共享的并发 gate id（多条目共用一份并发 2）。 */
+const val FREE_PROVIDER_GATE_ID: String = "builtin-free-model"
+
+/** 免费通道并发清洗：0=不限/负数/过大一律压到上限，1..2 原样保留。 */
+fun freeConcurrencyLimit(value: Int): Int =
+    value.takeIf { it in 1..FREE_PROVIDER_MAX_CONCURRENT_REQUESTS }
+        ?: FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
 
 /** 已删除的账号网关供应商 id（旧登录落库）。 */
 const val LEGACY_HULI_GATEWAY_PROVIDER_ID: String = "huli-gateway"
@@ -413,6 +435,106 @@ fun isBuiltinFreeProvider(baseUrl: String, vendorProfileId: String? = null): Boo
     } else {
         isFreeGatewayEndpoint(vendorProfileId, baseUrl)
     }
+
+/**
+ * 该条目是否抑制内置免费条目注入：内置 id、免费档案（哪怕已停用或
+ * Base URL/模型被改坏）、精确同源地址任一成立即抑制，避免停用/改坏后
+ * 旁边又冒出一份新的内置条目。用户把条目改成自备供应商（换档案且换
+ * 地址）后不再抑制，内置入口恢复。
+ */
+fun AIProviderConfig.suppressesBuiltinFreeProvider(): Boolean =
+    id == FREE_PROVIDER_GATE_ID ||
+        vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID ||
+        isExactFreeGatewayBaseUrl(baseUrl)
+
+/** 免费网关生成端点路径（完整 URL 形态计数用）：只认这几条生成路径。 */
+private val FREE_GATEWAY_GENERATION_PATHS = setOf(
+    "", "/", "/v1", "/v1/",
+    "/v1/chat/completions", "/v1/responses", "/v1/images/generations"
+)
+
+/**
+ * 一次实际发送是否走免费额度通道（计数口径）：模型正是免费模型、
+ * https 精确同源（主机完全一致、端口缺省/443、无 userinfo/查询/片段）、
+ * 且没有自备凭据（API Key 为空、无鉴权类自定义头）。自备 Key 打同一
+ * 主机、明文 http、非 443 端口、带 userinfo 的地址都不计数、不受限。
+ * [baseUrl] 可以是 Base URL，也可以是完整生成端点 URL。
+ */
+fun isFreeQuotaRequest(
+    baseUrl: String,
+    model: String,
+    apiKey: String = "",
+    customHeaders: Map<String, String> = emptyMap()
+): Boolean {
+    if (model.trim() != FREE_PROVIDER_MODEL) return false
+    if (apiKey.isNotBlank() || hasAuthHeader(customHeaders)) return false
+    val uri = runCatching { java.net.URI(baseUrl.trim()) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (!uri.host.equals("aiapi.huliaiya.icu", ignoreCase = true)) return false
+    if (uri.port != -1 && uri.port != 443) return false
+    if (uri.userInfo != null || uri.query != null || uri.fragment != null) return false
+    return (uri.path ?: "") in FREE_GATEWAY_GENERATION_PATHS
+}
+
+/**
+ * 配置级免费额度通道：OpenAI 协议、精确同源、模型锁定免费模型、
+ * 无可用 Key、无鉴权头（不看档案——复制出的无档案条目同样收敛）。
+ */
+fun AIProviderConfig.isFreeQuotaChannel(): Boolean {
+    if (type != ProviderType.OPENAI) return false
+    if (!isExactFreeGatewayBaseUrl(baseUrl)) return false
+    val named = listOf(defaultModel, selectedModel) + models
+    if (named.none { it.trim() == FREE_PROVIDER_MODEL }) return false
+    if (named.any { it.isNotBlank() && it.trim() != FREE_PROVIDER_MODEL }) return false
+    if (multiKeyEnabled && apiKeys.any { it.value.isNotBlank() }) return false
+    return apiKey.isBlank() && !hasAuthHeader(customHeaders)
+}
+
+/** 是否按免费通道并发收敛：钉扎条目，或无档案的免费额度通道副本。 */
+fun AIProviderConfig.isFreeConcurrencyChannel(): Boolean =
+    isPinnedFreeProvider || isFreeQuotaChannel()
+
+/** 并发 gate id：免费条目（无论几条、id 是什么）共用一份 gate，其余按自身 id。 */
+fun AIProviderConfig.concurrencyGateId(): String =
+    if (isFreeConcurrencyChannel()) FREE_PROVIDER_GATE_ID else id
+
+/** 实际生效并发上限：免费通道压到 1..2，其余原样（0=不限，负数归 0）。 */
+fun AIProviderConfig.effectiveMaxConcurrentRequests(): Int =
+    if (isFreeConcurrencyChannel()) {
+        freeConcurrencyLimit(maxConcurrentRequests)
+    } else {
+        maxConcurrentRequests.coerceAtLeast(0)
+    }
+
+/**
+ * 字段版免费并发通道判定（备份 DTO/Entity 等拿不到完整配置时用）：
+ * 钉扎配置，或精确同源+模型锁定免费模型+无可用 Key 的副本。
+ * 自备 Key 打同一主机但模型/档案不钉扎的普通条目不算。
+ */
+fun isFreeConcurrencyChannelFields(
+    vendorProfileId: String?,
+    type: ProviderType,
+    baseUrl: String,
+    defaultModel: String,
+    selectedModel: String,
+    models: List<String>,
+    hasUsableKey: Boolean,
+    useFullUrl: Boolean = false,
+    keyBaseUrls: List<String> = emptyList()
+): Boolean {
+    if (isPinnedFreeProviderConfig(
+            vendorProfileId, type, baseUrl, defaultModel, selectedModel,
+            models, useFullUrl, keyBaseUrls
+        )
+    ) {
+        return true
+    }
+    if (type != ProviderType.OPENAI || hasUsableKey) return false
+    if (!isExactFreeGatewayBaseUrl(baseUrl)) return false
+    val named = listOf(defaultModel, selectedModel) + models
+    return named.any { it.trim() == FREE_PROVIDER_MODEL } &&
+        named.none { it.isNotBlank() && it.trim() != FREE_PROVIDER_MODEL }
+}
 
 /** 非空 Key 才生成 Authorization 头；空 Key（本地免鉴权）返回 null，由调用方省略该头。 */
 fun bearerAuthorization(apiKey: String): String? =

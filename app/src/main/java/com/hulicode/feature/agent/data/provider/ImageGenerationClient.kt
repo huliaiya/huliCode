@@ -22,6 +22,9 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.provider.model.bearerAuthorization
+import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
+import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
+import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.provider.resolveCustomHeaders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +50,8 @@ class ImageGenerationClient @Inject constructor(
     private val geminiApi: GeminiApi,
     private val httpClient: OkHttpClient,
     private val keyRotator: ProviderKeyRotator,
-    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter
+    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter,
+    private val freeModelQuota: FreeModelDailyQuota
 ) : ImageGenerationPort {
 
     override suspend fun generate(request: ImageGenerationRequest): ImageGenerationResult {
@@ -67,7 +71,8 @@ class ImageGenerationClient @Inject constructor(
     }
 
     private suspend fun generateBounded(request: ImageGenerationRequest): ImageGenerationResult {
-        val provider = request.provider
+        // 装配前清洗：免费条目并发收敛/剥离鉴权头/清协议开关，直传未清洗配置也绕不过。
+        val provider = request.provider.sanitized()
         val key = if (provider.effectiveApiKeys.isEmpty()) {
             if (!provider.hasUsableApiKey) throw IllegalStateException("「${provider.name}」未填写 API Key")
             ProviderKey(value = "")
@@ -118,7 +123,11 @@ class ImageGenerationClient @Inject constructor(
         var seq = 0
         try {
             seq = AILogger.logRequest(request.sessionId, provider.id, model, "POST", url, body)
-            val response = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
+            val response = requestConcurrencyLimiter.withPermit(
+                provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()
+            ) {
+                // 生图是真实生成请求：实际发送时计数（排队取消不计）。
+                freeModelQuota.recordSend(baseUrl, model, key.value, provider.customHeaders)
                 openAIApi.createImage(
                     url = url,
                     authorization = bearerAuthorization(key.value),
@@ -218,7 +227,10 @@ class ImageGenerationClient @Inject constructor(
                 if (images.size >= request.n) break
                 val body = mapOf("model" to model, "input" to request.prompt, "store" to false)
                 lastSeq = AILogger.logRequest(sessionId, provider.id, model, "POST", url, body)
-                val response = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
+                val response = requestConcurrencyLimiter.withPermit(
+                    provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()
+                ) {
+                    freeModelQuota.recordSend(baseUrl, model, key.value, provider.customHeaders)
                     geminiApi.createInteraction(
                         url = url,
                         apiKey = key.value,
@@ -284,7 +296,10 @@ class ImageGenerationClient @Inject constructor(
                     "contents" to listOf(mapOf("parts" to listOf(mapOf("text" to request.prompt))))
                 )
                 lastSeq = AILogger.logRequest(sessionId, provider.id, model, "POST", url, body)
-                val response = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
+                val response = requestConcurrencyLimiter.withPermit(
+                    provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()
+                ) {
+                    freeModelQuota.recordSend(baseUrl, model, key.value, provider.customHeaders)
                     geminiApi.generateContent(
                         url = url,
                         apiKey = key.value,

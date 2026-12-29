@@ -39,7 +39,7 @@ Conduct reverse engineering, security research, interoperability analysis, vulne
 
 ## 5. Free Model and Fair Use
 
-The built-in Free Model is provided through the developer-operated gateway (`aiapi.huliaiya.icu`) with no sign-up and no API key: 1M context, up to 1,000 requests per day (resetting at midnight Asia/Shanghai), with possible concurrency and rate limits. The free allowance is for normal personal use. Do not abuse or resell it through multiple accounts or devices, automation, bulk concurrency, circumvention of rate limits, or similar means, and do not enter a paid API key on the Free Model entry. The developer may adjust, limit, or discontinue the free service for load or abuse-prevention reasons; availability, response quality, and allowance are not guaranteed, so use your own provider for important work.
+The built-in Free Model is provided through the developer-operated gateway (`aiapi.huliaiya.icu`) with no sign-up and no API key: 1M context, about 1,000 requests per day as a local soft count, not a hard limit (resetting at midnight Asia/Shanghai), with possible concurrency and rate limits governing actual availability. The free allowance is for normal personal use. Do not abuse or resell it through multiple accounts or devices, automation, bulk concurrency, circumvention of rate limits, or similar means, and do not enter a paid API key on the Free Model entry. The developer may adjust, limit, or discontinue the free service for load or abuse-prevention reasons; availability, response quality, and allowance are not guaranteed, so use your own provider for important work.
 
 ## 6. Third-Party Services and Fees
 

@@ -21,7 +21,10 @@ import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
+import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.freeConcurrencyLimit
 import com.hulicode.feature.agent.domain.provider.model.hasAuthHeader
+import com.hulicode.feature.agent.domain.provider.model.isFreeConcurrencyChannelFields
 import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEndpoint
 import com.hulicode.feature.agent.domain.provider.model.isLegacyHuliGatewayProvider
 import com.hulicode.feature.agent.domain.provider.model.stripAuthHeaders
@@ -114,9 +117,18 @@ private fun stripAuthHeadersJson(raw: String?): String {
     return buildJsonObject { stripped.forEach { (k, v) -> put(k, v) } }.toString()
 }
 
-private fun freeConcurrency(value: Int?): Int =
-    value?.takeIf { it in 1..FREE_PROVIDER_MAX_CONCURRENT_REQUESTS }
-        ?: FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+private fun freeConcurrency(value: Int?): Int = freeConcurrencyLimit(value ?: 0)
+
+/** Entity/DTO 的 models 列（JSON 数组或逐行）解析为列表，解析失败按空处理。 */
+private fun parseModelsColumn(raw: String?): List<String> {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return emptyList()
+    if (text.startsWith("[")) {
+        return runCatching { Json.decodeFromString<List<String>>(text) }
+            .getOrDefault(emptyList())
+    }
+    return text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+}
 
 internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDto {
     // 存量账号供应商：无论是否勾选包含密钥，旧令牌永不导出，条目改写为免费预设。
@@ -161,6 +173,18 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     }
     val withSecrets = includeSecrets
     val freeEndpoint = isFreeGatewayEndpoint(vendorProfileId, baseUrl)
+    // 免费通道（含无档案副本）导出时并发压到上限、协议开关清掉，
+    // 备份文件里不留可绕过并发 2 的原始值。
+    val freeChannel = isFreeConcurrencyChannelFields(
+        vendorProfileId = vendorProfileId,
+        type = runCatching { ProviderType.valueOf(type) }.getOrDefault(ProviderType.OPENAI),
+        baseUrl = baseUrl,
+        defaultModel = defaultModel,
+        selectedModel = selectedModel,
+        models = parseModelsColumn(models),
+        hasUsableKey = apiKey.isNotBlank() || apiKeys.isNotBlank()
+        // useFullUrl/协议开关不算偏离：恢复/导出时清掉即可，判定不看它们。
+    )
     return ProviderDto(
     id = id,
     name = name,
@@ -172,9 +196,9 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     models = models,
     selectedModel = selectedModel,
     isEnabled = isEnabled,
-    useFullUrl = useFullUrl,
-    useResponseApi = useResponseApi,
-    useResponseWebSocket = useResponseWebSocket,
+    useFullUrl = if (freeChannel) false else useFullUrl,
+    useResponseApi = if (freeChannel) false else useResponseApi,
+    useResponseWebSocket = if (freeChannel) false else useResponseWebSocket,
     anthropicCacheBreakpoints = anthropicCacheBreakpoints,
     openaiChatCacheKey = openaiChatCacheKey,
     dashboardScriptPath = dashboardScriptPath,
@@ -190,7 +214,7 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     // 代理的非密字段（开关/类型/主机/端口/用户名）始终带走，还原不丢代理配置。
     customHeaders = if (!withSecrets) null else {
         val plain = KeystoreCipher.decryptStringStrict(customHeaders)
-        if (freeEndpoint) stripAuthHeadersJson(plain) else plain
+        if (freeEndpoint || freeChannel) stripAuthHeadersJson(plain) else plain
     },
     proxyEnabled = proxyEnabled,
     proxyType = proxyType,
@@ -199,10 +223,10 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     proxyUsername = proxyUsername,
     proxyPassword = if (withSecrets) KeystoreCipher.decryptStringStrict(proxyPassword) else null,
     keySwitchStatusCodes = keySwitchStatusCodes,
-    maxConcurrentRequests = if (freeEndpoint) {
+    maxConcurrentRequests = if (freeChannel) {
         freeConcurrency(maxConcurrentRequests)
     } else {
-        maxConcurrentRequests
+        maxConcurrentRequests.coerceIn(0, 1024)
     },
     vendorProfileId = vendorProfileId,
     secretsStripped = !withSecrets
@@ -273,6 +297,18 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         existing.proxyUsername == proxyUsername.orEmpty()
     val keepExistingProxyPassword = proxyPassword == null && sameEndpoint &&
         (!hasProxyFields || sameProxyIdentity)
+    // 恢复侧同样清洗免费通道：备份里的原始并发（0/256）、Responses/
+    // WebSocket 开关、完整 URL 都不能原样落库绕过并发 2 与协议钉扎。
+    val freeChannel = isFreeConcurrencyChannelFields(
+        vendorProfileId = vendorProfileId,
+        type = runCatching { ProviderType.valueOf(type) }.getOrDefault(ProviderType.OPENAI),
+        baseUrl = baseUrl,
+        defaultModel = defaultModel,
+        selectedModel = selectedModel,
+        models = parseModelsColumn(models),
+        hasUsableKey = apiKey.isNotBlank() || !apiKeys.isNullOrBlank() ||
+            keepExistingKey || keepExistingKeys
+    )
     return AIProviderEntity(
         id = id,
         name = name,
@@ -283,9 +319,9 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         models = models,
         selectedModel = selectedModel,
         isEnabled = isEnabled,
-        useFullUrl = useFullUrl,
-        useResponseApi = useResponseApi,
-        useResponseWebSocket = useResponseWebSocket ?: false,
+        useFullUrl = if (freeChannel) false else useFullUrl,
+        useResponseApi = if (freeChannel) false else useResponseApi,
+        useResponseWebSocket = if (freeChannel) false else useResponseWebSocket ?: false,
         anthropicCacheBreakpoints = anthropicCacheBreakpoints ?: true,
         openaiChatCacheKey = openaiChatCacheKey ?: false,
         dashboardScriptPath = dashboardScriptPath ?: "",
@@ -298,18 +334,20 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         keyCooldownMinutes = keyCooldownMinutes ?: 5,
         scriptParams = if (keepExistingScriptParams) existing!!.scriptParams else KeystoreCipher.encryptStringStrict(scriptParams ?: ""),
         keySwitchStatusCodes = keySwitchStatusCodes ?: "",
-        maxConcurrentRequests = if (freeEndpoint) {
+        maxConcurrentRequests = if (freeChannel) {
             freeConcurrency(maxConcurrentRequests)
         } else {
-            (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS).coerceAtLeast(0)
+            (maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS)
+                .coerceIn(0, 1024)
         },
         vendorProfileId = vendorProfileId,
         customHeaders = when {
             // 免费条目：备份带来的与本地保留的鉴权类头都剥离。
-            freeEndpoint && keepExistingHeaders -> KeystoreCipher.encryptStringStrict(
+            (freeEndpoint || freeChannel) && keepExistingHeaders -> KeystoreCipher.encryptStringStrict(
                 stripAuthHeadersJson(KeystoreCipher.decryptStringStrict(existing!!.customHeaders))
             )
-            freeEndpoint -> KeystoreCipher.encryptStringStrict(stripAuthHeadersJson(customHeaders))
+            freeEndpoint || freeChannel ->
+                KeystoreCipher.encryptStringStrict(stripAuthHeadersJson(customHeaders))
             keepExistingHeaders -> existing!!.customHeaders
             else -> KeystoreCipher.encryptStringStrict(customHeaders ?: "")
         },

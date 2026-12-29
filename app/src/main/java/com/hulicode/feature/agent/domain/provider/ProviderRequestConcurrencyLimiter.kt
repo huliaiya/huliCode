@@ -1,6 +1,8 @@
 package com.hulicode.feature.agent.domain.provider
 
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
+import com.hulicode.feature.agent.domain.provider.model.freeConcurrencyLimit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,7 +47,7 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
     fun updateLimit(providerId: String, maxConcurrentRequests: Int) {
         if (providerId.isBlank()) return
         val admitted = synchronized(lock) {
-            val limit = normalizeLimit(maxConcurrentRequests)
+            val limit = normalizeLimit(providerId, maxConcurrentRequests)
             authoritativeLimits[providerId] = limit
             val gate = gates[providerId] ?: return
             gate.limit = limit
@@ -67,7 +69,7 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
             authoritativeLimits.clear()
             limits.forEach { (providerId, maxConcurrentRequests) ->
                 if (providerId.isNotBlank()) {
-                    authoritativeLimits[providerId] = normalizeLimit(maxConcurrentRequests)
+                    authoritativeLimits[providerId] = normalizeLimit(providerId, maxConcurrentRequests)
                 }
             }
             // 已移除供应商的 gate 退役：从注册表摘掉，新请求建新 gate；
@@ -120,14 +122,16 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
             // 权威上限为不限：直接放行（旧快照的有限值也不能把不限改回有限）。
             if (authoritative == Int.MAX_VALUE) return@synchronized null
             // 无权威上限且入参不限：放行且不建 gate，后续 updateLimit 仍可生效。
-            if (authoritative == null && maxConcurrentRequests <= 0) return@synchronized null
+            if (authoritative == null && maxConcurrentRequests <= 0 &&
+                providerId != FREE_PROVIDER_GATE_ID
+            ) return@synchronized null
             val existing = gates[providerId]
             val selected = when {
-                existing == null -> Gate(authoritative ?: normalizeLimit(maxConcurrentRequests))
+                existing == null -> Gate(authoritative ?: normalizeLimit(providerId, maxConcurrentRequests))
                     .also { gates[providerId] = it }
                 // gate 已空闲且无权威上限时，允许新快照刷新种子上限；有权威上限时绝不被入参覆盖。
                 existing.users == 0 && authoritative == null -> {
-                    existing.limit = normalizeLimit(maxConcurrentRequests)
+                    existing.limit = normalizeLimit(providerId, maxConcurrentRequests)
                     existing
                 }
                 else -> existing
@@ -203,8 +207,19 @@ class ProviderRequestConcurrencyLimiter @Inject constructor() {
         }
     }
 
-    private fun normalizeLimit(maxConcurrentRequests: Int): Int =
-        if (maxConcurrentRequests <= 0) Int.MAX_VALUE else maxConcurrentRequests
+    /**
+     * 上限清洗：免费通道共享 gate 无论写入方传 0（不限）还是 256 等大值，
+     * 一律压到免费并发上限——保存/appControl/备份恢复任一路径漏清洗都
+     * 绕不过。其余供应商 0/负数=不限，正数原样。
+     */
+    private fun normalizeLimit(providerId: String, maxConcurrentRequests: Int): Int =
+        if (providerId == FREE_PROVIDER_GATE_ID) {
+            freeConcurrencyLimit(maxConcurrentRequests)
+        } else if (maxConcurrentRequests <= 0) {
+            Int.MAX_VALUE
+        } else {
+            maxConcurrentRequests
+        }
 
     private fun admitWaiters(gate: Gate) {
         val admitted = synchronized(lock) { admitWaitersLocked(gate) }

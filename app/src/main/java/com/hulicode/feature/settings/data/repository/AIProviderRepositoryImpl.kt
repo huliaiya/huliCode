@@ -1,5 +1,6 @@
 package com.hulicode.feature.settings.data.repository
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.hulicode.core.net.ProxyType
 import com.hulicode.core.security.KeystoreCipher
@@ -10,11 +11,15 @@ import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
-import com.hulicode.feature.agent.domain.provider.model.isBuiltinFreeProvider
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
+import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
+import com.hulicode.feature.agent.domain.provider.model.suppressesBuiltinFreeProvider
 import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
 import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -30,11 +35,32 @@ import kotlinx.serialization.json.Json
 class AIProviderRepositoryImpl @Inject constructor(
     private val aiProviderDao: AIProviderDao,
     private val agentDatabase: AgentDatabase,
-    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter
+    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter,
+    @param:ApplicationContext context: Context
 ) : AIProviderRepository {
+
+    /**
+     * 内置免费条目未落库时的停用/删除状态持久化：停用注入为已停用条目
+     * （可再启用），删除不再注入。落库条目以数据库行为准，不看这里。
+     */
+    private val builtinStatePrefs =
+        context.getSharedPreferences(BUILTIN_STATE_PREFS, Context.MODE_PRIVATE)
+
+    private fun builtinState(): String? = builtinStatePrefs.getString(KEY_BUILTIN_STATE, null)
+
+    private fun setBuiltinState(state: String?) {
+        // 同步提交：停用/删除后立即杀进程也不能让内置条目复活。
+        val editor = builtinStatePrefs.edit()
+        if (state == null) editor.remove(KEY_BUILTIN_STATE) else editor.putString(KEY_BUILTIN_STATE, state)
+        editor.commit()
+    }
 
     private companion object {
         const val TAG = "AIProviderRepo"
+        const val BUILTIN_STATE_PREFS = "builtin_free_provider_state"
+        const val KEY_BUILTIN_STATE = "state"
+        const val BUILTIN_STATE_DISABLED = "disabled"
+        const val BUILTIN_STATE_DELETED = "deleted"
         /** 整行写互斥：保存/删除/改 Key 共用，防删除与保存竞态把已删供应商写回。 */
         private val saveMutex = kotlinx.coroutines.sync.Mutex()
         fun encodeModels(models: List<String>): String = json.encodeToString(models)
@@ -93,21 +119,23 @@ class AIProviderRepositoryImpl @Inject constructor(
 
     override suspend fun getProviderById(id: String): AIProviderConfig? = withContext(Dispatchers.IO) {
         aiProviderDao.getProviderById(id)?.toDomainModel()
-            ?: builtinFreeProvider().takeIf { it.id == id }
+            ?: builtinFreeProvider().takeIf {
+                it.id == id && builtinState() != BUILTIN_STATE_DELETED &&
+                    aiProviderDao.getAllProvidersOnce()
+                        .none { entity -> entity.toDomainModel().suppressesBuiltinFreeProvider() }
+            }
     }
 
     /**
      * 内置免费模型开箱预置：不用用户自己添加供应商、不用填 Key，模型选择里直接可见。
-     * 数据库里没有免费供应商（按 id / 厂商档案 / 网关主机识别）时在列表最前注入一份
-     * 内置配置；用户在设置里编辑保存后以数据库那份为准，不再注入、不重复。
-     * 删掉数据库那份后内置份会回来——它就是常驻的免费入口。
+     * 数据库里已有抑制注入的条目（内置 id / 免费档案——哪怕已停用或被改坏 /
+     * 精确同源地址）时不再注入；未落库时停用/删除状态持久化在
+     * [builtinStatePrefs]：停用注入为已停用条目，删除不再注入。
      */
     private fun withBuiltinFreeProvider(providers: List<AIProviderConfig>): List<AIProviderConfig> {
-        val hasFree = providers.any {
-            it.id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID ||
-                isBuiltinFreeProvider(baseUrl = it.baseUrl, vendorProfileId = it.vendorProfileId)
-        }
-        return if (hasFree) providers else listOf(builtinFreeProvider()) + providers
+        if (providers.any { it.suppressesBuiltinFreeProvider() }) return providers
+        if (builtinState() == BUILTIN_STATE_DELETED) return providers
+        return listOf(builtinFreeProvider()) + providers
     }
 
     private fun builtinFreeProvider(): AIProviderConfig = AIProviderConfig(
@@ -115,11 +143,13 @@ class AIProviderRepositoryImpl @Inject constructor(
         name = "免费模型",
         type = ProviderType.OPENAI,
         apiKey = "",
+        // 内置默认并发 2（不是 0=不限）：开箱即按免费通道小并发排队。
+        maxConcurrentRequests = FREE_PROVIDER_MAX_CONCURRENT_REQUESTS,
         baseUrl = FreeModelDailyQuota.FREE_GATEWAY_BASE_URL,
         defaultModel = FreeModelDailyQuota.FREE_MODEL_ID,
         models = listOf(FreeModelDailyQuota.FREE_MODEL_ID),
         selectedModel = FreeModelDailyQuota.FREE_MODEL_ID,
-        isEnabled = true,
+        isEnabled = builtinState() != BUILTIN_STATE_DISABLED,
         sortOrder = -1,
         vendorProfileId = FreeModelDailyQuota.VENDOR_PROFILE_ID
     )
@@ -130,14 +160,52 @@ class AIProviderRepositoryImpl @Inject constructor(
      */
     override suspend fun saveProvider(provider: AIProviderConfig): Unit = saveMutex.withLock { saveProviderLocked(provider) }
     private suspend fun saveProviderLocked(provider: AIProviderConfig): Unit = withContext(Dispatchers.IO) {
+        // 先清洗再落库与同步限流：免费条目传 0/256 也只会写入压过的并发，
+        // 权威上限不能再用未清洗的原始值（此前 updateLimit 原样写入绕过并发 2）。
+        val cleaned = provider.sanitized()
         agentDatabase.withTransaction {
-            val current = aiProviderDao.getProviderById(provider.id)
+            val current = aiProviderDao.getProviderById(cleaned.id)
             val sortOrder = current?.sortOrder ?: (aiProviderDao.getMaxSortOrder() + 1)
-            FileLogger.i(TAG, "保存提供商 id=${provider.id} name=${provider.name} sortOrder=$sortOrder")
-            aiProviderDao.insertProvider(provider.copy(sortOrder = sortOrder).sanitized().toEntity(current))
+            FileLogger.i(TAG, "保存提供商 id=${cleaned.id} name=${cleaned.name} sortOrder=$sortOrder")
+            aiProviderDao.insertProvider(cleaned.copy(sortOrder = sortOrder).toEntity(current))
         }
+        // 保存内置条目即恢复存在：清掉未落库时的停用/删除标记。
+        if (cleaned.id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID) setBuiltinState(null)
         // 并发上限调高立即放行排队请求，不等当前请求结束。
-        requestConcurrencyLimiter.updateLimit(provider.id, provider.maxConcurrentRequests)
+        requestConcurrencyLimiter.updateLimit(cleaned.id, cleaned.effectiveMaxConcurrentRequests())
+        syncFreeGateLimit()
+    }
+
+    /**
+     * 免费共享 gate 的权威上限按库里全部免费条目取最小生效值同步：
+     * 多条免费条目共用一份并发，任一条调低都生效；库里没有免费条目时
+     * 内置注入条目仍在，gate 上限保持免费默认值，不被旧值污染。
+     */
+    private suspend fun syncFreeGateLimit() {
+        val freeLimits = aiProviderDao.getAllProvidersOnce()
+            .map { it.toDomainModel() }
+            .filter { it.concurrencyGateId() == FreeModelDailyQuota.BUILTIN_PROVIDER_ID }
+            .map { it.effectiveMaxConcurrentRequests() }
+        requestConcurrencyLimiter.updateLimit(
+            FreeModelDailyQuota.BUILTIN_PROVIDER_ID,
+            freeLimits.minOrNull() ?: FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+        )
+    }
+
+    /**
+     * 库里已无免费条目时退役共享 gate：在途请求继续用旧 gate 到结束，
+     * 同 id 重建的新请求建新 gate，不被旧在途计数约束。随后
+     * [syncFreeGateLimit] 只恢复权威上限，不复活旧 gate。
+     */
+    private suspend fun retireFreeGateIfNoEntries() {
+        val hasFree = aiProviderDao.getAllProvidersOnce()
+            .any {
+                it.toDomainModel().concurrencyGateId() ==
+                    FreeModelDailyQuota.BUILTIN_PROVIDER_ID
+            }
+        if (!hasFree) {
+            requestConcurrencyLimiter.removeLimit(FreeModelDailyQuota.BUILTIN_PROVIDER_ID)
+        }
     }
 
     /**
@@ -152,10 +220,23 @@ class AIProviderRepositoryImpl @Inject constructor(
     }
 
     override suspend fun deleteProvider(id: String): Unit = saveMutex.withLock {
-        FileLogger.i(TAG, "删除提供商 id=$id")
-        aiProviderDao.deleteProvider(id)
-        // 清权威并发上限：同 id 重建不继承已删供应商的旧上限。
-        requestConcurrencyLimiter.removeLimit(id)
+        withContext(Dispatchers.IO) {
+            FileLogger.i(TAG, "删除提供商 id=$id")
+            aiProviderDao.deleteProvider(id)
+            // 内置条目删除持久化：未落库/已落库都一样，删后不再注入，
+            // appControl 删除回读为空、报成功，不再先清引用后报错。
+            if (id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID) {
+                setBuiltinState(BUILTIN_STATE_DELETED)
+            }
+            // 清权威并发上限并退役旧 gate：同 id 重建不继承旧上限/旧在途计数。
+            // 免费共享 gate 不随单条删除清掉——其余免费条目/内置条目还在用，
+            // 按剩余条目重新同步上限。
+            if (id != FreeModelDailyQuota.BUILTIN_PROVIDER_ID) {
+                requestConcurrencyLimiter.removeLimit(id)
+            }
+            retireFreeGateIfNoEntries()
+            syncFreeGateLimit()
+        }
     }
 
     /** 批量删除：单事务提交，任一条失败整体回滚，避免删一半留下脏列表。 */
@@ -165,35 +246,85 @@ class AIProviderRepositoryImpl @Inject constructor(
                 if (ids.isEmpty()) return@withContext
                 FileLogger.i(TAG, "批量删除提供商 ${ids.size} 个: ${ids.joinToString()}")
                 agentDatabase.withTransaction { aiProviderDao.deleteProviders(ids) }
-                requestConcurrencyLimiter.removeLimits(ids)
+                if (FreeModelDailyQuota.BUILTIN_PROVIDER_ID in ids) {
+                    setBuiltinState(BUILTIN_STATE_DELETED)
+                }
+                requestConcurrencyLimiter.removeLimits(
+                    ids.filter { it != FreeModelDailyQuota.BUILTIN_PROVIDER_ID }
+                )
+                retireFreeGateIfNoEntries()
+                syncFreeGateLimit()
             }
         }
 
-    override suspend fun setProvidersEnabled(ids: Collection<String>, isEnabled: Boolean): Unit = withContext(Dispatchers.IO) {
-        if (ids.isEmpty()) return@withContext
-        FileLogger.i(TAG, "批量设置提供商状态 ${ids.size} 个 isEnabled=$isEnabled")
-        agentDatabase.withTransaction { aiProviderDao.setProvidersEnabled(ids, isEnabled) }
-    }
+    override suspend fun setProvidersEnabled(ids: Collection<String>, isEnabled: Boolean): Unit =
+        saveMutex.withLock {
+            withContext(Dispatchers.IO) {
+                if (ids.isEmpty()) return@withContext
+                FileLogger.i(TAG, "批量设置提供商状态 ${ids.size} 个 isEnabled=$isEnabled")
+                agentDatabase.withTransaction { aiProviderDao.setProvidersEnabled(ids, isEnabled) }
+                // 内置条目未落库时 DAO 更新不到行，停用/启用走持久化标记。
+                if (FreeModelDailyQuota.BUILTIN_PROVIDER_ID in ids &&
+                    aiProviderDao.getProviderById(FreeModelDailyQuota.BUILTIN_PROVIDER_ID) == null &&
+                    builtinState() != BUILTIN_STATE_DELETED
+                ) {
+                    setBuiltinState(if (isEnabled) null else BUILTIN_STATE_DISABLED)
+                }
+            }
+        }
 
     override suspend fun setSelectedModel(id: String, model: String) {
         FileLogger.i(TAG, "切换模型 provider=$id model=$model")
+        if (!materializeBuiltinIfNeeded(id)) return
         aiProviderDao.setSelectedModel(id, model)
     }
 
     override suspend fun setProviderApiKey(id: String, apiKey: String): Unit =
         saveMutex.withLock {
             FileLogger.i(TAG, "更新提供商 API Key id=$id")
-            aiProviderDao.setProviderApiKey(id, KeystoreCipher.encryptString(apiKey))
+            if (materializeBuiltinIfNeeded(id)) {
+                aiProviderDao.setProviderApiKey(id, KeystoreCipher.encryptString(apiKey))
+            }
         }
 
     override suspend fun updateModels(id: String, models: List<String>) {
         FileLogger.d(TAG, "更新模型列表 provider=$id 共 ${models.size} 个")
+        if (!materializeBuiltinIfNeeded(id)) return
         aiProviderDao.setModels(id, encodeModels(models))
     }
 
-    override suspend fun setProviderEnabled(id: String, isEnabled: Boolean) {
-        FileLogger.i(TAG, "设置提供商状态 provider=$id isEnabled=$isEnabled")
-        aiProviderDao.setProviderEnabled(id, isEnabled)
+    override suspend fun setProviderEnabled(id: String, isEnabled: Boolean): Unit =
+        saveMutex.withLock {
+            withContext(Dispatchers.IO) {
+                FileLogger.i(TAG, "设置提供商状态 provider=$id isEnabled=$isEnabled")
+                aiProviderDao.setProviderEnabled(id, isEnabled)
+                // 内置条目未落库时停用/启用持久化到标记，不再重启后复活为启用。
+                if (id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID &&
+                    aiProviderDao.getProviderById(id) == null &&
+                    builtinState() != BUILTIN_STATE_DELETED
+                ) {
+                    setBuiltinState(if (isEnabled) null else BUILTIN_STATE_DISABLED)
+                }
+            }
+        }
+
+    /**
+     * 内置条目未落库时先把注入份落库再做列更新（选中模型/Key/模型列表），
+     * 否则 DAO 更新不到行、改动静默丢失。已删除或已被其它条目抑制时返回
+     * false，不把已删条目写回来。调用方须已持有 [saveMutex] 或接受竞态
+     * 下的整行保存语义（setSelectedModel/updateModels 既有无锁路径）。
+     */
+    private suspend fun materializeBuiltinIfNeeded(id: String): Boolean {
+        if (id != FreeModelDailyQuota.BUILTIN_PROVIDER_ID) return true
+        if (aiProviderDao.getProviderById(id) != null) return true
+        if (builtinState() == BUILTIN_STATE_DELETED) return false
+        if (aiProviderDao.getAllProvidersOnce()
+                .any { it.toDomainModel().suppressesBuiltinFreeProvider() }
+        ) {
+            return false
+        }
+        saveProviderLocked(builtinFreeProvider())
+        return true
     }
 
     private fun AIProviderEntity.toDomainModel(): AIProviderConfig {
@@ -213,9 +344,14 @@ class AIProviderRepositoryImpl @Inject constructor(
                 .split(",").mapNotNull { it.trim().toIntOrNull() }.distinct(),
             maxConcurrentRequests = maxConcurrentRequests.coerceIn(0, 1024),
             baseUrl = baseUrl,
-            defaultModel = defaultModel.takeIf { it in modelList } ?: modelList.firstOrNull().orEmpty(),
+            // models 列为空时保留库里默认/选中（sanitized 会把它们补回列表），
+            // 不能读成空模型把默认/选中丢掉。
+            defaultModel = defaultModel.takeIf { it in modelList }
+                ?: modelList.firstOrNull() ?: defaultModel,
             models = modelList,
-            selectedModel = selectedModel.takeIf { it in modelList } ?: defaultModel.takeIf { it in modelList } ?: modelList.firstOrNull().orEmpty(),
+            selectedModel = selectedModel.takeIf { it in modelList }
+                ?: defaultModel.takeIf { it in modelList }
+                ?: modelList.firstOrNull() ?: selectedModel.ifBlank { defaultModel },
             isEnabled = isEnabled,
             useFullUrl = useFullUrl,
             useResponseApi = useResponseApi,
@@ -238,6 +374,10 @@ class AIProviderRepositoryImpl @Inject constructor(
     }
 
     private fun AIProviderConfig.toEntity(current: AIProviderEntity?): AIProviderEntity {
+        // models 为空但默认/选中还在时补回列表保存，默认/选中不丢。
+        val normalizedModels = models.ifEmpty {
+            listOf(defaultModel, selectedModel).filter { it.isNotBlank() }.distinct()
+        }
         return AIProviderEntity(
             id = id,
             name = name,
@@ -254,9 +394,12 @@ class AIProviderRepositoryImpl @Inject constructor(
             maxConcurrentRequests = maxConcurrentRequests.coerceIn(0, 1024),
             baseUrl = baseUrl,
             useFullUrl = useFullUrl,
-            defaultModel = defaultModel.takeIf { it in models } ?: models.firstOrNull().orEmpty(),
-            models = encodeModels(models),
-            selectedModel = selectedModel,
+            defaultModel = defaultModel.takeIf { it in normalizedModels }
+                ?: normalizedModels.firstOrNull().orEmpty(),
+            models = encodeModels(normalizedModels),
+            selectedModel = selectedModel.takeIf { it in normalizedModels }
+                ?: defaultModel.takeIf { it in normalizedModels }
+                ?: normalizedModels.firstOrNull().orEmpty(),
             isEnabled = isEnabled,
             useResponseApi = useResponseApi,
             useResponseWebSocket = useResponseWebSocket,

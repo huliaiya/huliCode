@@ -103,6 +103,7 @@ class OpenAIAdapter @Inject constructor(
     override var providerType: ProviderType = ProviderType.OPENAI
     override var requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter? = null
     override var maxConcurrentRequests: Int = DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+    override var concurrencyGateId: String = ""
     override var logSessionId: String? = null
     override var firstByteTimeoutMs: Long = FIRST_BYTE_TIMEOUT_MS
     override var streamIdleTimeoutMs: Long = 0L
@@ -119,8 +120,17 @@ class OpenAIAdapter @Inject constructor(
      */
     var chatCacheKeyEnabled: Boolean = false
 
-    /** 内置免费模型每日次数硬限制（工厂注入）；非免费网关调用时内部直接放行。 */
+    /** 内置免费模型每日软计数（工厂注入）；实际发送时计数，永不拦截。 */
     var freeModelQuota: FreeModelDailyQuota? = null
+
+    /**
+     * 实际发送生成请求前计数：判定跟随本次实际取用的 baseUrl/apiKey
+     * （多 Key 切换后已改写），内部重试/切 Key/纠正重发每次发送各计
+     * 1 次；排队取消与发送前失败不计。软计数不抛错、不拦截。
+     */
+    internal fun recordFreeSend() {
+        freeModelQuota?.recordSend(baseUrl, model, apiKey, customHeaders)
+    }
 
     /** 自定义请求头：占位符替换后写出，完全覆盖同名默认头。 */
     override var customHeaders: Map<String, String> = emptyMap()
@@ -197,7 +207,6 @@ class OpenAIAdapter @Inject constructor(
         reasoningEffort: String?,
         fastMode: Boolean
     ): AIResponse {
-        freeModelQuota?.consumeOrThrow(baseUrl, model)
         return try {
             withRequestPermit {
                 completeRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
@@ -260,6 +269,7 @@ class OpenAIAdapter @Inject constructor(
             ) {
                 // 地址按当次取用的 Key 现算：切 Key 可能带出该 Key 自己的 Base URL 覆盖。
                 withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
+                    recordFreeSend()
                     api.createChatCompletion(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
                 }
             }
@@ -411,7 +421,6 @@ class OpenAIAdapter @Inject constructor(
         fastMode: Boolean,
         httpContext: AgentHttpRequestContext?
     ): Flow<AIStreamChunk> = flow {
-        freeModelQuota?.consumeOrThrow(baseUrl, model)
         try {
             withRequestPermit(
                 onQueued = { emit(AIStreamChunk.RequestQueued(it)) },
@@ -428,7 +437,7 @@ class OpenAIAdapter @Inject constructor(
 
     /** 免费网关 429 换专属文案（保留 cause 与 HTTP 429 字样，退避分类不变）；其余错误原样。 */
     private fun mapFreeRateLimit(e: Throwable): Throwable =
-        if (FreeModelDailyQuota.isFreeModel(baseUrl, model) && isRateLimitError(e)) {
+        if (FreeModelDailyQuota.isFreeModel(baseUrl, model, apiKey, customHeaders) && isRateLimitError(e)) {
             FreeModelRateLimitedException(e)
         } else {
             e
@@ -510,6 +519,7 @@ class OpenAIAdapter @Inject constructor(
             var streamCachedInputTokens = 0
             var streamCacheCreationTokens = 0
 
+            recordFreeSend()
             val body = firstContent.awaitBody(api.streamChatCompletion(
                 url = resolveApiUrl(),
                 authorization = requestAuthorization(),

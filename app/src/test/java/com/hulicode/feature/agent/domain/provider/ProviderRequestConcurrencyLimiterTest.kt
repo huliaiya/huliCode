@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.provider
 
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -266,5 +267,37 @@ class ProviderRequestConcurrencyLimiterTest {
         assertTrue(secondBEntered.isCompleted)
         releaseB.complete(Unit)
         firstB.await()
+    }
+
+    @Test
+    fun freeGateLimit_isCleanedAgainstZeroAndLargeValues() = runTest {
+        val limiter = ProviderRequestConcurrencyLimiter()
+        // appControl/备份恢复写入 0 或 256 也绕不过免费并发 2。
+        limiter.updateLimit(FREE_PROVIDER_GATE_ID, 256)
+        val releases = List(2) { CompletableDeferred<Unit>() }
+        val entered = List(2) { CompletableDeferred<Unit>() }
+        val jobs = List(2) { index ->
+            async(start = CoroutineStart.UNDISPATCHED) {
+                limiter.withPermit(FREE_PROVIDER_GATE_ID, maxConcurrentRequests = 0) {
+                    entered[index].complete(Unit)
+                    releases[index].await()
+                }
+            }
+        }
+        assertTrue(entered.all { it.isCompleted })
+        var thirdEntered = false
+        val third = async(start = CoroutineStart.UNDISPATCHED) {
+            limiter.withPermit(FREE_PROVIDER_GATE_ID, maxConcurrentRequests = 256) {
+                thirdEntered = true
+            }
+        }
+        assertFalse(thirdEntered)
+        // 备份恢复全量同步写 0 同样压到 2，不放行第三个。
+        limiter.replaceAuthoritativeLimits(mapOf(FREE_PROVIDER_GATE_ID to 0))
+        assertFalse(thirdEntered)
+        releases.forEach { it.complete(Unit) }
+        jobs.forEach { it.await() }
+        third.await()
+        assertTrue(thirdEntered)
     }
 }

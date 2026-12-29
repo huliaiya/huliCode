@@ -13,6 +13,11 @@ import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
 import com.hulicode.feature.agent.domain.memory.MemoryRepository
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.freeConcurrencyLimit
+import com.hulicode.feature.agent.domain.provider.model.isFreeConcurrencyChannelFields
 import com.hulicode.feature.agent.domain.permission.PermissionRulesRepository
 import com.hulicode.feature.agent.domain.skill.SkillConfigRepository
 import com.hulicode.feature.agent.data.repository.CompactionModelSettingsRepository
@@ -140,8 +145,42 @@ class BackupManagerImpl @Inject constructor(
      */
     internal suspend fun syncConcurrencyLimitsFromDb() {
         runCatching {
-            val limits = aiProviderDao.getAllProvidersOnce()
-                .associate { it.id to it.maxConcurrentRequests }
+            // 不用库里原始值直写权威上限：免费条目（含多条副本）合并到
+            // 共享 gate 并压到并发上限，原始 0/256 不能绕过；其余条目
+            // 按读侧口径钳到 0..1024。库里无免费条目时内置注入条目仍在，
+            // 共享 gate 保持免费默认上限。
+            val limits = mutableMapOf<String, Int>()
+            aiProviderDao.getAllProvidersOnce().forEach { entity ->
+                val freeChannel = isFreeConcurrencyChannelFields(
+                    vendorProfileId = entity.vendorProfileId,
+                    type = runCatching { ProviderType.valueOf(entity.type) }
+                        .getOrDefault(ProviderType.OPENAI),
+                    baseUrl = entity.baseUrl,
+                    defaultModel = entity.defaultModel,
+                    selectedModel = entity.selectedModel,
+                    models = runCatching {
+                        json.decodeFromString<List<String>>(entity.models)
+                    }.getOrDefault(emptyList()),
+                    hasUsableKey = entity.apiKey.isNotBlank() ||
+                        entity.apiKeys.isNotBlank()
+                )
+                val gateId = if (freeChannel) FREE_PROVIDER_GATE_ID else entity.id
+                val limit = if (freeChannel) {
+                    freeConcurrencyLimit(entity.maxConcurrentRequests)
+                } else {
+                    entity.maxConcurrentRequests.coerceIn(0, 1024)
+                }
+                val existing = limits[gateId]
+                limits[gateId] = when {
+                    existing == null -> limit
+                    // 免费共享 gate 多条目取最小；普通条目 id 唯一不会撞。
+                    gateId == FREE_PROVIDER_GATE_ID -> minOf(existing, limit)
+                    else -> limit
+                }
+            }
+            limits.putIfAbsent(
+                FREE_PROVIDER_GATE_ID, FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+            )
             requestConcurrencyLimiter.replaceAuthoritativeLimits(limits)
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it

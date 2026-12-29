@@ -26,6 +26,7 @@ import com.hulicode.feature.agent.domain.prompt.PromptFragmentCatalog
 import com.hulicode.feature.agent.domain.prompt.PromptFragmentSource
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
+import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.tool.browser.BrowserManager
 import com.hulicode.feature.agent.domain.tool.browser.BrowserUserAgentPreset
 import com.hulicode.feature.execution.domain.ActiveWorkspacePathSource
@@ -3020,12 +3021,18 @@ class AppControlTool @Inject constructor(
             proxyPassword = proxyPassword,
             scriptParams = stringMap("scriptParams") ?: emptyMap(),
             vendorProfileId = validateVendorProfileId(string("vendorProfileId"))
-        )
+        ).sanitized()
+        // 免费条目传并发 0/256、Responses/WebSocket 开关时先清洗再保存，
+        // 回读按清洗后值核对，不报假不一致（实际已保存却报错）。
         providerRepository.saveProvider(provider)
         val saved = providerRepository.getProviderById(id)
             ?: return ToolResult.Error("提供商保存后回读失败：$id")
-        if (saved.name != name || saved.type != type || saved.baseUrl != baseUrl ||
-            saved.isEnabled != isEnabled || saved.apiKeys.size != provider.apiKeys.size ||
+        if (saved.name != provider.name || saved.type != provider.type ||
+            saved.baseUrl != provider.baseUrl ||
+            saved.isEnabled != provider.isEnabled || saved.apiKeys.size != provider.apiKeys.size ||
+            saved.maxConcurrentRequests != provider.maxConcurrentRequests ||
+            saved.useResponseApi != provider.useResponseApi ||
+            saved.useResponseWebSocket != provider.useResponseWebSocket ||
             saved.hasUsableApiKey != provider.hasUsableApiKey
         ) {
             return ToolResult.Error("提供商保存后回读与请求不一致：$id（请 list_providers 核对）")
@@ -3855,7 +3862,8 @@ class AppControlTool @Inject constructor(
             apiKeys = newApiKeys ?: provider.apiKeys,
             sortOrder = sortOrder,
             vendorProfileId = vendorProfileId
-        )
+        ).sanitized()
+        // 同 create：免费条目并发/协议开关先清洗，回读按清洗后值核对。
         providerRepository.saveProvider(updated)
         // 回读核对：保存被仓储归一化/拒绝时不得报假成功。
         val saved = providerRepository.getProviderById(id)

@@ -151,6 +151,8 @@ internal class ProviderEditorState(
             defaultModel = FREE_PROVIDER_MODEL
             selectedModel = FREE_PROVIDER_MODEL
             useFullUrl = false
+            useResponseApi = false
+            useResponseWebSocket = false
         }
     }
 

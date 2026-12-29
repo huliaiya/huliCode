@@ -188,6 +188,88 @@ class AIProviderConfigSanitizeTest {
     }
 
     @Test
+    fun pinnedFreeProvider_protocolSwitchesCleared() {
+        val free = freeConfig().copy(
+            useFullUrl = true, useResponseApi = true, useResponseWebSocket = true,
+            maxConcurrentRequests = 256
+        ).sanitized()
+        assertFalse(free.useFullUrl)
+        assertFalse(free.useResponseApi)
+        assertFalse(free.useResponseWebSocket)
+        assertEquals(FREE_PROVIDER_MAX_CONCURRENT_REQUESTS, free.maxConcurrentRequests)
+        assertEquals(FREE_PROVIDER_GATE_ID, free.concurrencyGateId())
+        assertEquals(FREE_PROVIDER_MAX_CONCURRENT_REQUESTS, free.effectiveMaxConcurrentRequests())
+    }
+
+    @Test
+    fun modelsEmpty_defaultAndSelectedPreserved() {
+        val sanitized = config(models = emptyList()).sanitized()
+        assertEquals(listOf("gpt-4o"), sanitized.models)
+        assertEquals("gpt-4o", sanitized.defaultModel)
+        assertEquals("gpt-4o", sanitized.selectedModel)
+        // 默认/选中同空（删最后一个模型）不凭空补模型。
+        val empty = config(models = emptyList(), defaultModel = "", selectedModel = "").sanitized()
+        assertTrue(empty.models.isEmpty())
+    }
+
+    @Test
+    fun freeQuotaRequest_selfKeyAndNonExactEndpointNotCounted() {
+        assertTrue(isFreeQuotaRequest(FREE_PROVIDER_BASE_URL, FREE_PROVIDER_MODEL))
+        assertTrue(isFreeQuotaRequest("$FREE_PROVIDER_BASE_URL:443/v1", FREE_PROVIDER_MODEL))
+        assertTrue(
+            isFreeQuotaRequest(
+                "$FREE_PROVIDER_BASE_URL/v1/chat/completions", FREE_PROVIDER_MODEL
+            )
+        )
+        // 自备 Key 同主机、明文、非 443、userinfo、鉴权头、其它模型都不计数。
+        assertFalse(isFreeQuotaRequest(FREE_PROVIDER_BASE_URL, FREE_PROVIDER_MODEL, apiKey = "sk-own"))
+        assertFalse(isFreeQuotaRequest("http://aiapi.huliaiya.icu", FREE_PROVIDER_MODEL))
+        assertFalse(isFreeQuotaRequest("https://aiapi.huliaiya.icu:8443", FREE_PROVIDER_MODEL))
+        assertFalse(isFreeQuotaRequest("https://user@aiapi.huliaiya.icu", FREE_PROVIDER_MODEL))
+        assertFalse(
+            isFreeQuotaRequest(
+                FREE_PROVIDER_BASE_URL, FREE_PROVIDER_MODEL,
+                customHeaders = mapOf("Authorization" to "Bearer own")
+            )
+        )
+        assertFalse(isFreeQuotaRequest(FREE_PROVIDER_BASE_URL, "other-model"))
+        assertFalse(isFreeQuotaRequest("https://aiapi.huliaiya.icu.evil.com", FREE_PROVIDER_MODEL))
+    }
+
+    @Test
+    fun freeEntries_shareGateAndSuppressBuiltinWhenDisabledOrBroken() {
+        val copyEntry = freeConfig().copy(id = "copy-1", maxConcurrentRequests = 0)
+        assertEquals(FREE_PROVIDER_GATE_ID, copyEntry.concurrencyGateId())
+        assertEquals(FREE_PROVIDER_MAX_CONCURRENT_REQUESTS, copyEntry.effectiveMaxConcurrentRequests())
+        // 停用/改坏的免费档案条目抑制内置注入，不再旁边冒出一份新的。
+        assertTrue(freeConfig().copy(isEnabled = false).suppressesBuiltinFreeProvider())
+        assertTrue(
+            freeConfig().copy(baseUrl = "https://typo.example", selectedModel = "broken")
+                .suppressesBuiltinFreeProvider()
+        )
+        // 改成自备供应商（换档案+换地址）后不再抑制。
+        assertFalse(
+            freeConfig().copy(vendorProfileId = null, baseUrl = "https://example.com")
+                .suppressesBuiltinFreeProvider()
+        )
+    }
+
+    @Test
+    fun pinnedFreeProvider_multiKeyBaseUrlFollowsEnabledEntries() {
+        val elsewhere = ProviderKey(value = "sk-own", baseUrl = "https://example.com")
+        // 多 Key 关闭时条目不参与发送，不算偏离。
+        assertTrue(
+            freeConfig().copy(multiKeyEnabled = false, apiKeys = listOf(elsewhere))
+                .isPinnedFreeProvider
+        )
+        // 开启后条目改走别处即不再钉扎。
+        assertFalse(
+            freeConfig().copy(multiKeyEnabled = true, apiKeys = listOf(elsewhere))
+                .isPinnedFreeProvider
+        )
+    }
+
+    @Test
     fun cleanConfig_unchanged() {
         val clean = config()
 

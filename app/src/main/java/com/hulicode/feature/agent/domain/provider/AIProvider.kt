@@ -5,8 +5,11 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.ReasoningCapability
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolCall
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.freeConcurrencyLimit
+import com.hulicode.feature.agent.domain.provider.model.isFreeQuotaRequest
 import com.hulicode.core.util.FileLogger
 import kotlinx.coroutines.flow.Flow
 
@@ -192,6 +195,14 @@ interface AIProvider {
     var requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter?
     var maxConcurrentRequests: Int
 
+    /**
+     * 并发 gate id：装配方按配置写入（免费条目共用共享 gate，多条目
+     * 共用一份并发 2）；为空时回退 [providerId]。默认不存储，适配器覆写。
+     */
+    var concurrencyGateId: String
+        get() = ""
+        set(value) {}
+
     suspend fun <T> withRequestPermit(
         onQueued: suspend (Int) -> Unit = {},
         onAdmitted: suspend () -> Unit = {},
@@ -201,7 +212,22 @@ interface AIProvider {
             onAdmitted()
             return block()
         }
-        return limiter.withPermit(providerId, maxConcurrentRequests, onQueued, onAdmitted, block)
+        // 直构造适配器（未经装配方）时按当前端点兜底识别免费通道，
+        // 共享 gate + 并发压到上限，不因没写 gate id 绕过。
+        val freeChannel = concurrencyGateId == FREE_PROVIDER_GATE_ID ||
+            providerId == FREE_PROVIDER_GATE_ID ||
+            isFreeQuotaRequest(baseUrl, model, apiKey, customHeaders)
+        val gateId = when {
+            freeChannel -> FREE_PROVIDER_GATE_ID
+            concurrencyGateId.isNotBlank() -> concurrencyGateId
+            else -> providerId
+        }
+        val limit = if (freeChannel) {
+            freeConcurrencyLimit(maxConcurrentRequests)
+        } else {
+            maxConcurrentRequests
+        }
+        return limiter.withPermit(gateId, limit, onQueued, onAdmitted, block)
     }
 
     /**

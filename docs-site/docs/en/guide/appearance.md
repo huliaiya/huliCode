@@ -98,4 +98,4 @@ Backups save font mode, size and line-height settings; the custom font file is i
 
 - Appearance order: Light/Dark, Color scheme, Navigation bar style, Fonts, Personalization (theme packs).
 - UI languages: Chinese and English only.
-- Home shows container/SSH status (the local container shows CPU / memory used by processes inside the container, 0 when it is not running; SSH shows remote load / memory / CPU) and the 3 most recent sessions (tap to open); the free model needs no sign-up or sign-in, so Home shows no personal quota.
+- Home shows container/SSH status (the local container shows CPU / memory used by processes inside the container, 0 when it is not running; SSH shows remote load / memory / CPU) and the 3 most recent sessions (tap to open); the free model needs no sign-up or sign-in, and Home shows today's sent/reference-remaining calls (about 1000 per day as a local soft count, not a hard limit).

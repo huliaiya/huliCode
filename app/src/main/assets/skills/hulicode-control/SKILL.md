@@ -133,5 +133,5 @@ required_tools: [appControl]
 - 只读动作回显已脱敏：`list_providers` 的 `baseUrl` 不含 userinfo/查询串，`list_settings` 中邮箱/账号/路径类键只给掩码或文件名，`list_container_profiles` 不回绑定/参数原文。掩码值不能原样写回 `set_setting`/`update_provider`，要改请传真实新值，不改就省略字段。
 - `list_tools` 含 MCP（`mcp__*`）与插件（`plugin__*`）工具并标注 `source`/`toggleable`；这两类不能用 `set_tool_enabled` 开关，分别经 MCP 服务器与插件启停管理。
 - `skill_scope` 只接受 `global`/`project`（省略按 `global`），拼写错误会直接报错；插件作用域的技能/子代理经 `set_plugin_enabled` 启停对应插件。
-- `maxConcurrentRequests` 取值 0..256（0=不限）；`general.goalMaxTurns`/`general.goalMaxTokens` 有硬上限，超限会报错。插件注册的提供商（`pluginProvided=true`）不能经 `update_provider`/`delete_provider` 修改或删除。
+- `maxConcurrentRequests` 取值 0..256（0=不限；免费模型条目会被清洗压到 1..2 且多条免费条目共用一份并发，Responses/WebSocket 开关会被清掉）；`general.goalMaxTurns`/`general.goalMaxTokens` 有硬上限，超限会报错。插件注册的提供商（`pluginProvided=true`）不能经 `update_provider`/`delete_provider` 修改或删除。
 - 开悬浮窗/超级岛后回执会说明权限是否授予：无悬浮窗权限浮窗不会出现，无通知权限超级岛会被系统丢弃；`notifications.live`（实时通知）与超级岛开关相互独立。

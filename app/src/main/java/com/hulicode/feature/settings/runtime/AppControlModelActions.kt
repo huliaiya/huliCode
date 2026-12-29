@@ -2,6 +2,9 @@ package com.hulicode.feature.settings.runtime
 
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.PluginProviderIds
+import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimiter
+import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
+import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
@@ -37,7 +40,8 @@ class AppControlModelActions @Inject constructor(
     private val providerRepository: AIProviderRepository,
     private val modelApiService: ModelApiService,
     private val customMetadataStore: CustomModelMetadataStore,
-    private val metadataSource: ModelMetadataSource
+    private val metadataSource: ModelMetadataSource,
+    private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter
 ) {
     suspend fun listModels(args: Map<String, JsonElement>): ToolResult {
         val providerId = args.stringArg("provider_id")
@@ -234,15 +238,20 @@ class AppControlModelActions @Inject constructor(
         if (provider.baseUrl.isBlank() || !provider.hasUsableApiKey) {
             return Triple(catalog, false, "提供商未配置端点或 API Key，已用目录配置填充")
         }
-        val result = modelApiService.fetchModels(
-            provider.effectiveBaseUrl(),
-            provider.firstUsableApiKey,
-            provider.type,
-            provider.useFullUrl,
-            provider.customHeaders,
-            provider.vendorProfileId,
-            model
-        )
+        // 拉模型占并发许可：免费条目共用共享 gate，不旁路并发 2。
+        val result = requestConcurrencyLimiter.withPermit(
+            provider.concurrencyGateId(), provider.effectiveMaxConcurrentRequests()
+        ) {
+            modelApiService.fetchModels(
+                provider.effectiveBaseUrl(),
+                provider.firstUsableApiKey,
+                provider.type,
+                provider.useFullUrl,
+                provider.customHeaders,
+                provider.vendorProfileId,
+                model
+            )
+        }
         val fetched = result.getOrNull()
             ?: return Triple(catalog, false, "向供应商拉取模型配置失败，已用目录配置填充")
         if (persistApiMetadata && fetched.apiMetadata.isNotEmpty()) {

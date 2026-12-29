@@ -146,6 +146,7 @@ internal suspend fun OpenAIAdapter.completeViaResponses(
             onKeyFailure = { e, _ -> switchKeyOnFailure(e, triedKeys) != null }
         ) {
             withRequestTimeout(nonStreamTimeoutMs(firstByteTimeoutMs)) {
+                recordFreeSend()
                 api.createResponses(url = resolveApiUrl(), authorization = requestAuthorization(), extraHeaders = extraHeaders(), request = request)
             }
         }
@@ -231,6 +232,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
                 withFirstContentTimeout(firstByteTimeoutMs) { firstContent ->
                 val acc = ResponsesStreamAccumulator()
 
+                recordFreeSend()
                 val body = firstContent.awaitBody(api.streamResponses(
                     url = resolveApiUrl(),
                     authorization = requestAuthorization(),
@@ -481,6 +483,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
         var socket = responsesSocket?.takeIf { it.isOpen }
             ?: openResponsesSocket(adapter, triedKeys, wsBudget).also { responsesSocket = it; responsesSocketKey = socketKey }
         var state = prepareResponsesSocketRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
+        recordFreeSend()
         socket.send(state.request)
         var accumulator = ResponsesStreamAccumulator()
         var requestStartedAt = System.nanoTime()
@@ -537,6 +540,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                 accumulator = ResponsesStreamAccumulator()
                 requestStartedAt = System.nanoTime()
                 keepaliveExtensions = 0
+                recordFreeSend()
                 replacement.send(state.request)
                 socket = replacement
                 continue
@@ -592,7 +596,8 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     )
                     accumulator = ResponsesStreamAccumulator()
                     requestStartedAt = System.nanoTime()
-                    replacement.send(state.request)
+                    recordFreeSend()
+                replacement.send(state.request)
                     socket = replacement
                     continue
                 }
@@ -622,7 +627,8 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     )
                     accumulator = ResponsesStreamAccumulator()
                     requestStartedAt = System.nanoTime()
-                    replacement.send(state.request)
+                    recordFreeSend()
+                replacement.send(state.request)
                     socket = replacement
                     continue
                 }
@@ -655,6 +661,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponsesWebSocket(
                     fullRequest["input"] = state.fullInput
                     accumulator = ResponsesStreamAccumulator()
                     requestStartedAt = System.nanoTime()
+                    recordFreeSend()
                     socket.send(fullRequest)
                     continue
                 }

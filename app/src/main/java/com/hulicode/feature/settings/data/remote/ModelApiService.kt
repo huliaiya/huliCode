@@ -8,6 +8,7 @@ import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.data.provider.FREE_MODEL_RATE_LIMIT_MESSAGE
+import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
 import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEndpoint
 import com.hulicode.feature.agent.domain.provider.model.isKeylessLocalProvider
 import com.hulicode.feature.agent.domain.provider.model.isPinnedFreeEndpoint
@@ -94,7 +95,8 @@ class FetchModelsException(
 @Singleton
 class ModelApiService @Inject constructor(
     private val client: OkHttpClient,
-    @param:ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context,
+    private val freeModelQuota: FreeModelDailyQuota
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -281,6 +283,9 @@ class ModelApiService @Inject constructor(
                 customHeaders
             }
 
+            // 钉扎免费通道不走 Responses 协议：编辑页未保存的开关也不能把
+            // 测连通打到 v1/responses（保存时 sanitized 同样会清掉）。
+            val effectiveUseResponseApi = useResponseApi && !pinnedFree
             val (url, payload) = when (type) {
                 ProviderType.ANTHROPIC -> {
                     val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1/messages")
@@ -290,7 +295,7 @@ class ModelApiService @Inject constructor(
                     // Interactions 的请求体是 `input`（step 序列或纯字符串），必须同时切到
                     // v1beta/interactions 端点；仍打到 generateContent 会被以缺 `contents` 拒绝。
                     // 图像模型（Nano Banana 系）只支持 Interactions，无论开关是否开启都强制切。
-                    if (useResponseApi || model.endsWith("-image", ignoreCase = true)) {
+                    if (effectiveUseResponseApi || model.endsWith("-image", ignoreCase = true)) {
                         val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1beta/interactions?alt=sse")
                         u to """{"model":${model.jsonStr()},"input":"hi","store":false}"""
                     } else {
@@ -310,9 +315,9 @@ class ModelApiService @Inject constructor(
                 else -> {
                     // Responses API 的请求体是 `input` 格式，必须同时切到 v1/responses 端点；
                     // 仍打到 chat/completions 会被服务端以「missing field `messages`」拒绝。
-                    val path = if (useResponseApi) "v1/responses" else "v1/chat/completions"
+                    val path = if (effectiveUseResponseApi) "v1/responses" else "v1/chat/completions"
                     val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, path)
-                    if (useResponseApi) {
+                    if (effectiveUseResponseApi) {
                         u to """{"model":${model.jsonStr()},"stream":true,"input":[{"role":"user","content":"hi"}]}"""
                     } else {
                         u to """{"model":${model.jsonStr()},"max_completion_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}"""
@@ -334,6 +339,9 @@ class ModelApiService @Inject constructor(
             }
             capturedHeaders = reqHeadersMap
 
+            // 测连通是真实生成请求：实际发送时计数（重试的第二次尝试同样计），
+            // 自备 Key/明文/非 443/userinfo 不计；软计数不拦截测试本身。
+            freeModelQuota.recordSend(baseUrl, model, apiKey, effectiveHeaders)
             client.newCall(request).execute().use { response ->
                 val latency = (System.nanoTime() - start) / 1_000_000
                 val body = readBodyBounded(response.body, MAX_TEST_BODY_BYTES, failOnOverflow = false)

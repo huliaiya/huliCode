@@ -127,4 +127,33 @@ class BackupSecretsMappingTest {
         assertEquals("", entity.apiKeys)
         assertEquals("", entity.scriptParams)
     }
+
+    @Test
+    fun freeProviderRestore_rawConcurrencyAndProtocolSwitchesCleaned() {
+        stubCipher()
+        val dto = ProviderDto(
+            id = "copy-1", name = "免费模型", type = "OPENAI",
+            baseUrl = "https://aiapi.huliaiya.icu", defaultModel = "huli-free",
+            models = "[\"huli-free\"]", selectedModel = "huli-free",
+            useFullUrl = true, useResponseApi = true, useResponseWebSocket = true,
+            maxConcurrentRequests = 256, vendorProfileId = "hulicode",
+            secretsStripped = false
+        )
+        val entity = dto.toEntity(null)
+        assertEquals(2, entity.maxConcurrentRequests)
+        assertFalse(entity.useFullUrl)
+        assertFalse(entity.useResponseApi)
+        assertFalse(entity.useResponseWebSocket)
+
+        // 无档案的免费副本（精确同源+免费模型+空 Key）同样清洗，0 不放行不限。
+        val copy = dto.copy(id = "copy-2", vendorProfileId = null, maxConcurrentRequests = 0)
+        assertEquals(2, copy.toEntity(null).maxConcurrentRequests)
+
+        // 自备 Key 打同一主机、其它模型：普通条目原始并发保留。
+        val own = dto.copy(
+            id = "own", vendorProfileId = null, apiKey = "sk-own",
+            defaultModel = "other", models = "[\"other\"]", selectedModel = "other"
+        )
+        assertEquals(256, own.toEntity(null).maxConcurrentRequests)
+    }
 }

@@ -26,6 +26,8 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.agent.domain.provider.model.ProviderThinkingStyle
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
+import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
 import com.hulicode.feature.agent.domain.provider.model.sanitized
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -161,7 +163,10 @@ class ProviderInstanceFactory @Inject constructor(
         }
         provider.providerId = resolved.id
         provider.requestConcurrencyLimiter = requestConcurrencyLimiter
-        provider.maxConcurrentRequests = resolved.maxConcurrentRequests
+        // 免费条目共用共享 gate 且并发压到上限（多条目共用一份并发 2）；
+        // 其余供应商按自身 id 与配置值。
+        provider.concurrencyGateId = resolved.concurrencyGateId()
+        provider.maxConcurrentRequests = resolved.effectiveMaxConcurrentRequests()
         provider.logSessionId = scopeId
         provider.customHeaders = resolved.customHeaders
         val metadata = modelMetadataService.resolve(resolved.id, resolved.type, resolved.effectiveModel)
