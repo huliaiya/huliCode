@@ -325,7 +325,7 @@ class GroupChatCoordinator @Inject constructor(
         memberFailureOutcome(groupId, member, e.message ?: e.javaClass.simpleName)
     }
 
-    private fun memberFailureOutcome(
+    private suspend fun memberFailureOutcome(
         groupId: String,
         member: GroupAgentProfile,
         error: String

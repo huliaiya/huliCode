@@ -689,7 +689,7 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
 }
 
 /**
- * 群聊头像绝对路径重写到本机 filesDir（state.json 与 messages/*.jsonl）。
+ * 群聊头像绝对路径重写到本机 filesDir（state.json 与 messages 下 jsonl）。
  * 此前只匹配 avatarImagePath 且值须含 /group_chat/：senderAvatarImagePath、
  * 不含该段的任意绝对/相对路径、JSON 转义形态（\u002e\u002e\u002f 等，
  * 解析后才是 ../）都原样保留，头像加载可逃逸到目录外任意图片。

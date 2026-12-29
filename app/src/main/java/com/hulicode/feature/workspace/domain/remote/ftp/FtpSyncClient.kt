@@ -623,9 +623,8 @@ class BoundedFtpListParser : FTPFileEntryParser {
     override fun parseFTPEntry(listEntry: String?): FTPFile? =
         delegate.parseFTPEntry(listEntry)
 
-    override fun preParse(original: MutableList<String>?) {
+    override fun preParse(original: MutableList<String>?): MutableList<String>? =
         delegate.preParse(original)
-    }
 
     override fun readNextEntry(reader: BufferedReader?): String? {
         val source = reader ?: return null

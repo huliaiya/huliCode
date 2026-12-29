@@ -169,8 +169,8 @@ class AppControlMemoryDefinitionActions @Inject constructor(
                         if (draft.scope == MemoryScope.GLOBAL) {
                             "\n保存后该记忆摘要将注入后续所有会话的系统提示词（跨项目）。"
                         } else {
-                            "\n保存后该记忆摘要将注入当前工作区后续会话的系统提示词，"
-                                + "同名时遮蔽全局记忆。"
+                            "\n保存后该记忆摘要将注入当前工作区后续会话的系统提示词，" +
+                                "同名时遮蔽全局记忆。"
                         }
                     )
                 }
