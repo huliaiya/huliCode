@@ -21,6 +21,8 @@
     <!-- 无障碍自动恢复：用户曾开启且应用内自动恢复开关开着时，把自己的服务合并写回
          系统名单。特殊权限，普通弹窗无法授予，需 Shizuku/root/ADB 一次性 pm grant。 -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+    <!-- 无线调试自连 mDNS 发现配对/连接端口需多播锁。 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <!-- 额度重置通知精确闹钟（北京时间午夜）：targetSdk 锁定 28 时默认可用，
          用户在系统设置关闭时代码回落 WorkManager，不强求。 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
@@ -135,6 +137,13 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- 无线调试配对前台服务：mDNS 搜索配对端口 + 通知栏输入配对码，只在配对期间运行。 -->
+        <service
+            android:name=".feature.agent.domain.selfadb.WirelessAdbPairingService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- 开机/应用更新后检查无障碍状态：已授权自动恢复时写回名单，未授权时提醒用户重新开启。 -->
         <receiver

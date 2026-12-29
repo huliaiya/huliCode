@@ -437,6 +437,13 @@ dependencies {
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 
+    // 无线调试自连：libadb-android 做 ADB 配对（SPAKE2+TLS）/连接/mDNS 发现，
+    // Conscrypt 提供配对握手要的 TLS 导出密钥，BCPKIX 生成自签证书
+    // （与已有 bcprov 同版 1.78.1）。
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+
     // Core Android（1.17.0 起提供 NotificationCompat 的实时通知推广接口 setRequestPromotedOngoing）
     implementation("androidx.core:core:1.17.0")
 

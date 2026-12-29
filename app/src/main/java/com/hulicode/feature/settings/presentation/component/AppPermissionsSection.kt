@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,6 +44,8 @@ import com.hulicode.feature.agent.domain.shizuku.ShizukuState
 import com.hulicode.feature.agent.domain.phone.AccessibilityState
 import com.hulicode.feature.agent.domain.phone.AccessibilityStatus
 import com.hulicode.feature.agent.domain.phone.RootState
+import com.hulicode.feature.agent.domain.selfadb.SelfAdbState
+import com.hulicode.feature.agent.domain.selfadb.SelfAdbStatus
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Activity
 import compose.icons.feathericons.Bell
@@ -55,6 +58,7 @@ import compose.icons.feathericons.Shield
 import compose.icons.feathericons.Smartphone
 import compose.icons.feathericons.Sun
 import compose.icons.feathericons.Terminal
+import compose.icons.feathericons.Wifi
 import compose.icons.feathericons.Zap
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
@@ -85,6 +89,11 @@ internal fun AppPermissionsSection(
     writeSecureGranted: Boolean,
     onSetAutoRestoreEnabled: (Boolean) -> Unit,
     onGrantWriteSecureSettings: () -> Unit,
+    selfAdbState: SelfAdbState,
+    onStartSelfAdbPairing: () -> Unit,
+    onManualSelfAdbPair: (Int, String) -> Unit,
+    onConnectSelfAdbAndGrant: () -> Unit,
+    onResetSelfAdbPairing: () -> Unit,
     onCheckRoot: () -> Unit
 ) {
     val context = LocalContext.current
@@ -95,6 +104,8 @@ internal fun AppPermissionsSection(
     var overlayAllowed by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
 
     var showStorageDeniedDialog by remember { mutableStateOf(false) }
+    var showSelfAdbDialog by remember { mutableStateOf(false) }
+    var showSelfAdbManualDialog by remember { mutableStateOf(false) }
 
     // 从系统权限设置页返回时刷新状态。
     LifecycleResumeEffect(Unit) {
@@ -280,6 +291,55 @@ internal fun AppPermissionsSection(
             )
             SettingsDivider()
             SettingsRow(
+                icon = FeatherIcons.Wifi,
+                title = stringResource(R.string.settings_self_adb),
+                subtitle = selfAdbState.message ?: stringResource(
+                    when (selfAdbState.status) {
+                        SelfAdbStatus.UNSUPPORTED ->
+                            R.string.settings_self_adb_unsupported_desc
+                        SelfAdbStatus.UNPAIRED ->
+                            R.string.settings_self_adb_unpaired_desc
+                        SelfAdbStatus.PAIRING ->
+                            R.string.settings_self_adb_pairing_desc
+                        SelfAdbStatus.PAIRED ->
+                            R.string.settings_self_adb_paired_desc
+                        SelfAdbStatus.CONNECTED ->
+                            R.string.settings_self_adb_connected_desc
+                        SelfAdbStatus.FAILED ->
+                            R.string.settings_self_adb_unpaired_desc
+                    }
+                ),
+                onClick = when (selfAdbState.status) {
+                    SelfAdbStatus.UNSUPPORTED, SelfAdbStatus.PAIRING -> null
+                    SelfAdbStatus.PAIRED, SelfAdbStatus.CONNECTED ->
+                        onConnectSelfAdbAndGrant
+                    else -> ({ showSelfAdbDialog = true })
+                },
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            when (selfAdbState.status) {
+                                SelfAdbStatus.UNSUPPORTED ->
+                                    R.string.settings_self_adb_status_unpaired
+                                SelfAdbStatus.UNPAIRED ->
+                                    R.string.settings_self_adb_status_unpaired
+                                SelfAdbStatus.PAIRING ->
+                                    R.string.settings_self_adb_status_pairing
+                                SelfAdbStatus.PAIRED ->
+                                    R.string.settings_self_adb_status_paired
+                                SelfAdbStatus.CONNECTED ->
+                                    R.string.settings_self_adb_status_connected
+                                SelfAdbStatus.FAILED ->
+                                    R.string.settings_self_adb_status_failed
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
                 icon = FeatherIcons.Shield,
                 title = stringResource(R.string.settings_permission_root),
                 subtitle = stringResource(rootState.hintRes()),
@@ -293,6 +353,82 @@ internal fun AppPermissionsSection(
                 }
             )
         }
+    }
+
+    if (showSelfAdbDialog) {
+        AlertDialog(
+            onDismissRequest = { showSelfAdbDialog = false },
+            title = { Text(stringResource(R.string.settings_self_adb_dialog_title)) },
+            text = { Text(stringResource(R.string.settings_self_adb_dialog_desc)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSelfAdbDialog = false
+                    onStartSelfAdbPairing()
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                        )
+                    }
+                }) { Text(stringResource(R.string.settings_self_adb_dialog_start)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showSelfAdbDialog = false
+                    showSelfAdbManualDialog = true
+                }) { Text(stringResource(R.string.settings_self_adb_dialog_manual)) }
+            }
+        )
+    }
+
+    if (showSelfAdbManualDialog) {
+        var manualPort by remember { mutableStateOf("") }
+        var manualCode by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSelfAdbManualDialog = false },
+            title = { Text(stringResource(R.string.settings_self_adb_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    OutlinedTextField(
+                        value = manualPort,
+                        onValueChange = { manualPort = it.filter { c -> c.isDigit() } },
+                        label = { Text(stringResource(R.string.settings_self_adb_manual_port)) },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = manualCode,
+                        onValueChange = {
+                            manualCode = it.filter { c -> c.isDigit() }.take(6)
+                        },
+                        label = { Text(stringResource(R.string.settings_self_adb_manual_code)) },
+                        singleLine = true
+                    )
+                    if (selfAdbState.status == SelfAdbStatus.PAIRED ||
+                        selfAdbState.status == SelfAdbStatus.CONNECTED
+                    ) {
+                        TextButton(onClick = {
+                            showSelfAdbManualDialog = false
+                            onResetSelfAdbPairing()
+                        }) { Text(stringResource(R.string.settings_self_adb_reset)) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val port = manualPort.toIntOrNull()
+                        if (port != null && manualCode.length == 6) {
+                            showSelfAdbManualDialog = false
+                            onManualSelfAdbPair(port, manualCode)
+                        }
+                    }
+                ) { Text(stringResource(R.string.settings_self_adb_manual_submit)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSelfAdbManualDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
+        )
     }
 
     if (showStorageDeniedDialog) {

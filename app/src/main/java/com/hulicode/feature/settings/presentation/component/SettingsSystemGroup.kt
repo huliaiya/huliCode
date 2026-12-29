@@ -57,6 +57,7 @@ internal fun SettingsSystemGroupBody(
                     val rootState by phoneControlViewModel.rootState.collectAsStateWithLifecycle()
                     val autoRestoreEnabled by phoneControlViewModel.autoRestoreEnabled.collectAsStateWithLifecycle()
                     val writeSecureGranted by phoneControlViewModel.writeSecureGranted.collectAsStateWithLifecycle()
+                    val selfAdbState by phoneControlViewModel.selfAdbState.collectAsStateWithLifecycle()
                     val appContext = androidx.compose.ui.platform.LocalContext.current
                     AppPermissionsSection(
                         shizukuState = shizukuState,
@@ -73,6 +74,11 @@ internal fun SettingsSystemGroupBody(
                         onGrantWriteSecureSettings = {
                             phoneControlViewModel.grantWriteSecureSettings(appContext.packageName)
                         },
+                        selfAdbState = selfAdbState,
+                        onStartSelfAdbPairing = phoneControlViewModel::startSelfAdbPairing,
+                        onManualSelfAdbPair = phoneControlViewModel::manualSelfAdbPair,
+                        onConnectSelfAdbAndGrant = phoneControlViewModel::connectSelfAdbAndGrant,
+                        onResetSelfAdbPairing = phoneControlViewModel::resetSelfAdbPairing,
                         onCheckRoot = phoneControlViewModel::checkRoot
                     )
                 }

@@ -1,0 +1,398 @@
+package com.hulicode.feature.agent.domain.selfadb
+
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.android.AdbMdns
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.math.BigInteger
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+
+/** 无线调试自连状态。 */
+enum class SelfAdbStatus {
+    /** Android 10 及以下不支持无线调试配对。 */
+    UNSUPPORTED,
+
+    /** 尚未配对。 */
+    UNPAIRED,
+
+    /** 配对服务运行中，等待通知栏输入配对码。 */
+    PAIRING,
+
+    /** 已配对，未连接（无线调试可能未开启）。 */
+    PAIRED,
+
+    /** 已连接本机 adbd（shell 身份已校验）。 */
+    CONNECTED,
+
+    /** 最近一次操作失败，message 为原因。 */
+    FAILED
+}
+
+data class SelfAdbState(
+    val status: SelfAdbStatus,
+    val message: String? = null
+)
+
+/**
+ * 无线调试自连（自连 ADB）：不依赖电脑、不强制 Shizuku。
+ *
+ * 首次用 6 位配对码与本机 adbd 配对（mDNS 发现配对端口、通知栏输入
+ * 配对码，见 [WirelessAdbPairingService]），之后 mDNS 自动发现连接
+ * 端口重连，以 shell 身份只执行白名单命令：`id` 校验身份、
+ * `pm path <本包名>` 校验连的是本机、给自己 `pm grant
+ * WRITE_SECURE_SETTINGS` 支撑无障碍自动恢复。不开放任意 shell。
+ *
+ * 配对/连接协议（SPAKE2 + TLS）由 libadb-android 实现，mDNS 发现用
+ * 其 AdbMdns；本类只做密钥保管、状态与白名单命令。私钥用 Android
+ * Keystore 的 AES 密钥加密后存 noBackupFilesDir（不进备份/迁移），
+ * 配对码只在内存中短暂使用、不落盘不打日志。
+ */
+@Singleton
+class SelfAdbManager @Inject constructor(
+    @param:ApplicationContext private val context: Context
+) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _state = MutableStateFlow(initialState())
+    val state: StateFlow<SelfAdbState> = _state.asStateFlow()
+
+    @Volatile
+    private var connectionManager: ConnectionManager? = null
+
+    private fun initialState(): SelfAdbState = when {
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.R ->
+            SelfAdbState(SelfAdbStatus.UNSUPPORTED)
+        prefs.getBoolean(KEY_PAIRED, false) -> SelfAdbState(SelfAdbStatus.PAIRED)
+        else -> SelfAdbState(SelfAdbStatus.UNPAIRED)
+    }
+
+    val isSupported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    val isPaired: Boolean get() = prefs.getBoolean(KEY_PAIRED, false)
+
+    /** 启动前台配对服务（mDNS 搜索 + 通知栏输入配对码）。 */
+    fun startPairing() {
+        if (!isSupported) return
+        _state.value = SelfAdbState(SelfAdbStatus.PAIRING)
+        val intent = Intent(context, WirelessAdbPairingService::class.java)
+            .setAction(WirelessAdbPairingService.ACTION_START)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }.onFailure {
+            _state.value = SelfAdbState(SelfAdbStatus.FAILED, it.message)
+        }
+    }
+
+    fun onPairingCancelled() {
+        if (_state.value.status == SelfAdbStatus.PAIRING) {
+            _state.value = initialState()
+        }
+    }
+
+    /**
+     * 用配对码与本机 adbd 配对。host 固定回环，只连自己；
+     * port 为 mDNS 发现或用户手动填写的配对端口。
+     */
+    suspend fun pair(port: Int, code: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isSupported || port !in 1..65535 || !code.matches(Regex("\\d{6}"))) {
+            _state.value = SelfAdbState(SelfAdbStatus.FAILED, "配对端口或配对码无效")
+            return@withContext false
+        }
+        _state.value = SelfAdbState(SelfAdbStatus.PAIRING)
+        val ok = runCatching {
+            manager().pair(LOOPBACK, port, code)
+        }.getOrElse {
+            _state.value = SelfAdbState(
+                SelfAdbStatus.FAILED,
+                "配对失败：${it.message ?: it.javaClass.simpleName}。确认配对弹窗仍打开、码未过期，VPN/代理先关掉再试"
+            )
+            return@withContext false
+        }
+        if (ok) {
+            prefs.edit().putBoolean(KEY_PAIRED, true).apply()
+            _state.value = SelfAdbState(SelfAdbStatus.PAIRED)
+        } else {
+            _state.value = SelfAdbState(
+                SelfAdbStatus.FAILED,
+                "配对失败：配对码错误或已过期，重新打开系统配对弹窗获取新码"
+            )
+        }
+        ok
+    }
+
+    /**
+     * mDNS 发现配对端口（配对弹窗打开期间才有），超时返回 null。
+     * 只取端口、连接仍走回环，避免连到局域网其他设备。
+     */
+    suspend fun discoverPairingPort(timeoutMs: Long = 60_000L): Int? =
+        discoverPort(AdbMdns.SERVICE_TYPE_TLS_PAIRING, timeoutMs)
+
+    private suspend fun discoverPort(serviceType: String, timeoutMs: Long): Int? =
+        withContext(Dispatchers.IO) {
+            val port = AtomicInteger(-1)
+            val latch = CountDownLatch(1)
+            val mdns = AdbMdns(context, serviceType) { _, discoveredPort ->
+                if (discoveredPort > 0 && port.compareAndSet(-1, discoveredPort)) {
+                    latch.countDown()
+                }
+            }
+            try {
+                mdns.start()
+                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            } catch (_: Exception) {
+                // 发现失败按未找到处理，界面给手动兜底。
+            } finally {
+                runCatching { mdns.stop() }
+            }
+            port.get().takeIf { it > 0 }
+        }
+
+    /**
+     * 连接本机 adbd 并给自己授予 WRITE_SECURE_SETTINGS。
+     * 白名单：id 校验 shell 身份、pm path 校验本机、pm grant 授权；
+     * 校验不通过立即断开不执行写命令。成功与否以调用方
+     * checkSelfPermission 复核为准。
+     */
+    suspend fun connectAndGrantWriteSecureSettings(): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!isSupported || !isPaired) return@withContext false
+            val manager = runCatching { manager() }.getOrElse {
+                _state.value = SelfAdbState(SelfAdbStatus.FAILED, it.message)
+                return@withContext false
+            }
+            val connected = runCatching {
+                manager.isConnected ||
+                    manager.autoConnect(context, CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            }.getOrElse {
+                _state.value = SelfAdbState(
+                    SelfAdbStatus.FAILED,
+                    "连接失败：${it.message ?: it.javaClass.simpleName}。确认无线调试已开启并允许当前网络"
+                )
+                return@withContext false
+            }
+            if (!connected) {
+                _state.value = SelfAdbState(
+                    SelfAdbStatus.FAILED,
+                    "没找到无线调试连接服务：先开启开发者选项里的无线调试（需连 Wi-Fi），再重试"
+                )
+                return@withContext false
+            }
+            val identity = shell(manager, "id")
+            val ownPath = shell(manager, "pm path ${context.packageName}")
+            if (!identity.contains("uid=2000") || !ownPath.contains("package:")) {
+                runCatching { manager.disconnect() }
+                _state.value = SelfAdbState(
+                    SelfAdbStatus.FAILED,
+                    "本机校验未通过，已断开，未执行授权命令"
+                )
+                return@withContext false
+            }
+            _state.value = SelfAdbState(SelfAdbStatus.CONNECTED)
+            shell(
+                manager,
+                "pm grant ${context.packageName} " +
+                    "android.permission.WRITE_SECURE_SETTINGS"
+            )
+            true
+        }
+
+    /** 执行一条白名单 shell 命令并读完输出（上限截断、防卡死）。 */
+    private suspend fun shell(manager: ConnectionManager, command: String): String {
+        val output = withTimeoutOrNull(SHELL_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    manager.openStream("shell:$command").use { stream ->
+                        val buffer = ByteArray(4096)
+                        val builder = StringBuilder()
+                        val input = stream.openInputStream()
+                        while (builder.length < MAX_OUTPUT_CHARS) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            builder.append(String(buffer, 0, read, Charsets.UTF_8))
+                        }
+                        builder.toString()
+                    }
+                }.getOrDefault("")
+            }
+        }
+        return output.orEmpty()
+    }
+
+    /** 重置配对：删本地密钥与配对标记，下次需重新配对。 */
+    fun resetPairing() {
+        runCatching { connectionManager?.disconnect() }
+        connectionManager = null
+        runCatching { keyFile().delete() }
+        runCatching { certFile().delete() }
+        runCatching {
+            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                .deleteEntry(KEYSTORE_ALIAS)
+        }
+        prefs.edit().remove(KEY_PAIRED).apply()
+        _state.value = initialState()
+    }
+
+    @Synchronized
+    private fun manager(): ConnectionManager {
+        connectionManager?.let { return it }
+        val (privateKey, certificate) = loadOrCreateIdentity()
+        return ConnectionManager(privateKey, certificate).also {
+            connectionManager = it
+        }
+    }
+
+    private class ConnectionManager(
+        private val privateKey: PrivateKey,
+        private val certificate: Certificate
+    ) : AbsAdbConnectionManager() {
+        init {
+            setApi(Build.VERSION.SDK_INT)
+            setTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        }
+
+        override fun getPrivateKey(): PrivateKey = privateKey
+        override fun getCertificate(): Certificate = certificate
+        override fun getDeviceName(): String = DEVICE_NAME
+    }
+
+    // ---- ADB 身份密钥：RSA 密钥对 + 自签证书，私钥 Keystore 加密落盘 ----
+
+    private fun identityDir(): File =
+        File(context.noBackupFilesDir, "selfadb").apply { mkdirs() }
+
+    private fun keyFile(): File = File(identityDir(), "adb_key.enc")
+    private fun certFile(): File = File(identityDir(), "adb_cert.der")
+
+    private fun loadOrCreateIdentity(): Pair<PrivateKey, Certificate> {
+        val keyFile = keyFile()
+        val certFile = certFile()
+        if (keyFile.exists() && certFile.exists()) {
+            runCatching {
+                val pkcs8 = decryptKey(keyFile.readBytes())
+                val privateKey = KeyFactory.getInstance("RSA")
+                    .generatePrivate(PKCS8EncodedKeySpec(pkcs8))
+                val certificate = CertificateFactory.getInstance("X.509")
+                    .generateCertificate(ByteArrayInputStream(certFile.readBytes()))
+                return privateKey to certificate
+            }
+            // 密钥损坏/被系统清掉时重新生成，旧配对随之失效需重新配对。
+            prefs.edit().remove(KEY_PAIRED).apply()
+        }
+        val keyPair = KeyPairGenerator.getInstance("RSA").apply {
+            initialize(2048)
+        }.generateKeyPair()
+        val certificate = selfSignedCertificate(keyPair)
+        keyFile.writeBytes(encryptKey(keyPair.private.encoded))
+        certFile.writeBytes(certificate.encoded)
+        return keyPair.private to certificate
+    }
+
+    private fun selfSignedCertificate(
+        keyPair: java.security.KeyPair
+    ): Certificate {
+        val provider = BouncyCastleProvider()
+        val name = X500Name("CN=hulicode")
+        val now = System.currentTimeMillis()
+        val builder = JcaX509v3CertificateBuilder(
+            name,
+            BigInteger.valueOf(now),
+            Date(now - DAY_MS),
+            Date(now + CERT_VALIDITY_MS),
+            name,
+            SubjectPublicKeyInfo.getInstance(keyPair.public.encoded)
+        )
+        val signer = JcaContentSignerBuilder("SHA256withRSA")
+            .setProvider(provider)
+            .build(keyPair.private)
+        return JcaX509CertificateConverter()
+            .setProvider(provider)
+            .getCertificate(builder.build(signer))
+    }
+
+    private fun keystoreKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        (keyStore.getEntry(KEYSTORE_ALIAS, null) as? KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        return KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE
+        ).apply {
+            init(
+                KeyGenParameterSpec.Builder(
+                    KEYSTORE_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .build()
+            )
+        }.generateKey()
+    }
+
+    private fun encryptKey(plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(AES_GCM)
+        cipher.init(Cipher.ENCRYPT_MODE, keystoreKey())
+        return cipher.iv + cipher.doFinal(plain)
+    }
+
+    private fun decryptKey(stored: ByteArray): ByteArray {
+        val iv = stored.copyOfRange(0, GCM_IV_BYTES)
+        val cipher = Cipher.getInstance(AES_GCM)
+        cipher.init(
+            Cipher.DECRYPT_MODE, keystoreKey(), GCMParameterSpec(128, iv)
+        )
+        return cipher.doFinal(stored.copyOfRange(GCM_IV_BYTES, stored.size))
+    }
+
+    private companion object {
+        const val PREFS_NAME = "self_adb"
+        const val KEY_PAIRED = "paired"
+        const val LOOPBACK = "127.0.0.1"
+        const val DEVICE_NAME = "hulicode"
+        const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        const val KEYSTORE_ALIAS = "hulicode_selfadb_key"
+        const val AES_GCM = "AES/GCM/NoPadding"
+        const val GCM_IV_BYTES = 12
+        const val CONNECT_TIMEOUT_SECONDS = 10L
+        const val SHELL_TIMEOUT_MS = 15_000L
+        const val MAX_OUTPUT_CHARS = 8_192
+        const val DAY_MS = 86_400_000L
+        const val CERT_VALIDITY_MS = 100L * 365 * DAY_MS
+    }
+}

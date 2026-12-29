@@ -3,6 +3,6 @@
     <string name="settings_permission_accessibility_keepalive_desc">Connected and kept alive. One more step against dropouts: set Battery optimization above to unrestricted and enable autostart, so the system is less likely to turn accessibility off when the app leaves the foreground</string>
     <string name="settings_permission_accessibility_auto_restore">Auto-restore accessibility</string>
     <string name="settings_permission_accessibility_auto_restore_granted_desc">Granted: restores automatically if removed or unbound. Turning it off in system settings will be reverted; turn this switch off to stop</string>
-    <string name="settings_permission_accessibility_auto_restore_ungranted_desc">Not granted: tap to grant via Shizuku/root, or run adb shell pm grant %1$s android.permission.WRITE_SECURE_SETTINGS on a computer</string>
+    <string name="settings_permission_accessibility_auto_restore_ungranted_desc">Not granted: tap to grant via Shizuku/wireless self-connect/root, or run adb shell pm grant %1$s android.permission.WRITE_SECURE_SETTINGS on a computer</string>
     <string name="settings_permission_accessibility_auto_restore_off_desc">Off: accessibility will not auto-restore; enable it manually in system settings</string>
 </resources>

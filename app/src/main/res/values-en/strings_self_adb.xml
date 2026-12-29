@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_self_adb">Wireless debugging self-connect</string>
+    <string name="settings_self_adb_unsupported_desc">Android 11+ only; on this system use Shizuku/root/computer ADB</string>
+    <string name="settings_self_adb_unpaired_desc">Pair with this phone\'s wireless debugging without a computer or Shizuku to grant accessibility auto-restore. Tap to start pairing</string>
+    <string name="settings_self_adb_pairing_desc">Pairing: open Developer options → Wireless debugging → Pair device with pairing code, then enter the 6-digit code in the notification</string>
+    <string name="settings_self_adb_paired_desc">Paired: enable wireless debugging, then tap to connect and grant; you can turn wireless debugging off afterwards</string>
+    <string name="settings_self_adb_connected_desc">Connected to local adbd (shell identity verified); allowlisted commands only</string>
+    <string name="settings_self_adb_status_unpaired">Not paired</string>
+    <string name="settings_self_adb_status_pairing">Pairing</string>
+    <string name="settings_self_adb_status_paired">Paired</string>
+    <string name="settings_self_adb_status_connected">Connected</string>
+    <string name="settings_self_adb_status_failed">Failed</string>
+    <string name="settings_self_adb_dialog_title">Wireless debugging pairing</string>
+    <string name="settings_self_adb_dialog_desc">Connect to Wi-Fi, enable Developer options → Wireless debugging and allow the current network, then tap \"Pair device with pairing code\" and keep the dialog open. After starting, pull down notifications and enter the 6-digit code in the hulicode notification. If the notification has no input box, use manual entry (port shown in the pairing dialog + code).</string>
+    <string name="settings_self_adb_dialog_start">Start pairing</string>
+    <string name="settings_self_adb_dialog_manual">Manual entry</string>
+    <string name="settings_self_adb_manual_port">Pairing port</string>
+    <string name="settings_self_adb_manual_code">6-digit pairing code</string>
+    <string name="settings_self_adb_manual_submit">Pair</string>
+    <string name="settings_self_adb_reset">Reset pairing</string>
+    <string name="self_adb_channel_name">Wireless debugging pairing</string>
+    <string name="self_adb_pair_title">Wireless debugging pairing</string>
+    <string name="self_adb_pair_searching_desc">Searching for the pairing service: open Developer options → Wireless debugging → Pair device with pairing code, keep the dialog open, and enter the 6-digit code here</string>
+    <string name="self_adb_pair_found_desc">Pairing service found: enter the 6-digit code shown in the system dialog here</string>
+    <string name="self_adb_pair_input_label">6-digit pairing code</string>
+    <string name="self_adb_pair_input_error">The pairing code must be 6 digits; try again</string>
+    <string name="self_adb_pair_submit">Pair</string>
+    <string name="self_adb_pair_cancel">Cancel</string>
+    <string name="self_adb_pair_not_found_title">Pairing service not found</string>
+    <string name="self_adb_pair_not_found_desc">Make sure wireless debugging is on, the pairing dialog is still open, and Wi-Fi is connected; VPN/proxy apps may interfere, turn them off and retry, or enter the port manually in settings</string>
+    <string name="self_adb_pair_success_title">Paired</string>
+    <string name="self_adb_pair_success_desc">Connection and accessibility auto-restore grant attempted. If this was only for the grant, you can now turn wireless debugging off; reopening it later needs no pairing code</string>
+    <string name="self_adb_pair_failed_title">Pairing failed</string>
+    <string name="self_adb_pair_failed_desc">Reopen the system pairing dialog for a fresh code and retry</string>
+</resources>

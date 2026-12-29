@@ -145,3 +145,11 @@
 -keep class com.hulicode.feature.workspace.domain.remote.ftp.BoundedFtpListParser {
     public <init>();
 }
+
+# ---- 无线调试自连 libadb-android / Conscrypt ----
+# libadb 的 SPAKE2 走 JNI（native 按类名/方法名注册），Conscrypt 靠
+# native 方法与反射装载；R8 改名/合并会让 release 包配对直接断。
+# 整包保留类名与成员名，允许删除未用代码。
+-keep,allowshrinking class io.github.muntashirakon.adb.** { *; }
+-keep,allowshrinking class org.conscrypt.** { *; }
+-dontwarn org.conscrypt.**

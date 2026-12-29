@@ -10,9 +10,11 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        // terminal-emulator / terminal-view 是本地模块，不需要 JitPack。
+        // terminal-emulator / terminal-view 是本地模块；JitPack 只为
+        // libadb-android（无线调试自连）一个依赖，官方仓库没有该坐标。
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") }
         maven { url = uri("https://mirrors.cloud.tencent.com/nexus/repository/maven-public/") }
     }
 }

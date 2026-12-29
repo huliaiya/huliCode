@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_self_adb">无线调试自连</string>
+    <string name="settings_self_adb_unsupported_desc">Android 11 及以上可用；当前系统请用 Shizuku/root/电脑 ADB 授权</string>
+    <string name="settings_self_adb_unpaired_desc">无电脑、无 Shizuku 时靠手机配对本机无线调试，一次授权无障碍自动恢复。点此开始配对</string>
+    <string name="settings_self_adb_pairing_desc">配对中：打开开发者选项→无线调试→使用配对码配对设备，在通知栏输入 6 位码</string>
+    <string name="settings_self_adb_paired_desc">已配对：开启无线调试后点此连接并授权；授权后可关闭无线调试</string>
+    <string name="settings_self_adb_connected_desc">已连接本机 adbd（shell 身份已校验），只执行白名单命令</string>
+    <string name="settings_self_adb_status_unpaired">未配对</string>
+    <string name="settings_self_adb_status_pairing">配对中</string>
+    <string name="settings_self_adb_status_paired">已配对</string>
+    <string name="settings_self_adb_status_connected">已连接</string>
+    <string name="settings_self_adb_status_failed">失败</string>
+    <string name="settings_self_adb_dialog_title">无线调试自连配对</string>
+    <string name="settings_self_adb_dialog_desc">先连 Wi-Fi，打开开发者选项→无线调试并允许当前网络，再点「使用配对码配对设备」保持弹窗打开。开始配对后下拉通知栏，在 hulicode 通知里输入 6 位配对码。通知没输入框时可用手动填写（配对弹窗里显示的端口 + 配对码）。</string>
+    <string name="settings_self_adb_dialog_start">开始配对</string>
+    <string name="settings_self_adb_dialog_manual">手动填写</string>
+    <string name="settings_self_adb_manual_port">配对端口</string>
+    <string name="settings_self_adb_manual_code">6 位配对码</string>
+    <string name="settings_self_adb_manual_submit">配对</string>
+    <string name="settings_self_adb_reset">重置配对</string>
+    <string name="self_adb_channel_name">无线调试配对</string>
+    <string name="self_adb_pair_title">无线调试配对</string>
+    <string name="self_adb_pair_searching_desc">正在搜索配对服务：打开开发者选项→无线调试→使用配对码配对设备，保持弹窗打开，在此输入 6 位码</string>
+    <string name="self_adb_pair_found_desc">已找到配对服务：在此输入系统弹窗显示的 6 位配对码</string>
+    <string name="self_adb_pair_input_label">6 位配对码</string>
+    <string name="self_adb_pair_input_error">配对码应为 6 位数字，重新输入</string>
+    <string name="self_adb_pair_submit">配对</string>
+    <string name="self_adb_pair_cancel">取消</string>
+    <string name="self_adb_pair_not_found_title">没找到配对服务</string>
+    <string name="self_adb_pair_not_found_desc">确认无线调试已开启、配对弹窗仍打开、已连 Wi-Fi；VPN/代理可能干扰，先关掉再试，或在设置页手动填写端口</string>
+    <string name="self_adb_pair_success_title">配对成功</string>
+    <string name="self_adb_pair_success_desc">已尝试连接并授权无障碍自动恢复。只为授权时现在可关闭无线调试；之后重开无线调试无需再输配对码</string>
+    <string name="self_adb_pair_failed_title">配对失败</string>
+    <string name="self_adb_pair_failed_desc">重新打开系统配对弹窗获取新码再试</string>
+</resources>
