@@ -73,7 +73,7 @@ export default {
       },
       provider: {
         title: "配置 AI 供应商",
-        desc: "登录 Huli公益站账号（GitHub/邮箱，免填 Key，每日 500 次 / 500 万 token）；或在「设置 → AI 配置 → AI 供应商」选择内置预设或自定义端点，填入自己的 API Key 并启用模型。"
+        desc: "在「设置 → AI 配置 → AI 供应商」选择排最前的「免费模型」即可免注册、免填 Key 直接使用（上下文 1M，每天最多 1000 次）；也可选择其它内置预设或自定义端点，填入自己的 API Key 并启用模型。"
       },
       environment: {
         title: "选择环境，开始对话",

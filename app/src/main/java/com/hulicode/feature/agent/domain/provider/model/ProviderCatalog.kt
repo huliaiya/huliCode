@@ -11,17 +11,17 @@ object ProviderCatalog {
     val all: List<ProviderProfile> = listOf(
         // ── 免费额度（免注册） ──
         ProviderProfile(
-            id = "hulicode",
+            id = FREE_PROVIDER_PROFILE_ID,
             displayName = "免费模型",
             type = ProviderType.OPENAI,
-            baseUrl = "https://aiapi.huliaiya.icu",
+            baseUrl = FREE_PROVIDER_BASE_URL,
             group = ProviderGroup.FREE,
             iconKey = "hulicode",
             getKeyUrl = null,
             tags = listOf("免费额度", "免注册", "无需 Key", "上下文 1M", "每天 1000 次"),
             keylessAllowed = true,
             presets = listOf(
-                ProviderModelPreset("huli-free", "免费模型（上下文 1M · 每天 1000 次）", contextTokens = 1_000_000)
+                ProviderModelPreset(FREE_PROVIDER_MODEL, "免费模型（上下文 1M · 每天 1000 次）", contextTokens = 1_000_000)
             )
         ),
 

@@ -83,10 +83,20 @@ class FreeModelDailyQuota @Inject constructor(
         private val SHANGHAI_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
         fun isFreeModel(baseUrl: String, model: String): Boolean =
-            model.trim().equals(FREE_MODEL_ID, ignoreCase = true) &&
-                baseUrl.contains(FREE_GATEWAY_HOST, ignoreCase = true)
+            model.trim() == FREE_MODEL_ID &&
+                runCatching { java.net.URI(baseUrl.trim()).host }
+                    .getOrNull().equals(FREE_GATEWAY_HOST, ignoreCase = true)
     }
 }
 
 /** 免费模型每日次数超限：终局错误，不应重试（重试只会再次被本地拦截）。 */
 class FreeModelQuotaExceededException(message: String) : IllegalStateException(message)
+
+ /** 免费网关限流（HTTP 429）的专属文案：说明是免费通道限流而非 Key/配置问题。 */
+const val FREE_MODEL_RATE_LIMIT_MESSAGE: String =
+    "免费模型当前请求较多，已被限流（HTTP 429）。免费额度为每天最多 1000 次、" +
+        "上海时间凌晨 0 点重置；请稍后再试、降低并发，或改用自备供应商 API Key。"
+
+/** 免费网关限流错误：保留 HTTP 429 字样，上层限流分类与退避口径不变。 */
+class FreeModelRateLimitedException(cause: Throwable) :
+    IllegalStateException(FREE_MODEL_RATE_LIMIT_MESSAGE, cause)

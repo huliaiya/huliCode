@@ -7,7 +7,11 @@ import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.data.provider.FREE_MODEL_RATE_LIMIT_MESSAGE
+import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEndpoint
 import com.hulicode.feature.agent.domain.provider.model.isKeylessLocalProvider
+import com.hulicode.feature.agent.domain.provider.model.isPinnedFreeEndpoint
+import com.hulicode.feature.agent.domain.provider.model.stripAuthHeaders
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -100,13 +104,24 @@ class ModelApiService @Inject constructor(
         apiKey: String,
         type: ProviderType,
         useFullUrl: Boolean = false,
-        customHeaders: Map<String, String> = emptyMap()
+        customHeaders: Map<String, String> = emptyMap(),
+        vendorProfileId: String? = null,
+        model: String = ""
     ): Result<FetchModelsResult> = withContext(Dispatchers.IO) {
         val start = System.nanoTime()
         var capturedUrl = ""
         var capturedHeaders: Map<String, String> = emptyMap()
         runCatching {
-            if (apiKey.isBlank() && !isKeylessLocalProvider(baseUrl)) error(context.getString(R.string.provider_api_key_required))
+            // 空 Key 只放行本地运行时与钉扎免费通道（档案+精确同源+模型锁定）。
+            val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl)
+            if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
+                error(context.getString(R.string.provider_api_key_required))
+            }
+            val effectiveHeaders = if (isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
+                stripAuthHeaders(customHeaders)
+            } else {
+                customHeaders
+            }
 
             val modelsPath = if (type == ProviderType.GEMINI) "v1beta/models" else "v1/models"
             val url = if (useFullUrl) baseUrl else joinUrl(baseUrl, modelsPath)
@@ -114,7 +129,7 @@ class ModelApiService @Inject constructor(
             val request = Request.Builder()
                 .url(url)
                 .applyAuth(apiKey, type)
-                .applyCustomHeaders(customHeaders)
+                .applyCustomHeaders(effectiveHeaders)
                 .get()
                 .build()
 
@@ -141,7 +156,11 @@ class ModelApiService @Inject constructor(
                         responseBody = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS),
                         errorDetail = redactBody(body, apiKey).take(MAX_DEBUG_BODY_CHARS)
                     )
-                    throw FetchModelsException("HTTP ${response.code}: ${redactBody(body, apiKey).take(200)}", debug)
+                    throw FetchModelsException(
+                        if (pinnedFree && response.code == 429) FREE_MODEL_RATE_LIMIT_MESSAGE
+                        else "HTTP ${response.code}: ${redactBody(body, apiKey).take(200)}",
+                        debug
+                    )
                 }
 
                 val rootEl = json.parseToJsonElement(body)
@@ -226,14 +245,15 @@ class ModelApiService @Inject constructor(
         useFullUrl: Boolean,
         useResponseApi: Boolean,
         model: String,
-        customHeaders: Map<String, String> = emptyMap()
+        customHeaders: Map<String, String> = emptyMap(),
+        vendorProfileId: String? = null
     ): ModelTestResult {
-        val first = testModelAttempt(baseUrl, apiKey, type, useFullUrl, useResponseApi, model, customHeaders)
+        val first = testModelAttempt(baseUrl, apiKey, type, useFullUrl, useResponseApi, model, customHeaders, vendorProfileId)
         // 502/503/504 网关类错误退避后重试一次，避免把瞬时拥堵误报为模型不可用。
         if (!first.failure.isRetryableNetworkFailure() && first.result.responseCode !in setOf(502, 503, 504)) return first.result
         // libcore 会缓存解析失败（约 2 秒），立即重试只会命中原样失败，故先退避再试一次
         delay(NETWORK_RETRY_BACKOFF_MS)
-        return testModelAttempt(baseUrl, apiKey, type, useFullUrl, useResponseApi, model, customHeaders).result
+        return testModelAttempt(baseUrl, apiKey, type, useFullUrl, useResponseApi, model, customHeaders, vendorProfileId).result
     }
 
     private suspend fun testModelAttempt(
@@ -243,14 +263,23 @@ class ModelApiService @Inject constructor(
         useFullUrl: Boolean,
         useResponseApi: Boolean,
         model: String,
-        customHeaders: Map<String, String>
+        customHeaders: Map<String, String>,
+        vendorProfileId: String? = null
     ): TestAttempt = withContext(Dispatchers.IO) {
         val start = System.nanoTime()
         var capturedUrl = ""
         var capturedHeaders: Map<String, String> = emptyMap()
         var capturedBody = ""
         try {
-            if (apiKey.isBlank() && !isKeylessLocalProvider(baseUrl)) error(context.getString(R.string.provider_api_key_required))
+            val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl)
+            if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
+                error(context.getString(R.string.provider_api_key_required))
+            }
+            val effectiveHeaders = if (isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
+                stripAuthHeaders(customHeaders)
+            } else {
+                customHeaders
+            }
 
             val (url, payload) = when (type) {
                 ProviderType.ANTHROPIC -> {
@@ -294,7 +323,7 @@ class ModelApiService @Inject constructor(
             val request = Request.Builder()
                 .url(url)
                 .applyAuth(apiKey, type)
-                .applyCustomHeaders(customHeaders)
+                .applyCustomHeaders(effectiveHeaders)
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .build()
             capturedUrl = url
@@ -333,7 +362,9 @@ class ModelApiService @Inject constructor(
                     TestAttempt(ModelTestResult(
                         success = false,
                         latencyMs = latency,
-                        message = if (response.code == 504) {
+                        message = if (pinnedFree && response.code == 429) {
+                            FREE_MODEL_RATE_LIMIT_MESSAGE
+                        } else if (response.code == 504) {
                             context.getString(R.string.retry_error_gateway_timeout) + ": " + redactBody(body, apiKey).take(120)
                         } else if (denied) {
                             context.getString(R.string.provider_test_model_access_denied, redactBody(body, apiKey).take(120))

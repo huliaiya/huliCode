@@ -73,7 +73,7 @@ export default {
       },
       provider: {
         title: "Set up an AI provider",
-        desc: "Sign in to a Huli Public Site account (GitHub/email, no API key needed, 500 requests / 5M tokens per day); or in Settings → AI Config → AI Vendors, choose a built-in preset or custom endpoint, enter your own API Key and enable a model."
+        desc: "In Settings → AI Config → AI Vendors, pick the first entry, Free Model, to use it with no sign-up and no API key (1M context, up to 1,000 requests per day); or choose another built-in preset or a custom endpoint and enter your own API key."
       },
       environment: {
         title: "Choose an environment and start chatting",

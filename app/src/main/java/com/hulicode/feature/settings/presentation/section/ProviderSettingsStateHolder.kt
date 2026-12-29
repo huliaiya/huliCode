@@ -179,7 +179,7 @@ class ProviderSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             _fetchState.value = FetchState.Loading
             requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
-                modelApiService.fetchModels(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.customHeaders)
+                modelApiService.fetchModels(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.customHeaders, provider.vendorProfileId, provider.effectiveModel)
             }.onSuccess { result ->
                 _fetchState.value = FetchState.Success(result.models, result.debugInfo)
                 // 只在 resolveModelMetadata 的目录结果之后写回 API 元数据，避免异步覆盖竞态；
@@ -236,7 +236,8 @@ class ProviderSettingsStateHolder @Inject constructor(
             ?: runCatching {
                 modelApiService.fetchModels(
                     config.effectiveBaseUrl(), config.firstUsableApiKey,
-                    config.type, config.useFullUrl, config.customHeaders
+                    config.type, config.useFullUrl, config.customHeaders,
+                    config.vendorProfileId, config.effectiveModel
                 ).getOrNull()?.apiMetadata.orEmpty()
             }.getOrDefault(emptyMap()).also { fetched ->
                 apiMetadataCache = Triple(fingerprint, now, fetched)
@@ -299,7 +300,7 @@ class ProviderSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             _testing.update { it + model }
             val result = requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
-                modelApiService.testModel(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.useResponseApi, model, provider.customHeaders)
+                modelApiService.testModel(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.useResponseApi, model, provider.customHeaders, provider.vendorProfileId)
             }
             _testResults.update { it + (model to result) }
             _testing.update { it - model }
@@ -313,7 +314,7 @@ class ProviderSettingsStateHolder @Inject constructor(
      */
     suspend fun runModelTest(provider: AIProviderConfig, model: String): ModelTestResult =
         requestConcurrencyLimiter.withPermit(provider.id, provider.maxConcurrentRequests) {
-            modelApiService.testModel(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.useResponseApi, model, provider.customHeaders)
+            modelApiService.testModel(provider.effectiveBaseUrl(), provider.firstUsableApiKey, provider.type, provider.useFullUrl, provider.useResponseApi, model, provider.customHeaders, provider.vendorProfileId)
         }
 
     fun clearTestResults() {

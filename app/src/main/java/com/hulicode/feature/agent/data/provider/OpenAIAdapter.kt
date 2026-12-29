@@ -18,6 +18,7 @@ import com.hulicode.feature.agent.domain.provider.PenaltyLearning
 import com.hulicode.feature.agent.domain.provider.ReasoningLearning
 import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.isUnsupportedPenaltyError
+import com.hulicode.feature.agent.domain.provider.isRateLimitError
 import com.hulicode.feature.agent.domain.provider.MaxTokensLearning
 import com.hulicode.feature.agent.domain.provider.isUnsupportedMaxTokensFieldError
 import com.hulicode.feature.agent.domain.provider.maxOutputTokensLimitFromError
@@ -197,8 +198,14 @@ class OpenAIAdapter @Inject constructor(
         fastMode: Boolean
     ): AIResponse {
         freeModelQuota?.consumeOrThrow(baseUrl, model)
-        return withRequestPermit {
-            completeRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
+        return try {
+            withRequestPermit {
+                completeRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            throw mapFreeRateLimit(e)
         }
     }
 
@@ -405,13 +412,27 @@ class OpenAIAdapter @Inject constructor(
         httpContext: AgentHttpRequestContext?
     ): Flow<AIStreamChunk> = flow {
         freeModelQuota?.consumeOrThrow(baseUrl, model)
-        withRequestPermit(
-            onQueued = { emit(AIStreamChunk.RequestQueued(it)) },
-            onAdmitted = { emit(AIStreamChunk.RequestStarted) }
-        ) {
-            emitAll(completeStreamRequest(systemPrompt, messages, tools, reasoningEffort, fastMode, httpContext))
+        try {
+            withRequestPermit(
+                onQueued = { emit(AIStreamChunk.RequestQueued(it)) },
+                onAdmitted = { emit(AIStreamChunk.RequestStarted) }
+            ) {
+                emitAll(completeStreamRequest(systemPrompt, messages, tools, reasoningEffort, fastMode, httpContext))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            throw mapFreeRateLimit(e)
         }
     }
+
+    /** 免费网关 429 换专属文案（保留 cause 与 HTTP 429 字样，退避分类不变）；其余错误原样。 */
+    private fun mapFreeRateLimit(e: Throwable): Throwable =
+        if (FreeModelDailyQuota.isFreeModel(baseUrl, model) && isRateLimitError(e)) {
+            FreeModelRateLimitedException(e)
+        } else {
+            e
+        }
 
     private fun completeStreamRequest(
         systemPrompt: String,

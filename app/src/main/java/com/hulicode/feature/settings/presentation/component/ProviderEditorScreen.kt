@@ -396,6 +396,25 @@ fun ProviderEditorScreen(
                             value = editorState.baseUrl,
                             onValueChange = { editorState.baseUrl = it }
                         )
+                        if (editorState.vendorProfileId ==
+                            com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
+                        ) {
+                            val hasEnteredKey = editorState.apiKey.isNotBlank() ||
+                                editorState.apiKeys.any { it.value.isNotBlank() }
+                            Text(
+                                text = stringResource(
+                                    if (hasEnteredKey) R.string.provider_free_paid_key_warning
+                                    else R.string.provider_free_no_key_needed
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (hasEnteredKey) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                            )
+                        }
                         SettingsDivider()
                         SettingsRow(
                             icon = null,

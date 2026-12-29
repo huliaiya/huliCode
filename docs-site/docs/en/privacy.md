@@ -5,15 +5,14 @@ description: Privacy Policy for HuliCode, an Android AI coding tool. Learn how l
 
 # HuliCode Privacy Policy
 
-**Last updated: December 27, 2026**
+**Last updated: December 29, 2026**
 
 HuliCode ("the App") is an open-source AI coding tool for Android, licensed under GPL-3.0. This policy explains how the App handles your information.
 
 
 ## 1. Accounts and Information Collection
 
-- When you use Public Site models, chat requests are **relayed through the developer's gateway** to upstream model providers: the gateway processes request content to relay it, enforce limits, and settle usage, and upstream providers receive the conversation context and handle it under their own policies. When you use your own provider instead, conversations do not pass through this gateway.
-- Retention and deletion of Public Site account data: account, usage, and audit records are kept while the account exists, for quota, rate limiting, and abuse prevention (including a usage tombstone for emails released by a merge, so quota cannot be reclaimed by releasing an email). Signing out only revokes/clears the token on your device; it does not delete the server-side account. The App currently offers **no self-service account deletion**; to request deletion of Public Site account data, contact us via Section 10 and the developer will process it after verifying your identity. Deleting local app data does not delete gateway account records.
+- The built-in **Free Model** needs no account sign-up and no API key. When you use it, your conversation and related context are sent to the developer-operated free gateway at `aiapi.huliaiya.icu` and relayed to upstream model providers; the gateway and upstream providers receive your IP address, request times, request headers, and conversation context, and may process them for rate limiting, abuse prevention, and troubleshooting. The free allowance is up to 1,000 requests per day (resetting at midnight Asia/Shanghai), and the gateway may also apply concurrency and rate limits. Do not put secrets you do not want transmitted into the Free Model's context. When you use your own provider instead, conversations do not pass through this free gateway.
 - Other third-party integrations such as GitHub may require sign-in or authorization with those services and store authorization credentials on your device.
 - The App ships with **no analytics, tracking, advertising, or crash-reporting SDKs**. It does not automatically upload your activity records, chat content, or logs for usage analytics or advertising. The **documentation site** (not the App itself) injects Vercel Analytics for site-visit statistics, and video pages load a Bilibili player iframe only after you click to play; both involve only network information from browsing the docs site (IP, page path, browser information, etc.), handled by Vercel/Bilibili under their policies, and never include in-app chats or workspace content.
 - The App records runtime and crash diagnostics locally, as described in Section 2. Local recording does not mean automatic uploading.
@@ -38,7 +37,7 @@ Runtime and AI logs have size limits and old-file cleanup mechanisms. When loggi
 
 ### Basic Network Requests
 
-- **Public configuration and catalogs**: depending on cached data, the App fetches model metadata, provider presets, and container image catalogs at startup. Requests may use GitHub and distribution nodes such as jsDelivr. These requests download public data and do not include your chats, workspace content, or API keys.
+- **Public configuration and catalogs**: depending on cached data, the App fetches model metadata and container image catalogs at startup. Requests may use GitHub and distribution nodes such as jsDelivr. These requests download public data and do not include your chats, workspace content, or API keys. Provider presets are built into the App and are not fetched remotely.
 - **GitHub mirror speed test**: in the default automatic mode, each app launch tests a public file through the built-in free GitHub mirror nodes in the background to choose the fastest available node. These requests contain only a public resource path and ordinary network metadata, not chats, workspace content, or API keys. Custom mode uses only the mirror you enter; direct mode does not use a mirror.
 - **Update checks and downloads**: automatic update checks are enabled by default and can be disabled in settings. Checks use the GitHub Releases API. Update downloads may use the mirror chosen by the speed test, your custom mirror, or direct GitHub.
 - **Environment and networking features**: downloading container images, installing packages, or using development tools connects to the relevant mirrors, package repositories, or target services. Proxy connectivity checks may also contact an external test site.
@@ -78,7 +77,7 @@ Some permissions, such as network access, are granted by the system at installat
 - **Uninstalling the App or clearing its data removes private app data, but does not delete every related copy.** External workspace files, exports, downloads, and backups saved elsewhere may remain and require separate removal.
 - Removing an external workspace generally removes its association with the App without deleting its files. Remote workspaces and remote backups are not automatically deleted when you uninstall the App. Remove them using the relevant features before uninstalling, or directly through the target service.
 - Data already sent to AI, search, MCP, or other third-party services is not automatically erased there when you delete local data. Follow those services' procedures. Logs and files you have published or shared may also have other copies.
-- The developer does not centrally retain copies of these sessions and workspaces and cannot delete data on your device or third-party services for you; the exception is the account, usage, and audit records held by the Public Site gateway (see Section 1), whose deletion you may request via the contact methods below. If you have voluntarily submitted material to the developer, you may also use those methods to ask about handling it.
+- The developer does not centrally retain copies of these sessions and workspaces and cannot delete data on your device or third-party services for you. Requests already sent through the free gateway (see Section 1) are not erased by deleting local data. If you have voluntarily submitted material to the developer, you may use the contact methods below to ask about handling it.
 
 ## 7. Children's Privacy
 

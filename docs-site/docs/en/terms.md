@@ -5,7 +5,7 @@ description: HuliCode User Agreement covering consent, AI and operational risks,
 
 # HuliCode User Agreement
 
-**Last updated: December 27, 2026**
+**Last updated: December 29, 2026**
 
 HuliCode ("the App") is an open-source AI coding tool for Android maintained by the HuliCode maintainers ("the Developer"). This agreement explains your rights, obligations, and important risks when using the App. Please read it together with the [Privacy Policy](/en/privacy).
 
@@ -36,6 +36,10 @@ Ensure that you are authorized to operate on the target devices, directories, re
 Comply with applicable laws, respect others' privacy, intellectual property, and system security, and follow legally valid service agreements. Do not use the App for unauthorized intrusion, data theft or disclosure, malware distribution, fraud, or other unlawful or infringing activities.
 
 Conduct reverse engineering, security research, interoperability analysis, vulnerability testing, and similar activities within the limits of applicable law, obtain authorization where legally required, and respect others' lawful rights. Verify that you have the right to use, process, or provide uploaded code, files, and other materials to the relevant services, and comply with applicable licenses when distributing your work.
+
+## 5. Free Model and Fair Use
+
+The built-in Free Model is provided through the developer-operated gateway (`aiapi.huliaiya.icu`) with no sign-up and no API key: 1M context, up to 1,000 requests per day (resetting at midnight Asia/Shanghai), with possible concurrency and rate limits. The free allowance is for normal personal use. Do not abuse or resell it through multiple accounts or devices, automation, bulk concurrency, circumvention of rate limits, or similar means, and do not enter a paid API key on the Free Model entry. The developer may adjust, limit, or discontinue the free service for load or abuse-prevention reasons; availability, response quality, and allowance are not guaranteed, so use your own provider for important work.
 
 ## 6. Third-Party Services and Fees
 

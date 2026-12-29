@@ -79,17 +79,30 @@ data class AIProviderConfig(
             listOf(ProviderKey(apiKey)).filter { it.value.isNotBlank() }
         }
 
-    /** 是否可发起请求：已配置至少一个可用 Key，或本地免鉴权运行时（Ollama / LM Studio）允许空 Key。 */
+    /** 是否可发起请求：已配置至少一个可用 Key，或免 Key 通道（本地运行时 / 钉扎的免费模型）允许空 Key。 */
     val hasUsableApiKey: Boolean get() = effectiveApiKeys.isNotEmpty() || allowsEmptyApiKey
 
     /**
-     * 允许不填 API Key：本地免鉴权运行时（Ollama / LM Studio），以及内置免费模型
-     * （免注册免 Key、开箱预置，空 Key 请求不带 Authorization 头）。
-     * 此前免费模型不在此列，保存后 hasUsableApiKey=false，模型选择里选了也发不出去。
+     * 是否为钉扎的免费模型通道：厂商档案、Base URL 精确同源、模型锁定三者同时成立。
+     * 只认档案 id 不够——baseUrl / 模型 / 请求头都可被编辑页、appControl 与备份改写，
+     * 任一偏离预设即不再是免费通道，空 Key 不放行（填自备 Key 的普通供应商不受影响）。
      */
+    val isPinnedFreeProvider: Boolean
+        get() = isPinnedFreeProviderConfig(
+            vendorProfileId = vendorProfileId,
+            type = type,
+            baseUrl = baseUrl,
+            defaultModel = defaultModel,
+            selectedModel = selectedModel,
+            models = models,
+            useFullUrl = useFullUrl,
+            keyBaseUrls = apiKeys.map { it.baseUrl }
+        )
+
+    /** 允许不填 API Key：本地免鉴权运行时（Ollama / LM Studio），或钉扎的免费模型通道。 */
     val allowsEmptyApiKey: Boolean
-        get() = isKeylessLocalProvider(baseUrl = effectiveBaseUrl(), name = name, id = id) ||
-            isBuiltinFreeProvider(baseUrl = effectiveBaseUrl(), vendorProfileId = vendorProfileId)
+        get() = isPinnedFreeProvider ||
+            isKeylessLocalProvider(baseUrl = effectiveBaseUrl(), name = name, id = id)
 
     /** 实际生效的切换状态码：留空回退默认集合。 */
     val effectiveKeySwitchStatusCodes: Set<Int>
@@ -152,7 +165,34 @@ private fun String.stripLineBreaks(): String =
  * 头会被 OkHttp 拒绝（Unexpected char 0x0a in Authorization value）；baseUrl / 代理主机带空白则
  * 拼出非法 URL。写入与读取两侧各清洗一次，已存的脏数据不靠迁移也能恢复可用。
  */
-fun AIProviderConfig.sanitized(): AIProviderConfig = copy(
+fun AIProviderConfig.sanitized(): AIProviderConfig {
+    val cleaned = sanitizedFields()
+    // 存量账号供应商（旧登录落库、带账号令牌指向已删网关）：读/写两侧都改写为
+    // 免费预设并清掉令牌，升级与旧备份还原都不会再把旧令牌发往旧网关。
+    if (cleaned.isLegacyHuliGatewayProvider()) return cleaned.migratedFromLegacyHuliGateway()
+    // 完整 URL 开关不算偏离：归一化时关掉即可，其余字段仍须满足钉扎。
+    if (!cleaned.copy(useFullUrl = false).isPinnedFreeProvider) {
+        // 档案指向免费网关但模型/类型等已偏离钉扎时，鉴权类自定义头仍剥离，
+        // 防止借免费条目把 Authorization 等凭据头带进请求。
+        return if (isFreeGatewayEndpoint(cleaned.vendorProfileId, cleaned.baseUrl)) {
+            cleaned.copy(customHeaders = stripAuthHeaders(cleaned.customHeaders))
+        } else {
+            cleaned
+        }
+    }
+    // 钉扎免费通道归一化：Base URL 收敛到预设原址、关完整 URL、剥离鉴权类自定义头、
+    // 并发收敛到小值（0=不限与过大值都压到上限），防免费端点被打出数倍请求量。
+    return cleaned.copy(
+        baseUrl = FREE_PROVIDER_BASE_URL,
+        useFullUrl = false,
+        customHeaders = stripAuthHeaders(cleaned.customHeaders),
+        maxConcurrentRequests = cleaned.maxConcurrentRequests
+            .takeIf { it in 1..FREE_PROVIDER_MAX_CONCURRENT_REQUESTS }
+            ?: FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+    )
+}
+
+private fun AIProviderConfig.sanitizedFields(): AIProviderConfig = copy(
     name = name.stripLineBreaks(),
     apiKey = apiKey.stripAllWhitespace(),
     apiKeys = apiKeys
@@ -210,9 +250,169 @@ fun isKeylessLocalProvider(baseUrl: String, name: String = "", id: String = ""):
     return lower.contains(":11434") || lower.contains(":1234")
 }
 
-/** 内置免费模型供应商识别：厂商档案 hulicode，或 Base URL 指向免费网关主机。 */
+/** 免费模型预设的厂商档案 id（见 ProviderCatalog 首项）。 */
+const val FREE_PROVIDER_PROFILE_ID: String = "hulicode"
+
+/** 免费模型预设的 Base URL：自营免费网关，只暴露唯一免费模型。 */
+const val FREE_PROVIDER_BASE_URL: String = "https://aiapi.huliaiya.icu"
+
+/** 免费网关唯一模型 id。 */
+const val FREE_PROVIDER_MODEL: String = "huli-free"
+
+/** 免费通道默认/上限并发：小并发排队，避免单用户对无鉴权端点打出数倍请求量。 */
+const val FREE_PROVIDER_MAX_CONCURRENT_REQUESTS: Int = 2
+
+/** 已删除的账号网关供应商 id（旧登录落库）。 */
+const val LEGACY_HULI_GATEWAY_PROVIDER_ID: String = "huli-gateway"
+
+/** 已删除的账号网关入口主机（自有域名 + workers.dev 双入口）。 */
+private val LEGACY_HULI_GATEWAY_HOSTS = setOf(
+    "gateway.huliaiya.icu",
+    "huli-gateway.huli-1ec.workers.dev"
+)
+
+/** 鉴权类请求头名（小写）：免费通道一律剥离，不许借自定义头塞凭据。 */
+private val AUTH_HEADER_NAMES = setOf(
+    "authorization", "proxy-authorization", "x-api-key", "api-key",
+    "x-goog-api-key", "cookie"
+)
+
+/** 剥离鉴权类自定义头，其余头原样保留。 */
+fun stripAuthHeaders(headers: Map<String, String>): Map<String, String> =
+    headers.filterKeys { it.trim().lowercase() !in AUTH_HEADER_NAMES }
+
+/** 自定义头里是否带鉴权类凭据。 */
+fun hasAuthHeader(headers: Map<String, String>): Boolean =
+    headers.any { (name, value) -> name.trim().lowercase() in AUTH_HEADER_NAMES && value.isNotBlank() }
+
+private fun urlHost(baseUrl: String): String? =
+    runCatching { java.net.URI(baseUrl.trim()).host?.lowercase() }.getOrNull()
+
+/**
+ * Base URL 是否与免费预设精确同源：https、主机完全一致、端口缺省/443、
+ * 无 userinfo/查询/片段，路径只允许根或 /v1（适配器拼路径的两种等价形态）。
+ * 子域名、仿冒后缀、明文 http、带凭据的 URL 一律不算。
+ */
+fun isExactFreeGatewayBaseUrl(baseUrl: String): Boolean {
+    val uri = runCatching { java.net.URI(baseUrl.trim()) }.getOrNull() ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (!uri.host.equals("aiapi.huliaiya.icu", ignoreCase = true)) return false
+    if (uri.port != -1 && uri.port != 443) return false
+    if (uri.userInfo != null || uri.query != null || uri.fragment != null) return false
+    return uri.path.isNullOrEmpty() || uri.path == "/" || uri.path == "/v1" || uri.path == "/v1/"
+}
+
+/** 档案 + Base URL 是否指向免费网关（不看模型，用于鉴权头剥离等端点级防护）。 */
+fun isFreeGatewayEndpoint(vendorProfileId: String?, baseUrl: String): Boolean =
+    vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID && isExactFreeGatewayBaseUrl(baseUrl)
+
+/**
+ * 钉扎判定（配置字段版）：档案 hulicode + OpenAI 协议 + Base URL 精确同源
+ * （空 Base URL 视为预设原址，保存/装配时由 [sanitized] 归一化填回）+
+ * 模型锁定 huli-free（默认/选中/列表任一出现其它模型即偏离；全空不算锁定）+
+ * 未开完整 URL + 多 Key 条目没有指向别处的地址覆盖。
+ */
+fun isPinnedFreeProviderConfig(
+    vendorProfileId: String?,
+    type: ProviderType,
+    baseUrl: String,
+    defaultModel: String,
+    selectedModel: String,
+    models: List<String>,
+    useFullUrl: Boolean = false,
+    keyBaseUrls: List<String> = emptyList()
+): Boolean {
+    if (vendorProfileId?.trim() != FREE_PROVIDER_PROFILE_ID) return false
+    if (type != ProviderType.OPENAI || useFullUrl) return false
+    if (baseUrl.isNotBlank() && !isExactFreeGatewayBaseUrl(baseUrl)) return false
+    val named = listOf(defaultModel, selectedModel) + models
+    if (named.none { it.trim() == FREE_PROVIDER_MODEL }) return false
+    if (named.any { it.isNotBlank() && it.trim() != FREE_PROVIDER_MODEL }) return false
+    return keyBaseUrls.all { it.isBlank() || isExactFreeGatewayBaseUrl(it) }
+}
+
+/**
+ * 钉扎判定（端点版，供拉模型/测连通等只拿到端点字段的旁路请求用）：
+ * [model] 非空时必须正是免费模型；拉模型列表无模型上下文时传空串，
+ * 此时靠档案 + 精确同源放行，返回的模型列表不改变已保存配置的锁定。
+ */
+fun isPinnedFreeEndpoint(
+    vendorProfileId: String?,
+    type: ProviderType,
+    baseUrl: String,
+    model: String = "",
+    useFullUrl: Boolean = false
+): Boolean =
+    type == ProviderType.OPENAI && !useFullUrl &&
+        isFreeGatewayEndpoint(vendorProfileId, baseUrl) &&
+        (model.isBlank() || model.trim() == FREE_PROVIDER_MODEL)
+
+/** 是否指向已删除的账号网关主机（精确主机匹配，不认子域名/仿冒后缀）。 */
+fun isLegacyHuliGatewayHost(baseUrl: String): Boolean =
+    urlHost(baseUrl) in LEGACY_HULI_GATEWAY_HOSTS
+
+/**
+ * 存量账号供应商识别：旧登录落库的 id 或旧网关主机，且带令牌
+ * （API Key / 多 Key / 鉴权类自定义头任一非空）。无令牌的同名条目不强制改写。
+ */
+fun isLegacyHuliGatewayProvider(
+    id: String,
+    baseUrl: String,
+    hasToken: Boolean,
+    vendorProfileId: String? = null
+): Boolean {
+    if (!hasToken) return false
+    if (isLegacyHuliGatewayHost(baseUrl)) return true
+    // 迁移改写后的免费条目保留旧 id 且档案已是免费预设：用户之后填的 Key
+    // 不再是旧账号令牌，不能被反复清理。旧 id 指向别处且非免费档案才算存量。
+    return id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID &&
+        vendorProfileId?.trim() != FREE_PROVIDER_PROFILE_ID &&
+        !isExactFreeGatewayBaseUrl(baseUrl)
+}
+
+private fun AIProviderConfig.isLegacyHuliGatewayProvider(): Boolean =
+    isLegacyHuliGatewayProvider(
+        id = id,
+        baseUrl = baseUrl,
+        hasToken = apiKey.isNotBlank() ||
+            apiKeys.any { it.value.isNotBlank() } ||
+            hasAuthHeader(customHeaders),
+        vendorProfileId = vendorProfileId
+    )
+
+/** 存量账号供应商改写为免费预设：保留 id/排序/启用/代理，清令牌与可带凭据的附带字段。 */
+private fun AIProviderConfig.migratedFromLegacyHuliGateway(): AIProviderConfig = copy(
+    name = "免费模型",
+    type = ProviderType.OPENAI,
+    apiKey = "",
+    multiKeyEnabled = false,
+    apiKeys = emptyList(),
+    keySwitchStatusCodes = emptyList(),
+    maxConcurrentRequests = FREE_PROVIDER_MAX_CONCURRENT_REQUESTS,
+    baseUrl = FREE_PROVIDER_BASE_URL,
+    defaultModel = FREE_PROVIDER_MODEL,
+    models = listOf(FREE_PROVIDER_MODEL),
+    selectedModel = FREE_PROVIDER_MODEL,
+    useFullUrl = false,
+    useResponseApi = false,
+    useResponseWebSocket = false,
+    dashboardScriptPath = "",
+    customHeaders = emptyMap(),
+    scriptParams = emptyMap(),
+    vendorProfileId = FREE_PROVIDER_PROFILE_ID
+)
+
+/**
+ * 内置免费模型供应商识别（端点级）：档案 hulicode 且 Base URL 与免费网关精确同源；
+ * 未带档案时只认精确同源地址。空 Key 放行不靠这个判定，靠 [AIProviderConfig.isPinnedFreeProvider]
+ * 的档案+同源+模型三重钉扎。
+ */
 fun isBuiltinFreeProvider(baseUrl: String, vendorProfileId: String? = null): Boolean =
-    vendorProfileId == "hulicode" || baseUrl.contains("aiapi.huliaiya.icu", ignoreCase = true)
+    if (vendorProfileId == null) {
+        isExactFreeGatewayBaseUrl(baseUrl)
+    } else {
+        isFreeGatewayEndpoint(vendorProfileId, baseUrl)
+    }
 
 /** 非空 Key 才生成 Authorization 头；空 Key（本地免鉴权）返回 null，由调用方省略该头。 */
 fun bearerAuthorization(apiKey: String): String? =

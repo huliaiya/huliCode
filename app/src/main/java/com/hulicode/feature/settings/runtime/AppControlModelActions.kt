@@ -239,7 +239,9 @@ class AppControlModelActions @Inject constructor(
             provider.firstUsableApiKey,
             provider.type,
             provider.useFullUrl,
-            provider.customHeaders
+            provider.customHeaders,
+            provider.vendorProfileId,
+            model
         )
         val fetched = result.getOrNull()
             ?: return Triple(catalog, false, "向供应商拉取模型配置失败，已用目录配置填充")

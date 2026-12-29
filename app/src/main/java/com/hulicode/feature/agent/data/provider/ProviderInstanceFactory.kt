@@ -26,6 +26,7 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.agent.domain.provider.model.ProviderThinkingStyle
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.sanitized
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.inject.Named
@@ -52,11 +53,14 @@ class ProviderInstanceFactory @Inject constructor(
 ) : ProviderFactory {
 
     override suspend fun create(config: AIProviderConfig, scopeId: String?): AIProvider {
-        val profile = ProviderProfiles.byId(config.vendorProfileId)
-        val resolved = if (profile != null && config.baseUrl.isBlank()) {
-            config.copy(baseUrl = profile.baseUrl)
+        // 装配前统一清洗：存量账号供应商改写为免费预设、免费通道钉扎归一化
+        // （剥离鉴权头、并发收敛），直传的未清洗配置也绕不过。
+        val cleaned = config.sanitized()
+        val profile = ProviderProfiles.byId(cleaned.vendorProfileId)
+        val resolved = if (profile != null && cleaned.baseUrl.isBlank()) {
+            cleaned.copy(baseUrl = profile.baseUrl)
         } else {
-            config
+            cleaned
         }
         val provider: AIProvider = when (resolved.type) {
             ProviderType.ANTHROPIC -> AnthropicAdapter(anthropicApi).also {
@@ -72,7 +76,7 @@ class ProviderInstanceFactory @Inject constructor(
         // 多 Key 模式下由轮换器决定本次用哪个 Key 条目（同一作用域内粘住，Key 不可用时切下一个并重发）。
         val activeKeys = resolved.effectiveApiKeys
         val activeEntry = if (activeKeys.isEmpty()) {
-            // 本地免鉴权运行时（Ollama / LM Studio）允许空 Key；其余提供商区分「未填写」与「全部冷却」。
+            // 本地免鉴权运行时与钉扎免费通道允许空 Key；其余提供商区分「未填写」与「全部冷却」。
             if (!resolved.hasUsableApiKey) throw IllegalStateException("「${resolved.name}」未填写 API Key")
             ProviderKey(value = "")
         } else {

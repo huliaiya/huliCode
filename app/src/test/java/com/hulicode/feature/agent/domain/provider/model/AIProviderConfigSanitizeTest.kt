@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.provider.model
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AIProviderConfigSanitizeTest {
@@ -114,6 +116,75 @@ class AIProviderConfigSanitizeTest {
         assertEquals(0, config().copy(maxConcurrentRequests = 0).sanitized().maxConcurrentRequests)
         assertEquals(0, config().copy(maxConcurrentRequests = -1).sanitized().maxConcurrentRequests)
         assertEquals(1_000, config().copy(maxConcurrentRequests = 1_000).sanitized().maxConcurrentRequests)
+    }
+
+    private fun freeConfig() = config(
+        name = "免费模型",
+        apiKey = "",
+        baseUrl = FREE_PROVIDER_BASE_URL,
+        models = listOf(FREE_PROVIDER_MODEL),
+        selectedModel = FREE_PROVIDER_MODEL,
+        defaultModel = FREE_PROVIDER_MODEL
+    ).copy(vendorProfileId = FREE_PROVIDER_PROFILE_ID)
+
+    @Test
+    fun pinnedFreeProvider_emptyKeyUsableAndNormalized() {
+        val free = freeConfig().copy(
+            baseUrl = "$FREE_PROVIDER_BASE_URL/v1/",
+            maxConcurrentRequests = 0,
+            customHeaders = mapOf(
+                "Authorization" to "Bearer smuggled",
+                "x-api-key" to "smuggled",
+                "User-Agent" to "HuliCode"
+            )
+        ).sanitized()
+
+        assertTrue(free.isPinnedFreeProvider)
+        assertTrue(free.allowsEmptyApiKey)
+        assertTrue(free.hasUsableApiKey)
+        assertEquals(FREE_PROVIDER_BASE_URL, free.baseUrl)
+        assertEquals(FREE_PROVIDER_MAX_CONCURRENT_REQUESTS, free.maxConcurrentRequests)
+        assertEquals(mapOf("User-Agent" to "HuliCode"), free.customHeaders)
+    }
+
+    @Test
+    fun pinnedFreeProvider_deviationRejectsEmptyKey() {
+        // 改端点、改模型、换档案、仿冒主机、明文 http 任一偏离都不再放行空 Key。
+        assertFalse(freeConfig().copy(baseUrl = "https://example.com").hasUsableApiKey)
+        assertFalse(freeConfig().copy(baseUrl = "https://aiapi.huliaiya.icu.evil.com").hasUsableApiKey)
+        assertFalse(freeConfig().copy(baseUrl = "http://aiapi.huliaiya.icu").hasUsableApiKey)
+        assertFalse(freeConfig().copy(baseUrl = "https://user@aiapi.huliaiya.icu").hasUsableApiKey)
+        assertFalse(freeConfig().copy(selectedModel = "other-model").hasUsableApiKey)
+        assertFalse(freeConfig().copy(models = listOf(FREE_PROVIDER_MODEL, "other")).hasUsableApiKey)
+        assertFalse(freeConfig().copy(vendorProfileId = null).hasUsableApiKey)
+        assertFalse(freeConfig().copy(type = ProviderType.ANTHROPIC).hasUsableApiKey)
+        // 填了自备 Key 的普通配置不受钉扎影响。
+        assertTrue(freeConfig().copy(baseUrl = "https://example.com", apiKey = "sk-own").hasUsableApiKey)
+    }
+
+    @Test
+    fun legacyHuliGatewayProvider_migratedToFreePresetAndTokenCleared() {
+        val legacy = config(
+            name = "Huli公益站",
+            apiKey = "account-token",
+            baseUrl = "https://gateway.huliaiya.icu",
+            models = listOf("some-model"),
+            selectedModel = "some-model",
+            defaultModel = "some-model",
+            customHeaders = mapOf("Authorization" to "Bearer account-token")
+        ).copy(id = LEGACY_HULI_GATEWAY_PROVIDER_ID)
+
+        val migrated = legacy.sanitized()
+
+        assertEquals(LEGACY_HULI_GATEWAY_PROVIDER_ID, migrated.id)
+        assertEquals(FREE_PROVIDER_PROFILE_ID, migrated.vendorProfileId)
+        assertEquals(FREE_PROVIDER_BASE_URL, migrated.baseUrl)
+        assertEquals(listOf(FREE_PROVIDER_MODEL), migrated.models)
+        assertEquals("", migrated.apiKey)
+        assertTrue(migrated.customHeaders.isEmpty())
+        assertTrue(migrated.hasUsableApiKey)
+        // 迁移后的免费条目再填 Key 不会被当旧令牌反复清理。
+        assertEquals("sk-paid", migrated.copy(apiKey = "sk-paid").sanitized().apiKey)
     }
 
     @Test

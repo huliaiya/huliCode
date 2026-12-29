@@ -85,6 +85,35 @@ class BackupSecretsMappingTest {
     }
 
     @Test
+    fun legacyHuliGateway_exportAndImport_neverCarryToken() {
+        stubCipher()
+        val legacy = provider(
+            id = "huli-gateway",
+            baseUrl = "https://gateway.huliaiya.icu"
+        )
+        // 即使勾选包含密钥，旧账号令牌也不导出，条目改写为免费预设。
+        val dto = legacy.toDto(includeSecrets = true)
+        assertEquals("", dto.apiKey)
+        assertEquals("", dto.apiKeys)
+        assertEquals("https://aiapi.huliaiya.icu", dto.baseUrl)
+        assertEquals("huli-free", dto.defaultModel)
+        assertEquals("hulicode", dto.vendorProfileId)
+
+        // 旧备份还原同样不复活令牌，也不保留本地已有 Key。
+        val oldBackup = ProviderDto(
+            id = "huli-gateway", name = "Huli公益站", type = "OPENAI",
+            apiKey = "account-token",
+            baseUrl = "https://huli-gateway.huli-1ec.workers.dev",
+            defaultModel = "some-model", secretsStripped = false
+        )
+        val entity = oldBackup.toEntity(legacy)
+        assertEquals("", entity.apiKey)
+        assertEquals("", entity.apiKeys)
+        assertEquals("https://aiapi.huliaiya.icu", entity.baseUrl)
+        assertEquals("hulicode", entity.vendorProfileId)
+    }
+
+    @Test
     fun importStrippedSecrets_changedBaseUrl_dropsExistingKey() {
         stubCipher()
         val existing = provider(scriptParams = "EXISTING_TOKEN")

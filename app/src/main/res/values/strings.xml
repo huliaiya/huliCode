@@ -2294,6 +2294,8 @@
     <string name="provider_section_options">选项</string>    <string name="provider_show_api_key">显示密钥</string>
     <string name="provider_hide_api_key">隐藏密钥</string>
     <string name="provider_api_key">API Key</string>
+    <string name="provider_free_no_key_needed">免费模型免注册、免填 Key，直接保存即可使用（每天最多 1000 次，上海时间凌晨 0 点重置；并发上限 2，超出排队）。请勿在此填入付费 API Key：免费通道不需要，填了会把该 Key 发送到免费网关。</string>
+    <string name="provider_free_paid_key_warning">警告：你正在免费模型条目里填写 API Key。免费通道免填 Key 即可使用，填入的付费 Key 会被发送到免费网关（aiapi.huliaiya.icu），请清空，或改到自备供应商条目里填写。</string>
     <string name="provider_base_url">Base URL</string>
     <string name="provider_api_key_required">请先填写 API Key</string>
     <string name="provider_fetch_missing_fields">响应缺少列表字段</string>

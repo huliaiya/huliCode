@@ -5,6 +5,11 @@ import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
+import com.hulicode.feature.agent.domain.provider.model.isLegacyHuliGatewayProvider
 import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
 import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
 import com.hulicode.feature.workspace.data.local.dao.RemoteConnectionDao
@@ -54,7 +59,37 @@ class SecretEncryptionMigrator @Inject constructor(
     private suspend fun migrateProviders() {
         val providers = aiProviderDao.getAllProvidersOnce()
         val migrated = providers.map { p ->
-            p.copy(
+            // 存量账号供应商物理清理（迁移 73 的兜底，覆盖迁移后旧备份还原复活的条目）：
+            // 改写为免费预设并清空令牌列，不再只是读侧遮蔽。
+            if (isLegacyHuliGatewayProvider(
+                    id = p.id,
+                    baseUrl = p.baseUrl,
+                    hasToken = p.apiKey.isNotBlank() || p.apiKeys.isNotBlank() ||
+                        p.customHeaders.isNotBlank(),
+                    vendorProfileId = p.vendorProfileId
+                )
+            ) {
+                p.copy(
+                    name = "免费模型",
+                    type = "OPENAI",
+                    apiKey = "",
+                    multiKeyEnabled = false,
+                    apiKeys = "",
+                    keySwitchStatusCodes = "",
+                    maxConcurrentRequests = FREE_PROVIDER_MAX_CONCURRENT_REQUESTS,
+                    baseUrl = FREE_PROVIDER_BASE_URL,
+                    defaultModel = FREE_PROVIDER_MODEL,
+                    models = "[\"$FREE_PROVIDER_MODEL\"]",
+                    selectedModel = FREE_PROVIDER_MODEL,
+                    useFullUrl = false,
+                    useResponseApi = false,
+                    useResponseWebSocket = false,
+                    dashboardScriptPath = "",
+                    customHeaders = "",
+                    scriptParams = "",
+                    vendorProfileId = FREE_PROVIDER_PROFILE_ID
+                )
+            } else p.copy(
                 apiKey = enc(p.apiKey),
                 apiKeys = enc(p.apiKeys),
                 proxyPassword = enc(p.proxyPassword),

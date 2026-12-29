@@ -9,3 +9,5 @@ It is **preinstalled out of the box — nothing to add**: the "免费模型" (Fr
 ::: tip
 Each person can call it at most **1000 times per day** (counted by calls, not tokens). This is a hard in-app limit with local counting, resetting at **midnight Asia/Shanghai time**; once the limit is reached, the free model cannot be called again that day — use your own vendor API key until the reset. Model availability and reply quality are not guaranteed, and the gateway may be temporarily unavailable during maintenance.
 :::
+
+The free entry defaults to a concurrency of 2, with excess requests queued; when the gateway rate-limits, the app will suggest waiting or using your own key. Do not enter a paid API key on the free entry (it is not needed and would be sent to the free gateway), and do not change its base URL or model — empty-key access no longer applies after such changes. See the [Terms](/en/terms) for fair use.

@@ -2295,6 +2295,8 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_section_options">Options</string>    <string name="provider_show_api_key">Show API Key</string>
     <string name="provider_hide_api_key">Hide API Key</string>
     <string name="provider_api_key">API Key</string>
+    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (up to 1,000 requests per day, resetting at midnight Asia/Shanghai; concurrency is capped at 2, excess requests queue). Do not enter a paid API key here: the free channel does not need one, and anything entered is sent to the free gateway.</string>
+    <string name="provider_free_paid_key_warning">Warning: you are entering an API key on the free-model entry. The free channel works without a key; a paid key entered here will be sent to the free gateway (aiapi.huliaiya.icu). Clear it, or put it on your own provider entry instead.</string>
     <string name="provider_base_url">Base URL</string>
     <string name="provider_api_key_required">Please enter an API Key first</string>
     <string name="provider_fetch_missing_fields">Response is missing the list field</string>

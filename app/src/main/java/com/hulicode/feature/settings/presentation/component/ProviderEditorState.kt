@@ -9,9 +9,11 @@ import androidx.compose.runtime.setValue
 import com.hulicode.R
 import com.hulicode.feature.settings.data.local.ProviderPreset
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
-import com.hulicode.feature.agent.domain.provider.model.ProviderCatalog
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
@@ -35,7 +37,12 @@ internal class ProviderEditorState(
         initialProvider?.keySwitchStatusCodes?.joinToString(",") ?: ""
     )
     var maxConcurrentRequests by mutableStateOf(
-        (initialProvider?.maxConcurrentRequests ?: DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS).toString()
+        (initialProvider?.maxConcurrentRequests
+            ?: if (profilePrefill?.id == FREE_PROVIDER_PROFILE_ID) {
+                FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+            } else {
+                DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+            }).toString()
     )
     var baseUrl by mutableStateOf(initialProvider?.baseUrl ?: profilePrefill?.baseUrl ?: presetPrefill?.baseUrl ?: "")
     var vendorProfileId by mutableStateOf(
@@ -76,8 +83,14 @@ internal class ProviderEditorState(
         addAll(prefilledModels)
     }
 
-    var defaultModel by mutableStateOf(initialProvider?.defaultModel ?: "")
-    var selectedModel by mutableStateOf(initialProvider?.selectedModel ?: "")
+    var defaultModel by mutableStateOf(
+        initialProvider?.defaultModel
+            ?: if (profilePrefill?.id == FREE_PROVIDER_PROFILE_ID) FREE_PROVIDER_MODEL else ""
+    )
+    var selectedModel by mutableStateOf(
+        initialProvider?.selectedModel
+            ?: if (profilePrefill?.id == FREE_PROVIDER_PROFILE_ID) FREE_PROVIDER_MODEL else ""
+    )
 
     private var lastSubmittedConfig by mutableStateOf(if (initialProvider != null) currentConfig() else null)
 
@@ -132,6 +145,13 @@ internal class ProviderEditorState(
         baseUrl = profile.baseUrl
         models.clear()
         models.addAll(profile.presets.map { it.model }.distinct())
+        if (profile.id == FREE_PROVIDER_PROFILE_ID) {
+            // 免费通道默认小并发、模型锁定唯一免费模型，保存后直接可用。
+            maxConcurrentRequests = FREE_PROVIDER_MAX_CONCURRENT_REQUESTS.toString()
+            defaultModel = FREE_PROVIDER_MODEL
+            selectedModel = FREE_PROVIDER_MODEL
+            useFullUrl = false
+        }
     }
 
     /** 应用 Huli 公益站等官方预设；不自动清空已添加的模型（预设自带模型时覆盖）。 */
@@ -174,8 +194,10 @@ internal class ProviderEditorState(
         // 保存时才校验 Key：未填 Key 且非免 Key 预设（免费模型/本地）不落盘，
         // 返回即放弃添加，不再拦截返回强制输入。
         val hasKey = apiKey.isNotBlank() || apiKeys.any { it.value.isNotBlank() }
-        if (!hasKey && ProviderCatalog.byId(vendorProfileId)?.keylessAllowed != true) return
         val config = currentConfig()
+        // 空 Key 只保存真正免 Key 的配置：本地运行时，或档案+端点+模型仍钉扎的免费通道。
+        // 选了免费预设又改掉 Base URL/模型时不再落盘一个看似免费却不可用的条目。
+        if (!hasKey && !config.allowsEmptyApiKey) return
         if (config == lastSubmittedConfig) return
         onSave(config)
         lastSubmittedConfig = config
