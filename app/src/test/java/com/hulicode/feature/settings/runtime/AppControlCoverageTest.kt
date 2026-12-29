@@ -284,7 +284,9 @@ class AppControlCoverageTest {
             // 执行后端/FTP/浏览器 UA/主题包槽位与结构化 CRUD 强确认。
             "\"execution.\"", "\"ftp.\"", "\"browser.\"", "\"themepack.\"",
             "\"save_prompt\"", "\"delete_prompt\"",
-            "\"save_group_agent\"", "\"delete_group_agent\""
+            "\"save_group_agent\"", "\"delete_group_agent\"",
+            // 会话仓库绑定/删会话/切会话模型强确认。
+            "\"set_session_repo\"", "\"delete_session\"", "\"set_session_model\""
         ).forEach { token ->
             assertTrue("敏感清单缺少 $token", token in toolSource)
         }

@@ -113,6 +113,37 @@ class SettingsSectionTest {
         val zeroEntry = menuSections - entrySections
         assertTrue("菜单分区在搜索里只有分区入口、没有页内条目: $zeroEntry", zeroEntry.isEmpty())
         val entryCount = Regex("""entry\(R\.string\.""").findAll(catalog).count()
-        assertTrue("设置搜索页内条目过少: $entryCount", entryCount >= 400)
+        assertTrue("设置搜索页内条目过少: $entryCount", entryCount >= 490)
+    }
+
+    @Test
+    fun `catalog keywords cover pinyin initials and option values`() {
+        fun source(name: String): String {
+            val relative =
+                "com/hulicode/feature/settings/presentation/component/$name"
+            val candidates = listOf(
+                File("src/main/java/$relative"),
+                File("app/src/main/java/$relative")
+            )
+            return candidates.first { it.isFile }.readText()
+        }
+        val catalog = source("SettingsCatalog.kt")
+        // 拼音全拼与首字母样例：超级岛/备份/供应商/容器/代理
+        listOf("chaojidao", "cjd", "beifen", "gongyingshang", "gys", "rongqi", "daili")
+            .forEach { assertTrue("目录缺少拼音关键词: $it", catalog.contains(it)) }
+        // 选项值入 keywords 样例
+        listOf("socks5", "stable latest", "繁體中文", "beta 测试版", "username password",
+            "最大并发 concurrent", "自动备份口令", "频率惩罚", "frequency presence penalty",
+            "隐藏个人背景图", "默认模型 default model")
+            .forEach { assertTrue("目录缺少选项值关键词: $it", catalog.contains(it)) }
+        // 首字母缩写作为独立词可命中，短 ASCII 词不误报长词
+        assertTrue(item("超级岛", keywords = "chaojidao cjd").matches("cjd"))
+        assertTrue(item("超级岛", keywords = "chaojidao cjd").matches("chaojidao"))
+        assertTrue(item("代理", keywords = "socks5 http https").matches("socks5"))
+        // 结果封顶已从 60 提高，总数在结果头显示
+        val menu = source("SettingsMenu.kt")
+        assertFalse(menu.contains("MAX_SEARCH_RESULTS = 60"))
+        assertTrue(menu.contains("MAX_SEARCH_RESULTS = 500"))
+        assertTrue(menu.contains("rankedResults.size"))
     }
 }

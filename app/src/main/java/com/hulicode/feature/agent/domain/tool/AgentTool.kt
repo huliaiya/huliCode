@@ -69,7 +69,8 @@ object AppControlActions {
         "list_settings", "get_setting", "get_session_reasoning",
         "list_plugins", "list_providers", "list_skills", "list_tools",
         "list_subagents", "list_permission_rules", "list_container_profiles", "list_models",
-        "list_theme_packs", "list_prompts", "list_group_agents"
+        "list_theme_packs", "list_prompts", "list_group_agents",
+        "get_session_repo", "list_sessions"
     )
 
     /** 联网只读（插件商店索引）：AUTO 下放行，非 AUTO 仍按网络读确认。 */

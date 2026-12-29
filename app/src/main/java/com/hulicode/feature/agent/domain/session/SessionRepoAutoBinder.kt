@@ -44,6 +44,24 @@ class SessionRepoAutoBinder @Inject constructor(
     /** 一次命令后检测的结果；terminal 的 pending 检测据此决定是否继续等待克隆完成。 */
     enum class Outcome { BOUND, SWITCH_PROMPT, FAILED, NO_CHANGE }
 
+    /**
+     * 显式绑定/解绑/查询的结果（appControl 会话仓库绑定用）。
+     * [sessionId] 为归根后的根会话 id；[previousRepoPath] 为本次操作前的绑定
+     * （查询时无变更，等于当前 [repoPath]）；[ownedBySession] 表示仓库是否为
+     * 该根会话的专属目录（删除会话时据此清理）；[sharedCount] 为其他根会话中
+     * 绑定同一仓库的数量，未绑定时为 0；[workspacePath]、[title] 为根会话的
+     * 工作区路径与标题。
+     */
+    data class ExplicitRepoBinding(
+        val sessionId: String,
+        val previousRepoPath: String?,
+        val repoPath: String?,
+        val ownedBySession: Boolean,
+        val sharedCount: Int,
+        val workspacePath: String,
+        val title: String
+    )
+
     /** terminal 里已发出、但克隆可能尚未完成的 git 命令，等待后续 read/close 时再检测。 */
     private data class PendingCheck(
         val sessionId: String,
@@ -223,6 +241,110 @@ class SessionRepoAutoBinder @Inject constructor(
             FileLogger.i(TAG, "打开 Git 页自动绑定唯一仓库: session=${session.id} repo=$only")
             only
         }.getOrNull()
+    }
+
+    /**
+     * 查询会话当前仓库绑定（沿 parentId 归根会话）；会话不存在返回 null。
+     * 无变更，[ExplicitRepoBinding.previousRepoPath] 等于当前绑定。
+     */
+    suspend fun sessionRepoInfo(sessionId: String): ExplicitRepoBinding? {
+        if (sessionId.isBlank()) return null
+        val session = resolveRootSession(sessionId) ?: return null
+        val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        return explicitBinding(session, previousRepoPath = current)
+    }
+
+    /**
+     * 显式把已有仓库绑定到会话（沿 parentId 归根会话），供 appControl 调用。
+     * [rawPath] 先经 [RepoAutoBindScan.normalizeExplicitRepoPath] 归一化到
+     * [workspaceRoot] 口径，再校验确为 git 工作树根；路径非法或不是仓库根时
+     * 抛 [IllegalArgumentException]（中文说明），不落库。与当前绑定相同则
+     * 幂等（属主标记也一致时不重复写库）。落库后回读校验，实际绑定与目标
+     * 不一致抛 [IllegalStateException]。
+     */
+    suspend fun bindExplicitRepo(
+        sessionId: String,
+        rawPath: String,
+        workspaceRoot: String
+    ): ExplicitRepoBinding {
+        if (sessionId.isBlank()) {
+            throw IllegalArgumentException("会话 id 不能为空，无法绑定仓库")
+        }
+        val session = resolveRootSession(sessionId)
+            ?: throw IllegalArgumentException("会话不存在，无法绑定仓库：$sessionId")
+        val previous = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        val normalized = RepoAutoBindScan.normalizeExplicitRepoPath(rawPath, workspaceRoot)
+            ?: throw IllegalArgumentException(
+                "仓库路径不合法，未绑定：请传已克隆仓库的根目录路径" +
+                    "（工作区相对路径、家目录下 workspace 路径或绝对路径），" +
+                    "不要传仓库 URL 或包含 .. 的路径"
+            )
+        val cleanRoot = workspaceRoot.trim().trimEnd('/')
+        if (!isGitWorkTree(normalized, cleanRoot)) {
+            throw IllegalArgumentException(
+                "目标目录不是 Git 工作树根目录，未绑定：$normalized。" +
+                    "请传仓库根目录（包含 .git 的目录）；如尚未克隆，请先克隆再绑定"
+            )
+        }
+        val owned = RepoAutoBindScan.isOwnedSessionRepoPath(normalized, workspaceRoot, session.id)
+        val ownedAlready = session.repoOwnerSessionId == session.id
+        if (previous != normalized || ownedAlready != owned) {
+            sessionUseCase.updateRepoBinding(session.id, normalized, ownedBySession = owned)
+        }
+        val reread = sessionUseCase.getSessionById(session.id)
+            ?: throw IllegalStateException("仓库绑定后回读会话失败：${session.id}")
+        val actual = reread.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (actual != normalized || (reread.repoOwnerSessionId == session.id) != owned) {
+            throw IllegalStateException(
+                "仓库绑定落库校验失败：期望 $normalized，实际 ${actual ?: "未绑定"}"
+            )
+        }
+        FileLogger.i(TAG, "显式绑定仓库: session=${session.id} repo=$normalized owned=$owned")
+        return explicitBinding(reread, previousRepoPath = previous)
+    }
+
+    /**
+     * 显式解绑会话仓库（沿 parentId 归根会话）：只解除绑定，不删除仓库文件。
+     * 会话不存在抛 [IllegalArgumentException]；落库后回读校验，仍有绑定
+     * 抛 [IllegalStateException]。未绑定时重复解绑幂等。
+     */
+    suspend fun unbindExplicitRepo(sessionId: String): ExplicitRepoBinding {
+        if (sessionId.isBlank()) {
+            throw IllegalArgumentException("会话 id 不能为空，无法解绑仓库")
+        }
+        val session = resolveRootSession(sessionId)
+            ?: throw IllegalArgumentException("会话不存在，无法解绑仓库：$sessionId")
+        val previous = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        sessionUseCase.updateRepoBinding(session.id, null)
+        val reread = sessionUseCase.getSessionById(session.id)
+            ?: throw IllegalStateException("仓库解绑后回读会话失败：${session.id}")
+        val actual = reread.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (actual != null) {
+            throw IllegalStateException("仓库解绑落库校验失败：实际仍绑定 $actual")
+        }
+        FileLogger.i(TAG, "显式解绑仓库: session=${session.id} previous=$previous")
+        return explicitBinding(reread, previousRepoPath = previous)
+    }
+
+    /** 组装 [ExplicitRepoBinding]：共享数现查，未绑定为 0；属主以 repoOwnerSessionId 为准。 */
+    private suspend fun explicitBinding(
+        session: ChatSession,
+        previousRepoPath: String?
+    ): ExplicitRepoBinding {
+        val repoPath = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        return ExplicitRepoBinding(
+            sessionId = session.id,
+            previousRepoPath = previousRepoPath,
+            repoPath = repoPath,
+            ownedBySession = session.repoOwnerSessionId == session.id,
+            sharedCount = if (repoPath == null) {
+                0
+            } else {
+                sessionUseCase.countSessionsSharingRepo(repoPath, session.id)
+            },
+            workspacePath = session.workspacePath,
+            title = session.title
+        )
     }
 
     /** 沿 parentId 找到根会话（子代理克隆归根会话）；找不到/成环时回退原会话。 */
@@ -464,6 +586,84 @@ internal object RepoAutoBindScan {
             cleanPath.startsWith("$cleanRoot/") -> cleanPath.removePrefix("$cleanRoot/")
             else -> cleanPath
         }
+    }
+
+    /** 显式绑定路径的 URL scheme 前缀（如 https、ssh）；命中即拒绝，不是本地路径。 */
+    private val EXPLICIT_REPO_SCHEME = Regex("^[A-Za-z][A-Za-z0-9+.-]*://")
+
+    /**
+     * 显式绑定路径归一化（纯逻辑，供单测）：trim 并去尾部斜杠、折叠重复斜杠
+     * 与 `.` 段；拒绝空路径、控制字符、带 scheme 的 URL、含 `..` 段的路径与
+     * `~user` 形式，非法返回 null。容器内工作区别名 `/root/workspace` 及其
+     * 子路径映射到 [workspaceRoot] 口径；相对路径（含 `./x`、`.`）拼到
+     * [workspaceRoot] 下；家目录下 workspace 同样映射，其余家目录路径映射到
+     * `/root` 下，单独的家目录符号映射为 `/root`；其余绝对路径原样。
+     * [workspaceRoot] 为空时相对路径与 workspace 别名无从映射，返回 null。
+     */
+    fun normalizeExplicitRepoPath(rawPath: String, workspaceRoot: String): String? {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.any { it.isISOControl() }) return null
+        if (EXPLICIT_REPO_SCHEME.containsMatchIn(trimmed)) return null
+        if (trimmed.length > 1 && trimmed[0] == '~' && trimmed[1] != '/') return null
+        val segments = trimmed.split('/')
+        if (segments.any { it == ".." }) return null
+        val rootTrimmed = workspaceRoot.trim()
+        val cleanRoot = if (rootTrimmed.isEmpty()) {
+            null
+        } else {
+            rootTrimmed.trimEnd('/').ifEmpty { "/" }
+        }
+        fun joinWorkspace(rest: List<String>): String? = when {
+            cleanRoot == null -> null
+            rest.isEmpty() -> cleanRoot
+            cleanRoot == "/" -> "/" + rest.joinToString("/")
+            else -> cleanRoot + "/" + rest.joinToString("/")
+        }
+        val body = segments.filter { it.isNotEmpty() && it != "." }
+        return when {
+            trimmed == "~" || trimmed.startsWith("~/") -> {
+                val rest = body.drop(1)
+                when {
+                    rest.isEmpty() -> "/root"
+                    rest.first() == "workspace" -> joinWorkspace(rest.drop(1))
+                    else -> "/root/" + rest.joinToString("/")
+                }
+            }
+            trimmed.startsWith("/") -> when {
+                body.isEmpty() -> null
+                body.first() == "root" && body.getOrNull(1) == "workspace" ->
+                    joinWorkspace(body.drop(2))
+                else -> "/" + body.joinToString("/")
+            }
+            else -> joinWorkspace(body)
+        }
+    }
+
+    /**
+     * 显式绑定属主严格判定（纯逻辑，供单测）：仅当 [path] 恰为根会话专属目录
+     * `<workspaceRoot>/.hulicode-session-repos/<safeId>` 或在其之下才算属主，
+     * safeId 规则同 SessionRepoStore（非法字符替换为下划线、截断 80）。
+     * 其他会话的专属目录、容器目录本身、工作区外路径一律不算，避免删除
+     * 会话时误删不属于它的仓库。
+     */
+    fun isOwnedSessionRepoPath(
+        path: String,
+        workspaceRoot: String,
+        rootSessionId: String
+    ): Boolean {
+        val rootTrimmed = workspaceRoot.trim()
+        if (rootTrimmed.isEmpty() || rootSessionId.isBlank()) return false
+        val safeId = rootSessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        if (safeId.isBlank() || safeId == "." || safeId == "..") return false
+        val cleanRoot = rootTrimmed.trimEnd('/')
+        val ownedRoot = if (cleanRoot.isEmpty()) {
+            "/.hulicode-session-repos/$safeId"
+        } else {
+            "$cleanRoot/.hulicode-session-repos/$safeId"
+        }
+        val cleanPath = path.trim().trimEnd('/')
+        return cleanPath == ownedRoot || cleanPath.startsWith("$ownedRoot/")
     }
 
     /**

@@ -15,6 +15,7 @@ import com.hulicode.feature.agent.data.repository.SubagentTierSettingsRepository
 import com.hulicode.feature.agent.data.repository.TitleModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.VisionModelSettingsRepository
 import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
@@ -36,6 +37,7 @@ import com.hulicode.feature.groupchat.domain.GroupSpeakFrequency
 import com.hulicode.feature.settings.data.repository.ThemePackRepository
 import com.hulicode.feature.workspace.domain.remote.ftp.FtpServerManager
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
+import com.hulicode.feature.agent.domain.session.SessionRepoAutoBinder
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.ProxyType
@@ -200,7 +202,8 @@ class AppControlTool @Inject constructor(
     private val ftpServerManager: dagger.Lazy<FtpServerManager>,
     private val browserManager: dagger.Lazy<BrowserManager>,
     private val themePackRepository: dagger.Lazy<ThemePackRepository>,
-    private val workspacePathSource: dagger.Lazy<ActiveWorkspacePathSource>
+    private val workspacePathSource: dagger.Lazy<ActiveWorkspacePathSource>,
+    private val sessionRepoBinder: dagger.Lazy<SessionRepoAutoBinder>
 ) : AgentTool() {
 
     override val name = "appControl"
@@ -247,7 +250,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体；get_session_repo=查看会话绑定仓库；set_session_repo=切换/解除会话绑定仓库（强确认）；list_sessions=列出根会话；rename_session=重命名会话；set_session_pinned=置顶/取消置顶会话；delete_session=删除会话（强确认，不能删当前会话）；set_session_model=切换会话模型（强确认）；set_session_mode=切换会话模式 BUILD/PLAN（AUTO 仅用户手动）；set_session_goal=设定/清除会话目标或改目标状态",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -263,7 +266,10 @@ class AppControlTool @Inject constructor(
                 "update_model", "delete_model",
                 "list_theme_packs",
                 "list_prompts", "save_prompt", "delete_prompt",
-                "list_group_agents", "save_group_agent", "delete_group_agent"
+                "list_group_agents", "save_group_agent", "delete_group_agent",
+                "get_session_repo", "set_session_repo", "list_sessions",
+                "rename_session", "set_session_pinned", "delete_session",
+                "set_session_model", "set_session_mode", "set_session_goal"
             )
         ),
         "key" to ToolParameter(
@@ -342,7 +348,7 @@ class AppControlTool @Inject constructor(
         "provider_id" to ToolParameter(
             name = "provider_id",
             type = ParameterType.STRING,
-            description = "模型提供商 ID（set_provider_enabled / update_provider / delete_provider 用；create_provider 可省略自动生成）",
+            description = "模型提供商 ID（set_provider_enabled / update_provider / delete_provider 用，create_provider 可省略自动生成；set_session_model 必填且须与 model_id 成对传）",
             required = false
         ),
         "config" to ToolParameter(
@@ -354,7 +360,7 @@ class AppControlTool @Inject constructor(
         "model_id" to ToolParameter(
             name = "model_id",
             type = ParameterType.STRING,
-            description = "模型 ID（list_models 可省略；fetch_model_config / add_model / update_model / delete_model 必填，须同时传 provider_id）",
+            description = "模型 ID（list_models 可省略；fetch_model_config / add_model / update_model / delete_model 必填，须同时传 provider_id；set_session_model 必填且须与 provider_id 成对传）",
             required = false
         ),
         "new_model_id" to ToolParameter(
@@ -372,7 +378,7 @@ class AppControlTool @Inject constructor(
         "session_id" to ToolParameter(
             name = "session_id",
             type = ParameterType.STRING,
-            description = "会话 ID（get_session_reasoning / set_session_reasoning 用；省略时作用于当前聊天会话）",
+            description = "会话 ID（get/set_session_reasoning、get/set_session_repo、rename_session、set_session_pinned、delete_session、set_session_model、set_session_mode、set_session_goal 用；省略时作用于当前聊天会话，仓库绑定自动归到根会话；delete_session 不能删当前会话）",
             required = false
         ),
         "effort" to ToolParameter(
@@ -385,6 +391,49 @@ class AppControlTool @Inject constructor(
             name = "fast_mode",
             type = ParameterType.BOOLEAN,
             description = "会话快速模式（set_session_reasoning 用，可选）：true 开启（OpenAI service_tier=fast，可能更快也更贵）；省略不改，可只传 fast_mode 不传 effort",
+            required = false
+        ),
+        "repo_path" to ToolParameter(
+            name = "repo_path",
+            type = ParameterType.STRING,
+            description = "要绑定到会话的本地仓库目录路径（set_session_repo 用，与 unbind=true 恰好传一个）；传本地目录路径，不要传 https:// 等远程地址，远程仓库请先克隆到本地目录再绑路径",
+            required = false
+        ),
+        "unbind" to ToolParameter(
+            name = "unbind",
+            type = ParameterType.BOOLEAN,
+            description = "解除会话仓库绑定（set_session_repo 用，true 时与 repo_path 恰好传一个；只解除绑定，不删除仓库文件）",
+            required = false
+        ),
+        "title" to ToolParameter(
+            name = "title",
+            type = ParameterType.STRING,
+            description = "会话新标题（rename_session 必填，非空且不超过 200 字）",
+            required = false
+        ),
+        "pinned" to ToolParameter(
+            name = "pinned",
+            type = ParameterType.BOOLEAN,
+            description = "是否置顶（set_session_pinned 必填：true 置顶，false 取消置顶）",
+            required = false
+        ),
+        "mode" to ToolParameter(
+            name = "mode",
+            type = ParameterType.STRING,
+            description = "会话模式（set_session_mode 必填）：BUILD=正常模式，PLAN=计划只读模式；AUTO 仅用户手动切换，AI 不能设置",
+            enum = listOf("BUILD", "PLAN"),
+            required = false
+        ),
+        "goal" to ToolParameter(
+            name = "goal",
+            type = ParameterType.STRING,
+            description = "会话目标文本（set_session_goal 用，与 goal_status 至少传一个；非空设定/覆盖目标并置为 ACTIVE，空串清除目标）",
+            required = false
+        ),
+        "goal_status" to ToolParameter(
+            name = "goal_status",
+            type = ParameterType.STRING,
+            description = "会话目标状态（set_session_goal 用，与 goal 至少传一个）：ACTIVE/PAUSED/COMPLETED/BLOCKED/EXHAUSTED",
             required = false
         ),
         "prompt_number" to ToolParameter(
@@ -737,6 +786,69 @@ class AppControlTool @Inject constructor(
                     "${if (existing?.builtin == true) "内置，删除将被拒绝" else "非内置"}，" +
                     "现为 $memberGroups 个群的成员，删除后一并移出这些群，不可恢复）"
             }
+            "set_session_repo" -> {
+                val sid = resolveSessionId(args)
+                val info = sessionRepoBinder.get().sessionRepoInfo(sid)
+                val unbind = args.boolArg("unbind") == true
+                val repoPath = args.stringArg("repo_path")?.trim()
+                val oldName = info?.repoPath?.let { repoDisplayName(it) } ?: "（未绑定）"
+                val newName = when {
+                    unbind -> "（解除绑定）"
+                    repoPath != null -> repoDisplayName(repoPath)
+                    else -> "（未指定 repo_path / unbind，执行将被拒绝）"
+                }
+                buildString {
+                    append("⚠ 切换会话绑定仓库\n")
+                    append("会话：${info?.title ?: "（未找到）"}（${info?.sessionId ?: sid}）\n")
+                    append("当前仓库：$oldName\n新仓库：$newName")
+                    if (!unbind && repoPath != null) {
+                        append("\n新仓库路径：${displaySafeValue(repoPath)}")
+                    }
+                    if ((info?.sharedCount ?: 0) > 0) {
+                        append("\n当前仓库另有 ${info?.sharedCount} 个会话共享，切换只影响本会话的绑定。")
+                    }
+                    append("\n只改本会话的仓库绑定指向，不删除任何文件、不修改仓库 remote；")
+                    append("确认后本会话后续的 Git 与文件操作将以新仓库为准。")
+                }
+            }
+            "delete_session" -> {
+                val sid = resolveSessionId(args)
+                val session = sessionUseCase.getSessionById(sid)
+                buildString {
+                    append("⚠ 删除会话（不可恢复）\n")
+                    append("会话：${session?.title ?: "（未找到）"}（$sid）")
+                    if (session != null) {
+                        append("\n模式：${session.mode.name}，绑定仓库：")
+                        append(session.repoPath?.let { repoDisplayName(it) } ?: "（未绑定）")
+                    }
+                    append("\n该会话的消息记录与其子代理会话将一并删除，不可恢复；绑定的仓库文件不删除。")
+                    if (sid == sessionUseCase.currentSessionId) {
+                        append("\n注意：这是当前会话，执行将被拒绝，请先切到其他会话。")
+                    }
+                }
+            }
+            "set_session_model" -> {
+                val sid = resolveSessionId(args)
+                val session = sessionUseCase.getSessionById(sid)
+                val providerId = args.stringArg("provider_id")?.trim().orEmpty()
+                val modelId = args.stringArg("model_id")?.trim().orEmpty()
+                val provider = providerId.takeIf { it.isNotBlank() }
+                    ?.let { providerRepository.getProviderById(it) }
+                buildString {
+                    append("⚠ 切换会话模型\n")
+                    append("会话：${session?.title ?: "（未找到）"}（$sid）\n")
+                    append("当前模型：${session?.providerId ?: "（未设置）"} / ${session?.model ?: "（未设置）"}\n")
+                    append("新模型：${provider?.name ?: providerId.ifBlank { "（缺失 provider_id）" }}")
+                    append("（${providerId.ifBlank { "-" }}）/ ${modelId.ifBlank { "（缺失 model_id）" }}")
+                    if (provider != null) {
+                        append("\n端点：${displaySafeValue(provider.baseUrl)}")
+                        append("\nAPI Key：${if (provider.hasUsableApiKey) "••••（已设置）" else "（未设置）"}")
+                    } else if (providerId.isNotBlank()) {
+                        append("\n注意：未找到该提供商，执行将被拒绝。")
+                    }
+                    append("\n确认后本会话后续请求（含对话内容）将发往该提供商端点并按其计费。")
+                }
+            }
             else -> null
         }
     }
@@ -1012,6 +1124,29 @@ class AppControlTool @Inject constructor(
             "delete_prompt" -> "删除提示词片段覆盖 ${args["prompt_number"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "save_group_agent" -> "保存群聊智能体 ${args.configObject()?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()}"
             "delete_group_agent" -> "删除群聊智能体 ${args["agent_id"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "set_session_repo" -> {
+                val sid = args.stringArg("session_id") ?: "当前会话"
+                if (args.boolArg("unbind") == true) {
+                    "解除会话仓库绑定（会话 $sid）"
+                } else {
+                    val repo = args.stringArg("repo_path")?.let { repoDisplayName(it) }.orEmpty()
+                    "切换会话绑定仓库为 $repo（会话 $sid）"
+                }
+            }
+            "rename_session" -> "重命名会话 ${args.stringArg("session_id") ?: "当前会话"} 为「${displaySafeValue(args.stringArg("title").orEmpty(), 80)}」"
+            "set_session_pinned" -> "${if (args.boolArg("pinned") == true) "置顶" else "取消置顶"}会话 ${args.stringArg("session_id") ?: "当前会话"}"
+            "delete_session" -> "删除会话 ${args.stringArg("session_id") ?: "当前会话"}（不可恢复，含子会话）"
+            "set_session_model" -> "切换会话模型为 ${args.stringArg("provider_id").orEmpty()} / ${args.stringArg("model_id").orEmpty()}（会话 ${args.stringArg("session_id") ?: "当前会话"}）"
+            "set_session_mode" -> "切换会话模式为 ${args.stringArg("mode").orEmpty().uppercase()}（会话 ${args.stringArg("session_id") ?: "当前会话"}）"
+            "set_session_goal" -> {
+                val sid = args.stringArg("session_id") ?: "当前会话"
+                val goal = (args["goal"] as? JsonPrimitive)?.contentOrNull
+                when {
+                    goal != null && goal.isBlank() -> "清除会话目标（会话 $sid）"
+                    goal != null -> "设定会话目标「${displaySafeValue(goal, 80)}」（会话 $sid）"
+                    else -> "修改会话目标状态为 ${args.stringArg("goal_status").orEmpty().uppercase()}（会话 $sid）"
+                }
+            }
             in AppControlActions.READ_ONLY -> "读取/查询应用信息"
             else -> "未知操作：$action"
         }
@@ -1085,6 +1220,15 @@ class AppControlTool @Inject constructor(
                 "list_group_agents" -> listGroupAgents()
                 "save_group_agent" -> saveGroupAgent(args)
                 "delete_group_agent" -> deleteGroupAgent(args)
+                "get_session_repo" -> getSessionRepo(args)
+                "set_session_repo" -> setSessionRepo(args)
+                "list_sessions" -> listSessions()
+                "rename_session" -> renameSession(args)
+                "set_session_pinned" -> setSessionPinned(args)
+                "delete_session" -> deleteSession(args)
+                "set_session_model" -> setSessionModel(args)
+                "set_session_mode" -> setSessionMode(args)
+                "set_session_goal" -> setSessionGoal(args)
                 else -> ToolResult.Error("未知 action：$action")
             }
     }
@@ -3098,6 +3242,373 @@ class AppControlTool @Inject constructor(
         })
     }
 
+    /** 仓库/目录展示名：路径末段；根路径等取不到末段时回原样。 */
+    private fun repoDisplayName(path: String): String {
+        val clean = path.trim().trimEnd('/')
+        if (clean.isEmpty()) return path.trim()
+        return clean.substringAfterLast('/').ifBlank { clean }
+    }
+
+    /**
+     * 仓库路径展示口径：工作区内映射为容器口径 /root/workspace/...；
+     * /tmp 与 /root 开头原样；其他宿主路径只回目录名，不外泄宿主目录结构。
+     */
+    private fun displayRepoPath(repoPath: String, workspacePath: String): String {
+        val clean = repoPath.trim().trimEnd('/')
+        val root = workspacePath.trim().trimEnd('/')
+        return when {
+            root.isNotBlank() && clean == root -> "/root/workspace"
+            root.isNotBlank() && clean.startsWith("$root/") ->
+                "/root/workspace" + clean.removePrefix(root)
+            clean == "/tmp" || clean.startsWith("/tmp/") ||
+                clean == "/root" || clean.startsWith("/root/") -> clean
+            else -> repoDisplayName(clean)
+        }
+    }
+
+    private fun nullableJson(value: String?): JsonElement =
+        value?.let { JsonPrimitive(it) } ?: JsonNull
+
+    private suspend fun getSessionRepo(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val info = sessionRepoBinder.get().sessionRepoInfo(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", info.sessionId)
+            put("bound", info.repoPath != null)
+            put("repoName", nullableJson(info.repoPath?.let { repoDisplayName(it) }))
+            put(
+                "repoPath",
+                nullableJson(info.repoPath?.let { displayRepoPath(it, info.workspacePath) })
+            )
+            put("ownedBySession", info.ownedBySession)
+            put("sharedCount", info.sharedCount)
+            put("title", info.title)
+        })
+    }
+
+    private suspend fun setSessionRepo(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val repoPath = args.stringArg("repo_path")?.trim()
+        val unbind = args.boolArgStrict("unbind") ?: false
+        if ((repoPath != null) == unbind) {
+            return ToolResult.Error("set_session_repo 需恰好传 repo_path 或 unbind=true 之一")
+        }
+        if (repoPath != null && Regex("^[A-Za-z][A-Za-z0-9+.-]*://").containsMatchIn(repoPath)) {
+            return ToolResult.Error(
+                "repo_path 不能是远程地址：请先把仓库克隆到本地目录，再绑本地目录路径"
+            )
+        }
+        val binder = sessionRepoBinder.get()
+        val binding = try {
+            if (unbind) {
+                binder.unbindExplicitRepo(sid)
+            } else {
+                // 工作区根优先取当前激活工作区，空串时回退该会话自己的工作区。
+                val workspaceRoot = workspacePathSource.get().currentPath()
+                    .takeIf { it.isNotBlank() }
+                    ?: binder.sessionRepoInfo(sid)?.workspacePath.orEmpty()
+                binder.bindExplicitRepo(sid, repoPath.orEmpty(), workspaceRoot)
+            }
+        } catch (e: IllegalArgumentException) {
+            return ToolResult.Error(e.message ?: "切换会话仓库绑定失败")
+        }
+        val newName = binding.repoPath?.let { repoDisplayName(it) }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", binding.sessionId)
+            put("bound", binding.repoPath != null)
+            put(
+                "previousRepoName",
+                nullableJson(binding.previousRepoPath?.let { repoDisplayName(it) })
+            )
+            put("repoName", nullableJson(newName))
+            put(
+                "repoPath",
+                nullableJson(binding.repoPath?.let { displayRepoPath(it, binding.workspacePath) })
+            )
+            put("ownedBySession", binding.ownedBySession)
+            put("sharedCount", binding.sharedCount)
+            put("title", binding.title)
+            put(
+                "message",
+                buildString {
+                    if (unbind) {
+                        append("已解除会话仓库绑定")
+                    } else {
+                        append("已将会话仓库绑定切换为 $newName")
+                    }
+                    append("；只改绑定，不删除文件、不修改 remote。")
+                    if (binding.sharedCount > 0) {
+                        append("另有 ${binding.sharedCount} 个会话共享该仓库，在其中的改动会影响它们。")
+                    }
+                }
+            )
+        })
+    }
+
+    private suspend fun listSessions(): ToolResult {
+        val currentId = sessionUseCase.currentSessionId
+        val sessions = sessionUseCase.getAllStandardSessionsFlow().first()
+            .filter { it.parentId == null }
+            .sortedByDescending { it.updatedAt }
+            .take(100)
+        return ToolResult.Success(buildJsonObject {
+            put("count", sessions.size)
+            put("sessions", buildJsonArray {
+                sessions.forEach { session ->
+                    add(buildJsonObject {
+                        put("id", session.id)
+                        put("title", session.title)
+                        put("mode", session.mode.name)
+                        put("providerId", nullableJson(session.providerId))
+                        put("model", nullableJson(session.model))
+                        put("isPinned", session.isPinned)
+                        put(
+                            "repoName",
+                            nullableJson(session.repoPath?.let { repoDisplayName(it) })
+                        )
+                        put(
+                            "workspaceName",
+                            nullableJson(
+                                session.workspacePath.trim().trimEnd('/')
+                                    .substringAfterLast('/').takeIf { it.isNotBlank() }
+                            )
+                        )
+                        put("updatedAt", session.updatedAt)
+                        put("isCurrent", session.id == currentId)
+                    })
+                }
+            })
+        })
+    }
+
+    private suspend fun renameSession(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val title = args.stringArg("title")?.trim()
+            ?: return ToolResult.Error("rename_session 缺少 title（非空且不超过 200 字）")
+        if (title.length > 200) {
+            return ToolResult.Error("title 不能超过 200 字（当前 ${title.length} 字）")
+        }
+        val before = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        sessionUseCase.updateTitle(sid, title)
+        val session = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("会话重命名后回读失败：$sid")
+        if (session.title != title) {
+            return ToolResult.Error("会话重命名后回读不一致：$sid，请 list_sessions 核对")
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("previousTitle", before.title)
+            put("title", session.title)
+            put("message", "会话已重命名为「${session.title}」")
+        })
+    }
+
+    private suspend fun setSessionPinned(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val pinned = args.boolArgStrict("pinned")
+            ?: return ToolResult.Error("set_session_pinned 缺少 pinned（true 置顶 / false 取消置顶）")
+        val before = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        sessionUseCase.updatePinned(sid, pinned)
+        val session = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("会话置顶状态写入后回读失败：$sid")
+        if (session.isPinned != pinned) {
+            return ToolResult.Error("会话置顶状态写入后回读不一致：$sid，请 list_sessions 核对")
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("title", session.title)
+            put("isPinned", session.isPinned)
+            put("message", "会话「${before.title}」已${if (pinned) "置顶" else "取消置顶"}")
+        })
+    }
+
+    private suspend fun deleteSession(args: Map<String, JsonElement>): ToolResult {
+        val explicitId = args.stringArg("session_id")
+        val sid = resolveSessionId(args)
+        if (sid == sessionUseCase.currentSessionId) {
+            return ToolResult.Error(
+                if (explicitId == null) {
+                    "不能删除当前会话：删除其他会话请显式传 session_id，" +
+                        "删除当前会话请先切到其他会话再显式指定"
+                } else {
+                    "不能删除当前会话：请先切到其他会话，再显式指定要删除的会话"
+                }
+            )
+        }
+        val before = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        // 默认 deleteRepo=false（不删绑定仓库文件）、stopRunning=true（先停运行）。
+        val deletedIds = sessionUseCase.deleteSession(sid)
+        if (sessionUseCase.getSessionById(sid) != null) {
+            return ToolResult.Error("删除会话失败，会话仍存在：$sid")
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("title", before.title)
+            put("deletedCount", deletedIds.size)
+            put(
+                "message",
+                "已删除会话「${before.title}」及其子会话（共 ${deletedIds.size} 个），" +
+                    "不可恢复；绑定的仓库文件未删除。"
+            )
+        })
+    }
+
+    private suspend fun setSessionModel(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val providerId = args.stringArg("provider_id")?.trim()
+        val modelId = args.stringArg("model_id")?.trim()
+        if (providerId == null || modelId == null) {
+            return ToolResult.Error("set_session_model 需成对传 provider_id 与 model_id")
+        }
+        val provider = providerRepository.getProviderById(providerId)
+            ?: return ToolResult.Error("未找到提供商：$providerId，请 list_providers 核对")
+        val before = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        sessionUseCase.changeProviderModel(sid, providerId, modelId)
+        val session = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("会话模型切换后回读失败：$sid")
+        if (session.providerId != providerId || session.model != modelId) {
+            return ToolResult.Error(
+                "会话模型切换后回读不一致：$sid（当前 ${session.providerId} / ${session.model}）"
+            )
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("title", session.title)
+            put("previousProviderId", nullableJson(before.providerId))
+            put("previousModel", nullableJson(before.model))
+            put("providerId", providerId)
+            put("providerName", provider.name)
+            put("model", modelId)
+            put(
+                "message",
+                "会话模型已切换为 ${provider.name} / $modelId" +
+                    if (modelId in provider.models) {
+                        ""
+                    } else {
+                        "（注意：该模型不在提供商模型列表中，如调用失败请 list_models 核对）"
+                    }
+            )
+        })
+    }
+
+    private suspend fun setSessionMode(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        val mode = args.stringArg("mode")?.trim()?.uppercase()
+            ?: return ToolResult.Error("set_session_mode 缺少 mode（BUILD / PLAN）")
+        if (mode == "AUTO") {
+            return ToolResult.Error("AUTO 模式仅用户手动切换，AI 不能设置；可选 BUILD / PLAN")
+        }
+        if (mode != "BUILD" && mode != "PLAN") {
+            return ToolResult.Error("无效 mode：$mode，可选 BUILD / PLAN（AUTO 仅用户手动）")
+        }
+        val before = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        // 从 PLAN 切回时仓储可能恢复进入 PLAN 前的模式；若那是 AUTO，
+        // AI 切 BUILD 就会变相进 AUTO，与 AUTO 仅用户手动冲突，拒绝并请用户手动退出。
+        if (before.mode.name == "PLAN" && mode == "BUILD" &&
+            before.modeBeforePlan?.name == "AUTO"
+        ) {
+            return ToolResult.Error(
+                "该会话进入 PLAN 前是 AUTO，退出 PLAN 会恢复 AUTO；" +
+                    "AUTO 仅用户手动切换，请用户在界面手动退出计划模式"
+            )
+        }
+        sessionUseCase.updateMode(sid, mode)
+        val session = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("会话模式切换后回读失败：$sid")
+        if (session.mode.name != mode) {
+            return ToolResult.Error(
+                "会话模式切换后回读不一致：$sid（当前 ${session.mode.name}）"
+            )
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("title", session.title)
+            put("previousMode", before.mode.name)
+            put("mode", session.mode.name)
+            put("message", "会话模式已切换为 ${session.mode.name}")
+        })
+    }
+
+    private suspend fun setSessionGoal(args: Map<String, JsonElement>): ToolResult {
+        val sid = resolveSessionId(args)
+        // goal 空串有清除语义，不能走 stringArg（会把空串当缺失）。
+        val goalElement = args["goal"]
+        if (goalElement != null && (goalElement as? JsonPrimitive)?.isString != true) {
+            return ToolResult.Error("goal 必须是字符串（空串表示清除目标）")
+        }
+        val goal = (goalElement as? JsonPrimitive)?.contentOrNull
+        val statusRaw = args.stringArg("goal_status")?.trim()?.uppercase()
+        val status = statusRaw?.let { raw ->
+            GoalStatus.entries.firstOrNull { it.name == raw }
+                ?: return ToolResult.Error(
+                    "无效 goal_status：$raw，可选：${GoalStatus.entries.joinToString("/") { it.name }}"
+                )
+        }
+        if (goal == null && status == null) {
+            return ToolResult.Error("set_session_goal 至少传 goal 或 goal_status")
+        }
+        val before = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("未找到会话：$sid")
+        val clearing = goal != null && goal.isBlank()
+        if (clearing && status != null) {
+            return ToolResult.Error("清除目标（goal 传空串）时不能同时传 goal_status")
+        }
+        if (goal == null && before.goal.isNullOrBlank()) {
+            return ToolResult.Error("该会话未设定目标，请先传 goal 设定目标再改状态")
+        }
+        if (goal != null) {
+            if (clearing) {
+                sessionUseCase.setGoal(sid, null, 0, 0)
+            } else {
+                sessionUseCase.setGoal(
+                    sid, goal.trim(), before.totalInputTokens, before.totalOutputTokens
+                )
+            }
+        }
+        if (status != null) sessionUseCase.updateGoalStatus(sid, status)
+        val session = sessionUseCase.getSessionById(sid)
+            ?: return ToolResult.Error("会话目标写入失败，会话已不存在：$sid")
+        val expectedGoal = when {
+            goal == null -> before.goal
+            clearing -> null
+            else -> goal.trim()
+        }
+        val expectedStatus = when {
+            status != null -> status
+            clearing -> null
+            goal != null -> GoalStatus.ACTIVE
+            else -> before.goalStatus
+        }
+        if (session.goal != expectedGoal || session.goalStatus != expectedStatus) {
+            return ToolResult.Error(
+                "会话目标写入后回读不一致：$sid" +
+                    "（当前 goal=${session.goal}，goalStatus=${session.goalStatus?.name}）"
+            )
+        }
+        return ToolResult.Success(buildJsonObject {
+            put("sessionId", sid)
+            put("title", session.title)
+            put("goal", nullableJson(session.goal))
+            put("goalStatus", nullableJson(session.goalStatus?.name))
+            put(
+                "message",
+                when {
+                    clearing -> "会话目标已清除"
+                    goal != null && status != null ->
+                        "会话目标已设定，状态为 ${session.goalStatus?.name}"
+                    goal != null -> "会话目标已设定（ACTIVE）"
+                    else -> "会话目标状态已改为 ${session.goalStatus?.name}"
+                }
+            )
+        })
+    }
+
     private suspend fun updateProvider(args: Map<String, JsonElement>): ToolResult {
         val id = args.stringArg("provider_id")
             ?: return ToolResult.Error("update_provider 缺少 provider_id")
@@ -3373,6 +3884,12 @@ class AppControlTool @Inject constructor(
 
     private fun Map<String, JsonElement>.boolArg(key: String): Boolean? =
         (this[key] as? JsonPrimitive)?.booleanOrNull ?: (this[key] as? JsonPrimitive)?.contentOrNull?.let(::parseBool)
+
+    /** 传了但不是布尔值时报错，不静默当缺失（unbind/pinned 这类开关写错不能猜）。 */
+    private fun Map<String, JsonElement>.boolArgStrict(key: String): Boolean? {
+        if (key !in this) return null
+        return boolArg(key) ?: throw IllegalArgumentException("$key 必须是布尔值（true/false）")
+    }
 
     private fun parseBool(value: String): Boolean? = when (value.trim().lowercase()) {
         "true", "1", "yes", "on", "开启", "是" -> true

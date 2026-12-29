@@ -128,14 +128,14 @@ internal fun SettingsMenu(
             }
         )
     )
-    // 分词 AND 匹配后按相关度降序，同标题+说明去重，封顶展示（总数在结果头标注）
+    // 分词 AND 匹配后按相关度降序，同标题+说明+聚焦行去重（同名不同跳转目标不误合并），封顶展示（总数在结果头标注）
     val searchTokens = SettingsSearchItem.tokenize(normalizedQuery)
     val rankedResults = if (searchTokens.isEmpty()) emptyList()
     else searchItems
         .mapNotNull { item -> item.score(searchTokens).takeIf { it > 0 }?.let { item to it } }
         .sortedByDescending { it.second }
         .map { it.first }
-        .distinctBy { it.title to it.subtitle }
+        .distinctBy { Triple(it.title, it.subtitle, it.focusTitle) }
     val searchResults = rankedResults.take(MAX_SEARCH_RESULTS)
     Column(
         modifier = Modifier
@@ -167,11 +167,7 @@ internal fun SettingsMenu(
         )
         if (normalizedQuery.isNotEmpty()) {
             SettingsGroupHeader(
-                text = if (rankedResults.size > searchResults.size) {
-                    "${stringResource(R.string.settings_search_results)} · ${rankedResults.size}"
-                } else {
-                    stringResource(R.string.settings_search_results)
-                }
+                text = "${stringResource(R.string.settings_search_results)} · ${rankedResults.size}"
             )
             if (searchResults.isEmpty()) {
                 Text(
@@ -529,5 +525,5 @@ private fun PluginSettingsRows(
     }
 }
 
-/** 设置搜索结果展示上限：单字等宽泛查询不无限刷屏，超出在结果头标注总数。 */
-private const val MAX_SEARCH_RESULTS = 60
+/** 设置搜索结果展示上限：目录条目五百余条，提高到 500 让宽泛查询也能翻到全部命中，总数在结果头标注。 */
+private const val MAX_SEARCH_RESULTS = 500
