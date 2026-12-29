@@ -269,7 +269,7 @@ android {
             excludes += "/sshj.properties"
             excludes += "/kotlin-tooling-metadata.json"
             excludes += "/DebugProbesKt.bin"
-            // bcprov-jdk18on 1.78.1 与 jspecify 都带该 multi-release OSGi 元数据文件，打包路径冲突；
+            // bcprov-jdk18on 与 jspecify 都带该 multi-release OSGi 元数据文件，打包路径冲突；
             // 仅是 OSGi MANIFEST，排除即可。
             excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
@@ -382,8 +382,10 @@ dependencies {
     implementation("com.hierynomus:sshj:0.38.0")
     // BouncyCastle：sshj 0.38.0 用 X25519 密钥交换，Android 自带裁剪版 BC 不含该算法，
     // 需显式引入完整版并注册替换（见 AIEditorApp.registerBouncyCastle）。
-    // 1.75 命中 CVE-2024-30172（Ed25519 验证死循环 DoS），1.78 起修复；取与 sshj 0.39.0 对齐的 1.78.1。
-    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    // 1.75 命中 CVE-2024-30172（Ed25519 验证死循环 DoS），1.78 起修复。
+    // 版本与 libadb-android 传递的 BouncyCastle 对齐到 1.81（见下方无线调试自连处）：
+    // 全工程只保留 jdk18on 一套 BC，避免同类重复。
+    implementation("org.bouncycastle:bcprov-jdk18on:1.81")
     implementation("commons-net:commons-net:3.10.0")
     implementation("org.apache.ftpserver:ftpserver-core:1.2.0")
     implementation("org.slf4j:slf4j-simple:2.0.9")
@@ -439,10 +441,18 @@ dependencies {
 
     // 无线调试自连：libadb-android 做 ADB 配对（SPAKE2+TLS）/连接/mDNS 发现，
     // Conscrypt 提供配对握手要的 TLS 导出密钥，BCPKIX 生成自签证书
-    // （与已有 bcprov 同版 1.78.1）。
-    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    // （与已有 bcprov 同版 1.81）。
+    // libadb 传递依赖的是 bcprov/bcpkix/bcutil 的 -jdk15to18 变体，与本工程显式引入的
+    // -jdk18on 变体类名完全相同、只是 artifact 名不同，Gradle 无法自动去重，
+    // 打包报 Duplicate class。故排除 libadb 的 jdk15to18 三件套，统一走 jdk18on 1.81
+    // （与 libadb 传递的 BC 版本一致，不降级其编译所用版本）。
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1") {
+        exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+        exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
+        exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
+    }
     implementation("org.conscrypt:conscrypt-android:2.5.3")
-    implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("org.bouncycastle:bcpkix-jdk18on:1.81")
 
     // Core Android（1.17.0 起提供 NotificationCompat 的实时通知推广接口 setRequestPromotedOngoing）
     implementation("androidx.core:core:1.17.0")
