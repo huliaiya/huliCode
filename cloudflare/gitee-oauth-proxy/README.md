@@ -100,3 +100,4 @@ Gitee 一键授权不用再填 Secret；
 
 注意：`wrangler.toml` 里的 `GITEE_CLIENT_ID` 必须与 Secret 对应同一个 Gitee 应用，
 且该应用回调地址为 `http://127.0.0.1:53682/oauth/gitee/callback`。
+生产 D1 `hulicode-gitee-oauth` 已创建、已执行 `schema.sql` 并在 `wrangler.toml` 绑定 `DB`。
