@@ -6,10 +6,12 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * 「自动注入 git 凭证到远程服务器」开关的持久化，按服务器（IP+端口）隔离。
+ * 「自动注入 git 凭证到远程服务器」开关的持久化，按服务器（IP+端口+账号）隔离。
  *
- * 每台远程服务器独立记忆：开关状态与「是否已询问过」互不影响，避免用户对 A 服务器开启后，
- * 连 B 服务器时被同一状态误伤，也保证首次询问每台服务器只弹一次。
+ * 默认开启：远程 SSH 下 AI shell / 终端 / Git 操作开箱即可用已保存的 git 凭证，
+ * 无需先到凭证页手动开开关或等首次询问弹窗。用户在凭证页关掉后按服务器持久化
+ * 显式 false，之后连接/命令前都不再注入并清理远端残留；从未表态过的服务器
+ * （含旧版只写过 asked、没写过开关的）按默认开处理。
  *
  * 服务器键用 SHA-256 全长：旧版 MD5 前 8 位（32 位）生日碰撞概率不低，
  * 两台服务器撞键会把 A 的「自动注入凭证」开关串到 B，凭证被注入未批准的
@@ -46,7 +48,7 @@ class CredentialInjectSettingsRepository @Inject constructor(
         serverKeyFor(host, port, username)
 
     fun isAutoInjectEnabled(serverKey: String): Boolean =
-        prefs.getBoolean(KEY_AUTO_INJECT + serverKey, false)
+        prefs.getBoolean(KEY_AUTO_INJECT + serverKey, true)
 
     fun setAutoInject(serverKey: String, enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_INJECT + serverKey, enabled).apply()

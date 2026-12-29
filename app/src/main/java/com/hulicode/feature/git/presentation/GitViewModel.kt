@@ -419,9 +419,6 @@ class GitViewModel @Inject constructor(
                 }
                 val primary = remotes.firstOrNull { it.name == "origin" } ?: remotes.firstOrNull()
                 val branch = repository.currentBranch()
-                runCatching {
-                    remoteSshConnection.updateGitCredentialScope(primary?.ref?.platform?.id, primary?.ref?.host)
-                }
                 val shared = sid?.let { runCatching { sessionUseCase.countSessionsSharingRepo(bound, it) }.getOrDefault(0) } ?: 0
                 val commits = snap.graph.toGitCommits()
                 _state.update {
@@ -647,8 +644,8 @@ class GitViewModel @Inject constructor(
         _state.update { it.copy(showUnbindConfirm = false) }
         viewModelScope.launch {
             sessionUseCase.updateRepoBinding(sid, null)
-            runCatching { remoteSshConnection.removeGitCredentialConfig() }
-                .onFailure { FileLogger.w(TAG, "解绑仓库时清理远程注入凭据失败: ${it.message}") }
+            // 解绑仓库不撤销远程凭据注入：自动注入默认开、与单个仓库绑定
+            // 无关，撤销只发生在凭证页关开关或断开连接时。
             repository.setSessionRepoPath(null)
             _state.update {
                 it.copy(

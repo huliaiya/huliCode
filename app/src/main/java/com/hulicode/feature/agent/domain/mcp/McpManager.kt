@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.mcp
 
 import com.hulicode.core.net.GitHubTokenLookup
+import com.hulicode.core.net.isPrivateOrLoopbackHost
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ContainerProfileSafety
@@ -31,6 +32,17 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * MCP HTTP/SSE 端点是否为本机/局域网地址（字面判定，不解析 DNS）。
+ * 这类地址是用户在手机上添加的：只有手机能到达，远程 SSH 服务器与代理
+ * 服务器都连不到手机所在局域网，故连接必须由手机本地直连（见 connectOne
+ * 对私有端点钉 NO_PROXY），绝不经远程后端或代理转发。
+ */
+internal fun isPrivateMcpEndpoint(url: String?): Boolean {
+    val host = runCatching { java.net.URI(url.orEmpty()).host }.getOrNull() ?: return false
+    return isPrivateOrLoopbackHost(host)
+}
 
 data class McpServerStatus(
     val name: String,
@@ -146,7 +158,15 @@ class McpManager @Inject constructor(
             ""
         }
         val workspace = if (server.scope == McpScope.PROJECT) server.workspacePath else ""
-        return "${server.scope}|$workspace|$backend|${McpProjectTrust.fingerprint(server.cfg)}"
+        // stdio 进程的运行位置随后端形态变化：本地后端跑当前容器，远程 SSH /
+        // 远端插件后端跑默认本地容器。身份不含这一项时，切换后端后增量重载
+        // 会保留钉在旧容器上的进程（远程模式下仍占着当前容器、或反之）。
+        val stdioRuntime = when {
+            !server.cfg.isStdio -> ""
+            usesDefaultLocalContainer() -> "stdio-default-local"
+            else -> "stdio-current-local"
+        }
+        return "${server.scope}|$workspace|$backend|$stdioRuntime|${McpProjectTrust.fingerprint(server.cfg)}"
     }
 
     /**
@@ -216,6 +236,16 @@ class McpManager @Inject constructor(
             pluginContributions.activeServerConfigChanges
                 .drop(1)
                 .collect { reloadIfChanged() }
+        }
+        // 执行后端切换（本地容器 <-> 远程 SSH / 插件后端）：项目级 server 的
+        // 身份含后端实例、stdio 运行容器桶也随之变化，必须触发增量重载；
+        // 此前只靠工作区变化顺带触发，后端先切、工作区未变（或切回同名路径）
+        // 时项目级连接会继续钉在旧后端。全局/插件 HTTP 身份不变、连接保留，
+        // 局域网端点始终手机直连，不因切到远程 SSH 而改道。drop(1) 跳过首帧。
+        runCatching { executionModeHolder.activeBackend }.getOrNull()?.let { backendFlow ->
+            scope.launch {
+                backendFlow.drop(1).collect { reloadIfChanged() }
+            }
         }
         // 容器 profile 切换：stdio server 的进程跑在旧容器的 rootfs 上，必须重建才能用新容器；
         // HTTP server 不依赖容器，不受影响。drop(1) 跳过启动首帧（reload 已处理）。
@@ -370,6 +400,16 @@ class McpManager @Inject constructor(
                     throw IllegalArgumentException("MCP HTTP 端点仅支持 http/https：$url")
                 }
             }
+            // HTTP/SSE 始终由手机本地 OkHttp 发起，不经远程 SSH 后端执行：
+            // 局域网端点（192.168.x.x / .local / localhost 等）只有手机能
+            // 到达，再钉死 NO_PROXY 直连，绕开全局/专属代理（代理服务器
+            // 同样连不到手机局域网）。公网端点保持既有代理行为不变。
+            val httpClient = if (!cfg.isStdio && isPrivateMcpEndpoint(cfg.url)) {
+                FileLogger.i(TAG, "[${cfg.name}] 局域网 MCP 端点由手机本地直连（不经代理/远程服务器）")
+                okHttpClient.newBuilder().proxy(java.net.Proxy.NO_PROXY).build()
+            } else {
+                okHttpClient
+            }
             val transport = when {
                 cfg.isStdio -> {
                     // stdio server 跑在「运行时容器」上：本地模式用当前容器，远程 SSH 模式用默认容器。
@@ -378,15 +418,28 @@ class McpManager @Inject constructor(
                     containerEngine.notReadyHintFor(runtimeProfile)?.let {
                         throw IllegalStateException(it)
                     }
+                    // stdio 始终在手机本地容器运行（远程 SSH 模式用默认容器），
+                    // 不把命令发到远程服务器执行：手机添加的 server 及其要连的
+                    // 局域网地址只有手机能到达。项目级 server 仅在本地后端时
+                    // 绑定项目目录；远程模式下 projectPath 是服务器上的路径，
+                    // 绑进本地 proot 只会因源目录不存在而启动失败（或误绑手机
+                    // 上同名目录），故不绑定、与全局/插件 stdio 同样在容器
+                    // 默认目录运行。全局/插件 stdio 本就不绑工作区目录。
+                    val stdioProjectPath = projectPath.takeIf {
+                        server.scope == McpScope.PROJECT && !usesDefaultLocalContainer()
+                    }
+                    if (server.scope == McpScope.PROJECT && stdioProjectPath == null) {
+                        FileLogger.i(
+                            TAG,
+                            "[${cfg.name}] 远程模式项目级 stdio 在手机本地默认容器运行，不绑定远程项目目录"
+                        )
+                    }
                     StdioTransport(
                         serverName = cfg.name,
                         engine = containerEngine,
                         program = cfg.command!!,
                         programArgs = cfg.args,
-                        // 全局/插件 stdio 不绑当前工作区目录：切工作区后
-                        // 工作目录漂移会让相对路径/本地文件语义悄悄变化；
-                        // 只有项目级 server 在其项目目录运行。
-                        projectPath = projectPath.takeIf { server.scope == McpScope.PROJECT },
+                        projectPath = stdioProjectPath,
                         // MCP env 进宿主 proot 前清洗：LD_*/PROOT_*/PATH/HOME 等黑名单键丢弃，
                         // 否则被信任的项目级 MCP 可劫持 proot loader 在宿主侧执行。
                         extraEnv = ContainerProfileSafety.sanitizeEnv(cfg.env).also { safe ->
@@ -400,7 +453,7 @@ class McpManager @Inject constructor(
                 }
                 cfg.isSse -> HttpSseTransport(
                     endpoint = cfg.url.orEmpty(),
-                    client = okHttpClient,
+                    client = httpClient,
                     extraHeaders = cfg.headers,
                     authorizationProvider = {
                         oauthManager.cachedToken(cfg.name, cfg.url)
@@ -413,7 +466,7 @@ class McpManager @Inject constructor(
                 )
                 else -> StreamableHttpTransport(
                     endpoint = cfg.url.orEmpty(),
-                    client = okHttpClient,
+                    client = httpClient,
                     extraHeaders = cfg.headers,
                     authorizationProvider = {
                         oauthManager.cachedToken(cfg.name, cfg.url)

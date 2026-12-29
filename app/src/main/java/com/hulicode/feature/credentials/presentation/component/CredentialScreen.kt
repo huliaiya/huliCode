@@ -20,7 +20,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -171,22 +170,8 @@ fun CredentialScreen(
                             },
                             onFillFromCredential = {}
                         )
-                        if (state.isRemote) {
-                            Spacer(Modifier.height(Spacing.md))
-                            SettingsGroup {
-                                SettingsRow(
-                                    icon = FeatherIcons.Key,
-                                    title = stringResource(R.string.credential_auto_inject_title),
-                                    subtitle = stringResource(R.string.credential_auto_inject_scope_hint),
-                                    trailing = {
-                                        AppSwitch(
-                                            checked = state.autoInjectEnabled,
-                                            onCheckedChange = viewModel::setAutoInject
-                                        )
-                                    }
-                                )
-                            }
-                        }
+                        Spacer(Modifier.height(Spacing.md))
+                        AutoInjectSettingsGroup(state = state, onCheckedChange = viewModel::setAutoInject)
                     }
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize().imePadding(),
@@ -194,6 +179,11 @@ fun CredentialScreen(
                         contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg + LocalBottomBarClearance.current else FloatingTabBarClearance),
                         verticalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
+                        // 自动注入开关固定在凭证列表顶部：聊天页三点菜单进的
+                        // credentialsOnly 页此前只有署名页有开关，看起来像开关没了。
+                        item(key = "auto-inject") {
+                            AutoInjectSettingsGroup(state = state, onCheckedChange = viewModel::setAutoInject)
+                        }
                         item(key = "generic-header") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(modifier = Modifier.weight(1f)) {
@@ -367,21 +357,30 @@ fun CredentialScreen(
         }
     }
 
-    // 远程模式下首次进入该服务器：询问是否需要 hulicode 自动注入凭证
-    if (state.showAutoInjectPrompt) {
-        AlertDialog(
-            onDismissRequest = { viewModel.dismissAutoInjectPrompt(false) },
-            title = { Text(stringResource(R.string.credential_auto_inject_prompt_title)) },
-            text = { Text(stringResource(R.string.credential_auto_inject_prompt_body)) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.dismissAutoInjectPrompt(true) }) {
-                    Text(stringResource(R.string.credential_auto_inject_enable))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.dismissAutoInjectPrompt(false) }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
+}
+
+/**
+ * 「自动注入凭证」开关组：默认开启，远程 SSH 连接/命令前自动同步全部
+ * 已保存 Git 凭据；关掉按服务器记住并清理远端注入文件。未连远程时
+ * 仍显示但禁用，避免开关凭空消失让人以为功能没了。
+ */
+@Composable
+private fun AutoInjectSettingsGroup(
+    state: CredentialViewModel.UiState,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    SettingsGroup {
+        SettingsRow(
+            icon = FeatherIcons.Key,
+            title = stringResource(R.string.credential_auto_inject_title),
+            subtitle = stringResource(R.string.credential_auto_inject_scope_hint),
+            enabled = state.isRemote,
+            trailing = {
+                AppSwitch(
+                    checked = state.autoInjectEnabled,
+                    onCheckedChange = onCheckedChange,
+                    enabled = state.isRemote
+                )
             }
         )
     }

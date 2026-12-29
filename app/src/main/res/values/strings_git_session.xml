@@ -98,7 +98,7 @@
     <string name="credential_token_hint">粘贴访问令牌（保存后只显示末尾掩码）</string>
     <string name="credential_username_label">用户名</string>
     <string name="credential_platform_match_pick">选择用于 %1$s 的账号</string>
-    <string name="credential_auto_inject_scope_hint">仅同步当前仓库所属平台的凭据到远程服务器当前工作区，不包含其他平台令牌；解绑仓库或关闭开关时自动清理已注入的凭据</string>
+    <string name="credential_auto_inject_scope_hint">默认开启：连接远程 SSH 后自动同步全部已保存 Git 凭据，AI 命令、终端与 Git 操作任意目录可用；关闭后清理远端已注入凭据</string>
     <string name="credential_set_default">设为默认</string>
     <string name="credential_email_label">邮箱（可选）</string>
     <string name="git_session_workspace_unavailable">当前会话工作目录不可用</string>

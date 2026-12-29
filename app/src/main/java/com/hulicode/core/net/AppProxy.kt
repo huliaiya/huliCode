@@ -87,6 +87,11 @@ object AppProxy {
             providerRegistry?.findByUrl(host, uri.path)?.takeIf { it.valid }?.let { e ->
                 return listOf(proxyOf(SelectedProxy(e.type, e.host, e.port, e.username, e.password)))
             }
+            // 本机/局域网地址恒直连（provider 专属代理是显式配置，仍优先）：
+            // 手机添加的局域网 MCP / 自建服务只有手机能到达，送去全局代理
+            // 必然连不通；用户自定义 NO_PROXY 漏写私有段也不能改变这一点。
+            // 远程 SSH 模式下同理——连接由手机本地发起，不经远程服务器。
+            if (isPrivateOrLoopbackHost(host)) return listOf(Proxy.NO_PROXY)
             val cfg = config()
             if (!cfg.enabled || !cfg.valid) return listOf(Proxy.NO_PROXY)
             if (isNoProxy(host, uri.port, cfg.noProxy)) return listOf(Proxy.NO_PROXY)
@@ -199,7 +204,9 @@ object AppProxy {
     fun proxyEnv(context: Context): Map<String, String> {
         val cfg = readConfig(context)
         if (!cfg.enabled || !cfg.valid) return emptyMap()
-        val noProxy = cfg.noProxy.ifBlank { DEFAULT_NO_PROXY }
+        // 容器内进程（stdio MCP 子进程等）出站同样恒绕开局域网：
+        // 自定义 NO_PROXY 漏写私有段时，子进程连手机局域网地址会被送去代理。
+        val noProxy = mergePrivateNoProxy(cfg.noProxy)
         return when (cfg.type) {
             ProxyType.HTTP -> {
                 val proxyUrl = "http://${authority(cfg)}"

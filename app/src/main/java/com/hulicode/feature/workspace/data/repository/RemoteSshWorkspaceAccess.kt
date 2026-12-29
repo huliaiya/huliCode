@@ -81,13 +81,16 @@ internal class RemoteSshWorkspaceAccess(
         return false
     }
 
-    /** 按 SSH 配置把凭证注入配置上传到工作区目录（凭据列表由 execution 侧的凭据来源提供）。 */
+    /**
+     * 工作区激活时自动注入 git 凭据（默认开，用户关掉才不注入并清理
+     * 远端残留）：force 绕过失败冷却，作为明确的同步点重试。
+     * 开关判定在 execution 侧经凭据来源完成，这里不再预检——此前
+     * 预检通过后 upload 因无 host 范围被拒，同步静默失败。
+     */
     suspend fun syncCredentials(workspacePath: String, checkCurrent: suspend () -> Unit) {
-        val config = remoteSshConnection.config ?: return
-        val key = credentialInjectSettings.serverKey(config.host, config.port, config.username)
-        if (!credentialInjectSettings.isAutoInjectEnabled(key)) return
+        if (remoteSshConnection.config == null) return
         checkCurrent()
-        remoteSshConnection.uploadGitCredentialConfig(workspacePath)
+        remoteSshConnection.ensureGitCredentialsInjected(force = true)
     }
 
     /** exec 列出 remoteWorkspacePath 下的子目录作为工作区（不用 SFTP，避免 sshj Buffer bug）。 */

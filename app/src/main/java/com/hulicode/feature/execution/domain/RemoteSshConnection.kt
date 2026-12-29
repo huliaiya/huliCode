@@ -49,6 +49,9 @@ private const val TAG = "RemoteSshConnection"
 /** 空闲 SFTP 通道的回收阈值。channel 重建只要一个往返，宁短勿长。 */
 private const val SFTP_IDLE_TIMEOUT_MS = 30_000L
 
+/** 自动注入 git 凭据失败后的重试冷却，避免每条命令都打一轮 SFTP。 */
+private const val GIT_CREDENTIAL_RETRY_COOLDOWN_MS = 30_000L
+
 /**
  * 空闲通道巡检间隔。与空闲回收阈值同为 30s：通道实际空闲 30~60s 被回收，
  * 至少保留一条的语义不变；此前 5s 一扫只是空转唤醒。
@@ -235,20 +238,28 @@ class RemoteSshConnection @Inject constructor(
         private set
 
     /**
-     * 当前连接上已成功注入凭证的工作区根集合（真实路径）。
-     * 每条命令按自己的 CWD 选择匹配的 includeIf；没有匹配时不下发凭据。
-     * 断开连接时随连接状态清空；注入、撤销与前缀计算由 [RemoteGitCredentials] 经此字段读写。
+     * 当前连接上是否已成功注入 git 凭据。注入后本连接全部命令/终端
+     * 的环境前缀都带 credential helper（任意目录生效）；断开/撤销时
+     * 清空。注入、撤销与前缀计算由 [RemoteGitCredentials] 经此字段读写。
      */
     @Volatile
-    internal var gitCredentialWorkspaceRoots: Set<String> = emptySet()
+    internal var gitCredentialsInjected: Boolean = false
+
+    /** 上次自动注入尝试的连接代次与时刻（单调毫秒）：失败后冷却重试，避免每条命令都打 SFTP。 */
+    @Volatile
+    private var gitCredentialAttemptGeneration: Long = -1L
+
+    @Volatile
+    private var gitCredentialAttemptAtMs: Long = 0L
+
+    /** 已按「用户关掉自动注入」清理过远端残留的连接代次，避免每条命令重复删除。 */
+    @Volatile
+    private var gitCredentialOptOutCleanedGeneration: Long = -1L
 
     /** 内置资源释放与远程原子写，见 [RemoteFileWriter]。 */
     private val fileWriter = RemoteFileWriter(this)
 
     /** Git 凭据的注入、撤销与命令环境前缀，见 [RemoteGitCredentials]。 */
-    private var gitCredentialPlatformFilter: String? = null
-    private var gitCredentialHostFilter: String? = null
-
     private val gitCredentials = RemoteGitCredentials(this, containerInstaller, fileWriter, credentialSource)
 
     suspend fun connect(config: RemoteConnectionConfig) = mutex.withLock {
@@ -367,7 +378,7 @@ class RemoteSshConnection @Inject constructor(
         // 此前只清本地记录，令牌（仅混淆编码）长期驻留在服务器上，
         // 断开后仍可被服务器上任意进程解码使用。连接已死时跳过（删不掉
         // 也不能卡住断开流程），超时同样放弃并记录。
-        if (hadClient && gitCredentialWorkspaceRoots.isNotEmpty() && isConnected()) {
+        if (hadClient && gitCredentialsInjected && isConnected()) {
             val removed = withTimeoutOrNull(5_000L) {
                 runCatching { gitCredentials.remove() }.getOrDefault(false)
             }
@@ -387,7 +398,7 @@ class RemoteSshConnection @Inject constructor(
         runCatching { sshClient?.disconnect() }
         sshClient = null
         remoteHome = null
-        gitCredentialWorkspaceRoots = emptySet()
+        gitCredentialsInjected = false
         _connectionState.value = ConnectionState.DISCONNECTED
         if (hadClient) {
             // 仅存在过真实连接时才记录；首次 connect 的清理不算一次「断开」
@@ -1024,35 +1035,53 @@ class RemoteSshConnection @Inject constructor(
     ) = fileWriter.uploadBuiltinFiles(destSubdir, files, executable, overwrite)
 
     /**
-     * 把 App 的 git 凭据注入远程服务器（仅当用户开启「自动注入」时调用）：
-     * 写 `~/.hulicode/git-credentials`（store 格式）+ `~/.hulicode/gitconfig.credential`。
-     * 凭据列表由 [SshCredentialSource] 提供（每 host 一条）。
+     * 把 App 的 git 凭据注入远程服务器：写 `~/.hulicode/git-credentials`
+     * （权限 600）+ helper（700）+ `gitconfig.credential`。凭据列表由
+     * [SshCredentialSource] 提供（每 host 一条）；[host] 为空时全量同步。
      *
-     * 生效机制：[RemoteSshEngine] 执行命令时用 `GIT_CONFIG_*` 环境变量指向 credential 文件，
-     * 并经 `includeIf "gitdir:<工作区根>/"` 限定只有工作区根目录下的仓库才加载 store helper。
-     * 不接管 `GIT_CONFIG_GLOBAL`——服务器用户自己的全局配置（署名、代理等）照常生效，
-     * App 里的 `git config --global` 也仍写用户自己的配置，不会被后续注入覆盖。
+     * 生效机制：[RemoteSshEngine] / 终端执行命令时用 `GIT_CONFIG_*`
+     * 环境变量 include credential 文件，本连接任意目录的仓库都生效。
+     * 不接管 `GIT_CONFIG_GLOBAL`、不写服务器全局配置——用户自己的
+     * 署名、代理、helper 照常；断开/关开关时删除远端注入文件。
      *
-     * @param workspaceRoot 远程工作区根路径（AI 的 ~/workspace 映射目录），限定注入范围。
+     * @param workspaceRoot 旧调用兼容参数，不再限定注入范围。
      */
     suspend fun uploadGitCredentialConfig(
-        workspaceRoot: String,
+        workspaceRoot: String = "",
         platformId: String? = null,
         host: String? = null
-    ): Boolean {
-        if (platformId != null || host != null) {
-            gitCredentialPlatformFilter = platformId
-            gitCredentialHostFilter = host
-        }
-        val effectivePlatform = platformId ?: gitCredentialPlatformFilter
-        val effectiveHost = host ?: gitCredentialHostFilter
-        return gitCredentials.upload(workspaceRoot, effectivePlatform, effectiveHost)
-    }
+    ): Boolean = gitCredentials.upload(workspaceRoot, platformId, host)
 
-    /** 记录当前会话仓库所属平台/主机，供工作区重连时按同一范围注入凭据。 */
-    fun updateGitCredentialScope(platformId: String?, host: String?) {
-        gitCredentialPlatformFilter = platformId
-        gitCredentialHostFilter = host
+    /**
+     * 连接后 / 命令前自动注入（默认开）：已注入直接返回；用户按服务器
+     * 关掉时清理远端残留（每代次一次）后返回。失败不抛错、不挡命令，
+     * 冷却 [GIT_CREDENTIAL_RETRY_COOLDOWN_MS] 后下一条命令再重试；
+     * [force] 时绕过冷却（工作区激活、凭据页打开等明确同步点）。
+     */
+    suspend fun ensureGitCredentialsInjected(force: Boolean = false) {
+        val cfg = config ?: return
+        if (!isConnected() || gitCredentialsInjected) return
+        val generation = connectionGeneration
+        val nowMs = System.nanoTime() / 1_000_000
+        if (!force && gitCredentialAttemptGeneration == generation &&
+            nowMs - gitCredentialAttemptAtMs < GIT_CREDENTIAL_RETRY_COOLDOWN_MS
+        ) {
+            return
+        }
+        gitCredentialAttemptGeneration = generation
+        gitCredentialAttemptAtMs = nowMs
+        val enabled = runCatching {
+            credentialSource.shouldAutoInject(cfg.host, cfg.port, cfg.username)
+        }.getOrDefault(true)
+        if (!enabled) {
+            if (gitCredentialOptOutCleanedGeneration != generation) {
+                gitCredentialOptOutCleanedGeneration = generation
+                runCatching { gitCredentials.remove() }
+            }
+            return
+        }
+        runCatching { gitCredentials.upload("") }
+            .onFailure { FileLogger.w(TAG, "自动注入 git 凭据失败，稍后重试: ${it.message}") }
     }
 
     /**
@@ -1063,11 +1092,9 @@ class RemoteSshConnection @Inject constructor(
     suspend fun removeGitCredentialConfig(): Boolean = gitCredentials.remove()
 
     /**
-     * 返回当前远程命令/交互终端都要继承的 Git 凭据配置环境。
-     * 空字符串表示没有成功注入配置，调用方应保持服务器原有 Git 环境不变。
-     *
-     * [workspacePath] 非空时只在该路径属于已注入许可的工作区根（根目录或其子目录）时返回前缀；
-     * 其他工作区不继承凭据，避免后台任务跨项目携带 token。默认（null）保留旧调用语义。
+     * 返回当前远程命令/交互终端都要继承的 Git 凭据配置环境（含无条件
+     * 安全钉死）。已注入凭据时任意 [workspacePath] 都带 credential
+     * helper；未注入/已撤销时只剩安全钉死，不带凭据键。
      */
     internal fun gitCredentialEnvironmentPrefix(workspacePath: String? = null): String =
         gitCredentials.environmentPrefix(workspacePath)

@@ -27,7 +27,6 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.GitPlatformIcon
-import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.feature.git.domain.model.GitPlatform
 import compose.icons.FeatherIcons
@@ -46,7 +45,9 @@ internal fun CredentialAddSheet(
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
-        containerColor = MaterialTheme.colorScheme.surface
+        // 弹层面色全不透明：玻璃主题下 surface 可能半透明，下层页面
+        // 分隔线/文字会透上来，在 GitHub 行上形成一条横线。
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
     ) {
         Column(
             modifier = Modifier
@@ -67,9 +68,11 @@ internal fun CredentialAddSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            SettingsGroup {
-                GitPlatform.entries.forEachIndexed { index, platform ->
-                    if (index > 0) SettingsDivider()
+            // frostedOverlay：弹层内走磨砂不透明档，不采样下层背景，
+            // 避免玻璃卡高光/透字在首行（GitHub）上压出横线；
+            // 行间不再画分隔线，靠行内边距区分。
+            SettingsGroup(frostedOverlay = true) {
+                GitPlatform.entries.forEach { platform ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

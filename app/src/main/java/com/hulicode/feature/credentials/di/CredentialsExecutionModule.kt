@@ -23,11 +23,35 @@ import javax.inject.Singleton
 @Singleton
 class RepositorySshCredentialSource @Inject constructor(
     private val repository: CredentialRepository,
-    private val oauthRefresher: OAuthTokenRefresher
+    private val oauthRefresher: OAuthTokenRefresher,
+    private val injectSettings: CredentialInjectSettingsRepository
 ) : SshCredentialSource {
 
-    /** 不再提供全量凭据：远程注入必须有明确 host 范围，禁止整库上传。 */
-    override suspend fun gitCredentials(): List<SshGitCredential> = emptyList()
+    override suspend fun shouldAutoInject(host: String, port: Int, username: String): Boolean =
+        injectSettings.isAutoInjectEnabled(injectSettings.serverKey(host, port, username))
+
+    /**
+     * 全部已保存的 HTTPS Git 凭证，每 host（含非默认端口）确定性取一条
+     * （同 host 多账号按 username 排序取首，其余令牌不上传远程）。
+     * 远程任意仓库 git push/clone 都能命中，不再只注入当前仓库所属平台。
+     */
+    override suspend fun gitCredentials(): List<SshGitCredential> {
+        val byHost = repository.getAll().first()
+            .filter { cred ->
+                cred.token.isNotBlank() &&
+                    cred.authType != com.hulicode.feature.credentials.domain.model.GitCredentialAuthType.SSH
+            }
+            .groupBy { it.hostKey }
+            .values
+            .mapNotNull { sameHost -> sameHost.sortedBy { it.username.lowercase() }.firstOrNull() }
+            .sortedBy { it.hostKey }
+        return byHost.mapNotNull { cred ->
+            val refreshed = oauthRefresher.refreshIfExpired(cred)
+            refreshed.token.takeIf { it.isNotBlank() }?.let { token ->
+                SshGitCredential(host = refreshed.hostKey, username = refreshed.username, token = token)
+            }
+        }
+    }
 
     override suspend fun gitCredentialsFor(platformId: String?, host: String?): List<SshGitCredential> {
         // host 形如 host 或 host:port：端口参与精确匹配，平台给定也须一致；

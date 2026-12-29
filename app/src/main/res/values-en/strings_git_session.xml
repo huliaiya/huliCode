@@ -98,7 +98,7 @@
     <string name="credential_token_hint">Paste access token (only masked suffix is shown after saving)</string>
     <string name="credential_username_label">Username</string>
     <string name="credential_platform_match_pick">Choose account for %1$s</string>
-    <string name="credential_auto_inject_scope_hint">Only syncs credentials of the current repository\'s platform to the remote workspace. Other platform tokens are not included. Injected credentials are cleaned up when unbinding or turning off</string>
+    <string name="credential_auto_inject_scope_hint">On by default: after connecting over SSH, all saved Git credentials sync automatically for AI commands, terminal and Git operations in any directory. Turning off removes injected credentials from the server</string>
     <string name="credential_set_default">Set as default</string>
     <string name="credential_email_label">Email (optional)</string>
     <string name="git_session_workspace_unavailable">Session workspace is unavailable</string>

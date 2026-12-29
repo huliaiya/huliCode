@@ -313,12 +313,17 @@ class RemoteSshEngine @Inject constructor(
 
     override suspend fun ensureInstalled() = connectMutex.withLock {
         if (connection.isConnected()) {
+            // 命令前自动注入 git 凭据（默认开）：工作区激活同步漏掉/
+            // 重连后未同步时在这里兜底，AI shell git push 不再报
+            // could not read Username。已注入时零开销直接返回。
+            connection.ensureGitCredentialsInjected()
             _initProgress.value = ContainerInitState.Ready
             return@withLock
         }
         _initProgress.value = ContainerInitState.InstallingPackages(line = "正在连接 SSH 服务器…")
         try {
             connection.connect()
+            connection.ensureGitCredentialsInjected()
             _initProgress.value = ContainerInitState.Ready
         } catch (e: Exception) {
             FileLogger.e(TAG, "SSH 连接失败", e)
@@ -340,12 +345,12 @@ class RemoteSshEngine @Inject constructor(
     }
 
     /**
-     * 凭证经 GIT_CONFIG_* 环境变量按命令注入，includeIf 限定到工作区根。
+     * 凭证经 GIT_CONFIG_* 环境变量按命令注入，任意目录生效。
      *
      * 不用 GIT_CONFIG_GLOBAL 接管全局配置：那会把 App 生成的文件当成唯一全局配置，
      * `git config --global`（署名、代理等）也写进该文件，注入时整份重写就会丢失；
      * 同时读不到 ~/.config/git/config 与系统级配置。环境变量只影响当前 git 进程，
-     * 用户自己的全局配置照常生效。未注入时返回空串，命令完全走用户自己的 git 配置。
+     * 用户自己的全局配置照常生效。未注入时只剩安全钉死，不带凭据键。
      */
     private fun gitCredentialEnvPrefix(projectPath: String?): String =
         connection.gitCredentialEnvironmentPrefix(projectPath)

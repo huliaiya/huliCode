@@ -271,6 +271,11 @@ class CredentialViewModel @Inject constructor(
     init {
         refreshIdentity()
         refreshAutoInjectState()
+        // 连接状态变化时刷新开关：进页面时 SSH 可能还没连上/没配置，
+        // 此前只在 init 与进页面时读一次，开关会一直按本地模式隐藏/禁用。
+        viewModelScope.launch {
+            remoteSshConnection.connectionState.collectLatest { refreshAutoInjectState() }
+        }
         viewModelScope.launch {
             activeSessionStore.current
                 .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(null) else sessionUseCase.observeSession(id) }
@@ -436,14 +441,18 @@ class CredentialViewModel @Inject constructor(
         return injectSettings.serverKey(cfg.host, cfg.port, cfg.username)
     }
 
-    /** 按当前服务器刷新开关状态与「是否首次询问」。进入凭据页/连接变化时调用。 */
+    /**
+     * 按当前服务器刷新开关状态。进入凭据页/连接变化时调用。
+     * 默认开启且不再弹首次询问：开关只反映用户是否显式关过；
+     * 无远程配置时也按默认开显示（开关禁用，见 CredentialScreen）。
+     */
     fun refreshAutoInjectState() {
         val key = currentServerKey()
         _extra.update {
             it.copy(
                 isRemote = key != null,
-                autoInjectEnabled = key?.let { k -> injectSettings.isAutoInjectEnabled(k) } ?: false,
-                showAutoInjectPrompt = key?.let { k -> !injectSettings.hasAsked(k) } ?: false
+                autoInjectEnabled = key?.let { k -> injectSettings.isAutoInjectEnabled(k) } ?: true,
+                showAutoInjectPrompt = false
             )
         }
     }
@@ -475,31 +484,27 @@ class CredentialViewModel @Inject constructor(
         }
     }
 
-    /** 注入/撤销并落盘结果 + 刷新开关状态；调用方需持有 [autoInjectMutex]。 */
+    /**
+     * 注入/撤销并落盘用户选择 + 刷新开关状态；调用方需持有 [autoInjectMutex]。
+     * 只落盘用户选择本身：注入瞬时失败（断网/SFTP 抖动）不把开关写成关，
+     * 否则一次失败就永久退出自动注入；下次连接/命令前会自动重试。
+     */
     private suspend fun applyAutoInjectLocked(key: String, enabled: Boolean) {
+        injectSettings.setAutoInject(key, enabled)
+        injectSettings.markAsked(key)
         val applied = applyInjection(enabled)
-        injectSettings.setAutoInject(key, enabled && applied)
         if (enabled && !applied) {
             toast(context.getString(R.string.credential_toast_auto_inject_failed))
         }
         refreshAutoInjectState()
     }
 
-    /** 开启时上传远程注入配置（只含当前仓库平台的凭据 + includeIf 限定的 gitconfig），关闭时撤销。 */
+    /** 开启时全量同步全部已保存 Git 凭据到远程，关闭时撤销远端注入文件。 */
     private suspend fun applyInjection(enabled: Boolean): Boolean {
         if (!enabled) {
             return remoteSshConnection.removeGitCredentialConfig()
         }
-        val workspaceRoot = workspaceRepository.currentPath()
-            .takeIf { it.isNotBlank() && it != "/" }
-            ?: remoteSshConnection.config?.remoteWorkspacePath.orEmpty()
-        val repoUrl = runCatching { gitRepository.getRemoteUrl("origin") }.getOrDefault("")
-        val ref = GitRemoteUrlParser.parse(repoUrl)
-        return remoteSshConnection.uploadGitCredentialConfig(
-            workspaceRoot = workspaceRoot,
-            platformId = ref?.platform?.id,
-            host = ref?.hostKey
-        )
+        return remoteSshConnection.uploadGitCredentialConfig()
     }
 
     /** 凭据增删后若当前服务器已开启注入，重新同步到远程。 */

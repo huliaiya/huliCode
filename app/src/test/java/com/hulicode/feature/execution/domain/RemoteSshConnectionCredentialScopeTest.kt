@@ -6,7 +6,7 @@ import org.junit.Test
 
 class RemoteSshConnectionCredentialScopeTest {
 
-    private fun connection(roots: Set<String>, home: String): RemoteSshConnection {
+    private fun connection(injected: Boolean, home: String): RemoteSshConnection {
         val connection = RemoteSshConnection(
             mockk(relaxed = true),
             mockk(relaxed = true),
@@ -16,7 +16,7 @@ class RemoteSshConnectionCredentialScopeTest {
             mockk(relaxed = true),
             mockk(relaxed = true)
         )
-        setPrivate(connection, "gitCredentialWorkspaceRoots", roots)
+        setPrivate(connection, "gitCredentialsInjected", injected)
         setPrivate(connection, "remoteHome", home)
         return connection
     }
@@ -29,48 +29,43 @@ class RemoteSshConnectionCredentialScopeTest {
     }
 
     @Test
-    fun explicitWorkspaceOnlyInheritsCredentialForMatchingInjectedRoot() {
-        val connection = connection(setOf("/srv/a", "/srv/b"), "/home/user")
+    fun injectedCredentialAppliesInAnyDirectory() {
+        val connection = connection(injected = true, home = "/home/user")
 
-        val scoped = connection.gitCredentialEnvironmentPrefix("/srv/a/src")
-        assertTrue(scoped.contains("GIT_CONFIG_COUNT=$((__hulicode_git_config_base + 18))"))
-        assertTrue(scoped.contains("gitdir:/srv/a/.path"))
-        assertTrue(scoped.contains("/home/user/.hulicode/gitconfig.credential"))
-        assertFalse(scoped.contains("/srv/b"))
+        // 自动注入默认开后任意目录都带凭据：不再限定工作区根，
+        // AI shell 在任意仓库 git push 都能命中 helper。
+        for (path in listOf("/srv/a/src", "/srv/b", "/srv/other", "/tmp/repo")) {
+            val prefix = connection.gitCredentialEnvironmentPrefix(path)
+            assertTrue(prefix.contains("GIT_CONFIG_COUNT=$((__hulicode_git_config_base + 18))"))
+            assertTrue(prefix.contains("include.path"))
+            assertTrue(prefix.contains("/home/user/.hulicode/gitconfig.credential"))
+            assertFalse(prefix.contains("gitdir:"))
+        }
         // 不无条件覆盖用户已有 GIT_CONFIG_*：已有计数先消毒、键追加其后。
-        assertTrue(scoped.contains("case \"\${GIT_CONFIG_COUNT:-}\""))
-        assertTrue(scoped.contains("GIT_CONFIG_KEY_$((__hulicode_git_config_base + 0))"))
-
-        val root = connection.gitCredentialEnvironmentPrefix("/srv/b")
-        assertTrue(root.contains("gitdir:/srv/b/.path"))
-        assertTrue(root.contains("GIT_CONFIG_COUNT=$((__hulicode_git_config_base + 18))"))
-
-        // 范围外不带凭据，但安全钉死（log.showSignature/gpg 程序/
-        // GIT_PAGER）无条件注入，防自动放行 git 被仓库 config 执行。
-        val other = connection.gitCredentialEnvironmentPrefix("/srv/other")
-        assertFalse(other.contains("gitconfig.credential"))
-        assertFalse(other.contains("credential.helper"))
-        assertTrue(other.contains("log.showSignature"))
-        assertTrue(other.contains("gpg.program"))
-        assertTrue(other.contains("GIT_PAGER=cat"))
+        val prefix = connection.gitCredentialEnvironmentPrefix("/srv/a/src")
+        assertTrue(prefix.contains("case \"\${GIT_CONFIG_COUNT:-}\""))
+        assertTrue(prefix.contains("GIT_CONFIG_KEY_$((__hulicode_git_config_base + 0))"))
+        // 安全钉死仍在。
+        assertTrue(prefix.contains("log.showSignature"))
+        assertTrue(prefix.contains("gpg.program"))
+        assertTrue(prefix.contains("GIT_PAGER=cat"))
     }
 
     @Test
-    fun absentWorkspaceArgumentKeepsAllSuccessfullyInjectedRoots() {
-        val connection = connection(setOf("/srv/a", "/srv/b"), "/home/user")
+    fun absentWorkspaceArgumentAlsoCarriesCredential() {
+        val connection = connection(injected = true, home = "/home/user")
 
         val prefix = connection.gitCredentialEnvironmentPrefix()
 
-        assertTrue(prefix.contains("GIT_CONFIG_COUNT=$((__hulicode_git_config_base + 19))"))
-        assertTrue(prefix.contains("gitdir:/srv/a/.path"))
-        assertTrue(prefix.contains("gitdir:/srv/b/.path"))
+        assertTrue(prefix.contains("GIT_CONFIG_COUNT=$((__hulicode_git_config_base + 18))"))
+        assertTrue(prefix.contains("/home/user/.hulicode/gitconfig.credential"))
     }
 
     @Test
-    fun noInjectedRootsProducesNoCredentialEnvironment() {
-        val connection = connection(emptySet(), "/home/user")
+    fun notInjectedProducesNoCredentialEnvironment() {
+        val connection = connection(injected = false, home = "/home/user")
 
-        // 无凭据注入时不带 credential 键，但安全钉死仍在。
+        // 未注入/已撤销时不带 credential 键，但安全钉死仍在。
         val prefix = connection.gitCredentialEnvironmentPrefix()
         assertFalse(prefix.contains("credential.helper"))
         assertFalse(prefix.contains("gitconfig.credential"))

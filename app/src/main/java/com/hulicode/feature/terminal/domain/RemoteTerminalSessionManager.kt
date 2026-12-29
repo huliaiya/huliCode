@@ -246,8 +246,9 @@ class RemoteTerminalSessionManager @Inject constructor(
         termSession.setRawOutputListener { _, data, length ->
             outputChannel.trySend(data.copyOf(length))
         }
-        // shell 登录后默认在 home：先继承当前固定工作区的 Git 凭据配置环境，再 cd 到该实际路径；
+        // shell 登录后默认在 home：先自动注入 Git 凭据（默认开）并继承其配置环境，再 cd 到该实际路径；
         // cd 失败立即退出，绝不回退 ~/workspace 或继续执行后续命令。
+        connection.ensureGitCredentialsInjected()
         val envPrefix = connection.gitCredentialEnvironmentPrefix(workspacePath)
         termSession.write(buildRemoteShellInit(workspacePath, command, envPrefix, notify, exitOnFinish, exitNonce.orEmpty()))
         val tab = TerminalTab(
