@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -55,7 +56,6 @@ import com.hulicode.core.ui.drawerContainerColor
 import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.liquidGlassSurface
 import com.hulicode.core.ui.SelectionActionDangerButton
-import com.hulicode.core.ui.rememberImeBottomInset
 import com.hulicode.core.ui.rememberSaveableListSelectionState
 import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
@@ -235,7 +235,9 @@ fun ChatDrawerContent(
         if (selectedTab != 0 && selection.isActive) selection.exit()
     }
 
-    val imeInset = rememberImeBottomInset()
+    // 抽屉不跟随键盘：搜索框在顶部，键盘弹出时只覆盖下半部，
+    // 底部「AI 群聊/浏览器/设置」菜单固定在屏幕底部，不随 IME 上弹，
+    // 会话列表高度也不被键盘压缩。底距只保留导航栏 inset。
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -270,8 +272,11 @@ fun ChatDrawerContent(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Top
                 )
             )
+            .windowInsetsPadding(
+                WindowInsets.navigationBars.only(WindowInsetsSides.Bottom)
+            )
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = imeInset + Spacing.xl),
+            .padding(bottom = Spacing.xl),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         // 顶部 Tab 切换
