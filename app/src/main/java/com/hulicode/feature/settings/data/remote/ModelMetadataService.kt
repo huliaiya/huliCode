@@ -183,7 +183,23 @@ class ModelMetadataService @Inject constructor(
     }
 
     /** 目录中匹配不到模型时的兜底：统一视为文本模型，128k 输入 / 64k 输出。 */
-    private fun default(type: ProviderType, modelId: String): ModelMetadata = ModelMetadata(
+    private fun default(type: ProviderType, modelId: String): ModelMetadata {
+        // 内置免费模型：上下文 1M 写死在预设里，目录匹配不到时也不能回落 128k。
+        if (modelId.trim().equals("huli-free", ignoreCase = true)) {
+            return ModelMetadata(
+                id = modelId,
+                providerId = "hulicode",
+                displayName = "免费模型",
+                contextTokens = 1_000_000,
+                inputTokens = 1_000_000,
+                outputTokens = DEFAULT_OUTPUT_TOKENS,
+                supportsTools = true,
+                supportsVision = false,
+                supportsReasoning = false,
+                source = ModelMetadata.Source.INFERRED
+            )
+        }
+        return ModelMetadata(
         id = modelId,
         providerId = type.name.lowercase(),
         displayName = modelId,
@@ -194,7 +210,8 @@ class ModelMetadataService @Inject constructor(
         supportsVision = false,
         supportsReasoning = false,
         source = ModelMetadata.Source.INFERRED
-    )
+        )
+    }
 
     companion object {
         /** reasoning_options 数组（统一成 JsonObject 列表，非数组/空返回空表）。 */

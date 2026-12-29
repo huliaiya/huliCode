@@ -47,7 +47,8 @@ class ProviderInstanceFactory @Inject constructor(
     private val modelMetadataService: ModelMetadataSource,
     private val generalSettingsRepository: AgentRuntimeSettings,
     private val requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter,
-    private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default
+    private val loopPreferences: ReasoningLoopPreferences = ReasoningLoopPreferences.Default,
+    private val freeModelQuota: FreeModelDailyQuota
 ) : ProviderFactory {
 
     override suspend fun create(config: AIProviderConfig, scopeId: String?): AIProvider {
@@ -64,6 +65,7 @@ class ProviderInstanceFactory @Inject constructor(
             ProviderType.GEMINI -> GeminiAdapter(geminiApi)
             else -> OpenAIAdapter(openAIApi, okHttpClient, webSocketClient).also {
                 it.chatCacheKeyEnabled = resolved.openaiChatCacheKey
+                it.freeModelQuota = freeModelQuota
                 it.thinkingStyle = profile?.thinkingStyle ?: ProviderThinkingStyle.NONE
             }
         }

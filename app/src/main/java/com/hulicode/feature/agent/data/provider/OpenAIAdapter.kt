@@ -118,6 +118,9 @@ class OpenAIAdapter @Inject constructor(
      */
     var chatCacheKeyEnabled: Boolean = false
 
+    /** 内置免费模型每日次数硬限制（工厂注入）；非免费网关调用时内部直接放行。 */
+    var freeModelQuota: FreeModelDailyQuota? = null
+
     /** 自定义请求头：占位符替换后写出，完全覆盖同名默认头。 */
     override var customHeaders: Map<String, String> = emptyMap()
 
@@ -192,8 +195,11 @@ class OpenAIAdapter @Inject constructor(
         tools: List<AgentTool>,
         reasoningEffort: String?,
         fastMode: Boolean
-    ): AIResponse = withRequestPermit {
-        completeRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
+    ): AIResponse {
+        freeModelQuota?.consumeOrThrow(baseUrl, model)
+        return withRequestPermit {
+            completeRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
+        }
     }
 
     private suspend fun completeRequest(
@@ -398,6 +404,7 @@ class OpenAIAdapter @Inject constructor(
         fastMode: Boolean,
         httpContext: AgentHttpRequestContext?
     ): Flow<AIStreamChunk> = flow {
+        freeModelQuota?.consumeOrThrow(baseUrl, model)
         withRequestPermit(
             onQueued = { emit(AIStreamChunk.RequestQueued(it)) },
             onAdmitted = { emit(AIStreamChunk.RequestStarted) }

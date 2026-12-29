@@ -3,7 +3,8 @@ package com.hulicode.feature.agent.domain.provider.model
 /** 厂商私有的思考开关方言；NONE 表示不额外注入思考字段。 */
 enum class ProviderThinkingStyle { NONE, ZHIPU_BODY, ARK_BODY, DASHSCOPE_BODY }
 
-data class ProviderModelPreset(val model: String, val label: String)
+/** 预设模型；[contextTokens] 为已知上下文窗口（0 = 未知，走目录/默认识别）。 */
+data class ProviderModelPreset(val model: String, val label: String, val contextTokens: Int = 0)
 
 /** 供应商预设分组，用于可搜索分组列表。 */
 enum class ProviderGroup { FREE, DOMESTIC, INTERNATIONAL, AGGREGATOR, LOCAL }
