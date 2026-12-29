@@ -299,6 +299,9 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                                     // 直接给导入会话最高权限（与普通备份还原一致）。
                                     val (safeMode, safeModeBeforePlan) =
                                         BackupSecurity.downgradeAutoMode(dto.mode, dto.modeBeforePlan)
+                                    val boundRepoPath = if (dto.parentId == null) {
+                                        ensureSessionRepoDir(ws, derived)
+                                    } else null
                                     dto.copy(
                                         id = derived,
                                         mode = safeMode,
@@ -307,8 +310,12 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                                         workspacePath = ws.path,
                                         backendInstanceId = ws.ref.backendInstanceId,
                                         workspaceId = ws.ref.workspaceId,
-                                        repoPath = null,
-                                        repoOwnerSessionId = null
+                                        // 单独导出导入的根会话自动绑定仓库：
+                                        // 在目标工作区建会话专属目录（与新建会话一致），
+                                        // 不再置空让导入会话裸奔共享工作区。
+                                        // 子代理会话不单独绑仓库；远程工作区建不了则为 null。
+                                        repoPath = boundRepoPath,
+                                        repoOwnerSessionId = if (boundRepoPath != null) derived else null
                                     ).toEntity()
                                 }
                                 if (entities.isNotEmpty()) chatSessionDao.upsertAll(entities)

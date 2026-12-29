@@ -2088,7 +2088,19 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
     }
     val keepRepoBinding = target != null &&
         isSessionRepoBindingValid(target, dto.id, dto.repoPath, dto.repoOwnerSessionId)
-    if (!keepRepoBinding && (!dto.repoPath.isNullOrBlank() || !dto.repoOwnerSessionId.isNullOrBlank())) {
+    // 单独导出/换机还原时旧 repoPath 是来源设备绝对路径，目标目录不存在会被判无效；
+    // 与新建会话一致，在目标工作区自动创建会话专属仓库目录并重新绑定，
+    // 不再让导入的根会话裸奔共享工作区。子代理会话不单独绑仓库。
+    val boundRepoPath = when {
+        keepRepoBinding -> dto.repoPath
+        target != null && dto.parentId == null -> ensureSessionRepoDir(target, dto.id)
+        else -> null
+    }
+    if (!keepRepoBinding && boundRepoPath != null) {
+        FileLogger.i(TAG, "会话 ${dto.id} 已在目标工作区自动绑定会话仓库：$boundRepoPath")
+    } else if (boundRepoPath == null &&
+        (!dto.repoPath.isNullOrBlank() || !dto.repoOwnerSessionId.isNullOrBlank())
+    ) {
         FileLogger.i(TAG, "会话 ${dto.id} 的会话仓库绑定在目标设备无效，已解除：${dto.repoPath}")
     }
     // 还原的会话一律降级 AUTO：聊天历史类别默认勾选且不高危，备份里的
@@ -2100,9 +2112,9 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
             workspacePath = it.path,
             backendInstanceId = it.ref.backendInstanceId,
             workspaceId = it.ref.workspaceId,
-            // 仅当目标工作区的会话仓库目录真实存在且归属一致时保留绑定；换机/路径无效时解除，避免误删目标目录。
-            repoPath = if (keepRepoBinding) dto.repoPath else null,
-            repoOwnerSessionId = if (keepRepoBinding) dto.repoOwnerSessionId else null
+            // 原绑定有效则保留；无效/缺失时已在目标工作区自动建目录重新绑定（boundRepoPath）。
+            repoPath = boundRepoPath,
+            repoOwnerSessionId = if (boundRepoPath != null) dto.id else null
         )
     } ?: safeDto.copy(repoPath = null, repoOwnerSessionId = null)
 }
@@ -2157,9 +2169,38 @@ internal fun sshServerIdentity(instanceId: String): String? {
 }
 
 /**
+ * 在目标工作区确保会话专属仓库目录存在并返回其路径（自动绑定用）。
+ * 口径与 SessionRepoStore.create 一致：仅本地 proot 后端、非远程、可用工作区；
+ * 目录名是会话 id 的安全化形式。已存在（含工作区文件先还原落位的仓库）直接复用，
+ * 不清空其中文件。创建失败返回 null，调用方解除绑定而不是指向不存在的目录。
+ */
+internal fun ensureSessionRepoDir(workspace: Workspace, sessionId: String): String? {
+    if (workspace.type == WorkspaceType.REMOTE) return null
+    if (workspace.ref.backendInstanceId != "builtin:local-proot") return null
+    if (!workspace.available) return null
+    val safeId = sessionId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+    if (safeId.isBlank() || safeId == "." || safeId == "..") return null
+    return runCatching {
+        val workspaceDir = File(workspace.path)
+        if (!workspaceDir.isDirectory ||
+            java.nio.file.Files.isSymbolicLink(workspaceDir.toPath())
+        ) return@runCatching null
+        val repoRoot = File(workspaceDir, ".hulicode-session-repos")
+        if (java.nio.file.Files.isSymbolicLink(repoRoot.toPath())) return@runCatching null
+        val repoDir = File(repoRoot, safeId)
+        if (java.nio.file.Files.isSymbolicLink(repoDir.toPath())) return@runCatching null
+        if (!repoDir.exists() && !repoDir.mkdirs()) return@runCatching null
+        if (repoDir.isDirectory) repoDir.absolutePath else null
+    }.onFailure {
+        FileLogger.w(TAG, "自动绑定会话仓库失败 session=$sessionId", it)
+    }.getOrNull()
+}
+
+/**
  * 还原后的会话仓库绑定是否在目标设备有效：归属该会话，且位于目标工作区
  * `.hulicode-session-repos/` 下的一级真实目录。备份不单独迁移会话仓库目录，
- * 因此换设备或未带工作区文件时该目录不存在，绑定会被解除。
+ * 因此换设备或未带工作区文件时该目录不存在，原绑定判无效后由
+ * [ensureSessionRepoDir] 在目标工作区重建并自动重新绑定。
  */
 internal fun isSessionRepoBindingValid(
     workspace: Workspace,

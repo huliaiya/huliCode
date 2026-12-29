@@ -156,7 +156,22 @@ internal suspend fun BackupManagerImpl.exportToOutput(
 
 internal suspend fun BackupManagerImpl.exportSessionToOutput(sessionId: String, output: OutputStream) {
     withContext(Dispatchers.IO) {
-        val session = chatSessionDao.getById(sessionId) ?: error("Session not found: $sessionId")
+        val stored = chatSessionDao.getById(sessionId) ?: error("Session not found: $sessionId")
+        // 单独导出时自动绑定当前对话仓库：根会话尚无绑定（旧会话/导入会话）时，
+        // 在其所属工作区建会话专属目录、写回绑定再导出，包里带上有效绑定关系；
+        // 导入侧再按目标工作区重建目录重新绑定。子代理会话不单独绑仓库。
+        val session = if (stored.parentId == null && stored.repoPath.isNullOrBlank()) {
+            val ws = workspaceRepository.workspaces.value.firstOrNull {
+                it.path == stored.workspacePath &&
+                    (stored.backendInstanceId == null ||
+                        it.ref.backendInstanceId == stored.backendInstanceId)
+            }
+            val bound = ws?.let { ensureSessionRepoDir(it, stored.id) }
+            if (bound != null) {
+                stored.copy(repoPath = bound, repoOwnerSessionId = stored.id)
+                    .also { chatSessionDao.upsert(it) }
+            } else stored
+        } else stored
         val temp = createTempFile()
         try {
             FileOutputStream(temp).use { fos ->

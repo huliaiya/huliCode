@@ -60,6 +60,7 @@ The export page also offers "Export all sessions": only chat sessions, messages 
 - Import is idempotent: re-importing a session package exported from the same container skips already-imported sessions as a group (first import wins), creating no duplicates.
 - Without an available workspace or initialized execution environment, import is impossible; switching workspace or execution instance during import aborts it, requiring restart.
 - Sessions' AUTO (auto-approve) permission mode downgrades to normal mode after import; re-enable in-session when needed.
+- Imported root sessions auto-bind a repository: a per-session directory (`.hulicode-session-repos/<session id>`) is created under the current workspace and bound, same as a newly created session, instead of sharing the workspace unbound; exporting a single conversation that has no binding yet binds it first, then exports. Session packages do not carry repository files, so the imported binding points at a fresh empty directory; migrate the original repository files with a workspace-files backup.
 
 ## Network Backup
 
