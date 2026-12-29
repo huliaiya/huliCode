@@ -199,7 +199,10 @@ class SelfAdbManager @Inject constructor(
             }
             val connected = runCatching {
                 manager.isConnected ||
-                    manager.autoConnect(context, CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    manager.autoConnect(
+                        context,
+                        TimeUnit.SECONDS.toMillis(CONNECT_TIMEOUT_SECONDS)
+                    )
             }.getOrElse {
                 _state.value = SelfAdbState(
                     SelfAdbStatus.FAILED,
