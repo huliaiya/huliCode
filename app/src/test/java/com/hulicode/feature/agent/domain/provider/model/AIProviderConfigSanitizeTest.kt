@@ -183,8 +183,9 @@ class AIProviderConfigSanitizeTest {
         assertEquals("", migrated.apiKey)
         assertTrue(migrated.customHeaders.isEmpty())
         assertTrue(migrated.hasUsableApiKey)
-        // 迁移后的免费条目再填 Key 不会被当旧令牌反复清理。
-        assertEquals("sk-paid", migrated.copy(apiKey = "sk-paid").sanitized().apiKey)
+        // 旧 id 不豁免：迁移后的免费条目再填 Key 也会被清掉（免费通道无 Key，
+        // 无法区分旧令牌与新填 Key，安全优先；自备 Key 请新建普通供应商）。
+        assertEquals("", migrated.copy(apiKey = "sk-paid").sanitized().apiKey)
     }
 
     @Test
@@ -274,5 +275,111 @@ class AIProviderConfigSanitizeTest {
         val clean = config()
 
         assertEquals(clean, clean.sanitized())
+    }
+
+    @Test
+    fun legacyTokenInMultiKeyOverrideUrl_migrated() {
+        // 主地址已改成普通地址，但多 Key 覆盖地址仍指旧网关：旧令牌仍会外发。
+        val legacy = config(apiKey = "", baseUrl = "https://example.com").copy(
+            multiKeyEnabled = true,
+            apiKeys = listOf(
+                ProviderKey("account-token", 1, "https://gateway.huliaiya.icu"),
+                ProviderKey("sk-other", 1, "https://example.com")
+            )
+        )
+        val migrated = legacy.sanitized()
+        assertEquals(FREE_PROVIDER_BASE_URL, migrated.baseUrl)
+        assertEquals("", migrated.apiKey)
+        assertTrue(migrated.apiKeys.isEmpty())
+        assertFalse(migrated.multiKeyEnabled)
+    }
+
+    @Test
+    fun legacyTokenOnlyInUrlUserinfoOrQuery_migrated() {
+        // apiKey 列为空，令牌只藏在 URL userinfo / 查询参数里。
+        val userinfo = config(
+            apiKey = "",
+            baseUrl = "https://user:account-token@gateway.huliaiya.icu"
+        ).sanitized()
+        assertEquals(FREE_PROVIDER_BASE_URL, userinfo.baseUrl)
+        val query = config(
+            apiKey = "",
+            baseUrl = "https://huli-gateway.huli-1ec.workers.dev/v1?access_token=account-token"
+        ).sanitized()
+        assertEquals(FREE_PROVIDER_BASE_URL, query.baseUrl)
+        // 普通查询参数不算令牌，不误伤。
+        assertFalse(urlHasEmbeddedCredential("https://example.com/v1?version=2"))
+        assertTrue(urlHasEmbeddedCredential("https://example.com/v1?api_key=sk-x"))
+        assertTrue(urlHasEmbeddedCredential("https://user:pass@example.com"))
+    }
+
+    @Test
+    fun legacyIdWithFreeProfileAndFreeUrl_tokenStillCleared() {
+        // 部分迁移形态：旧 id + hulicode 档案 + 免费地址 + 旧令牌，不得豁免。
+        val partial = freeConfig().copy(
+            id = LEGACY_HULI_GATEWAY_PROVIDER_ID,
+            apiKey = "account-token",
+            dashboardScriptPath = "/tmp/panel.py",
+            scriptParams = mapOf("token" to "account-token"),
+            proxyEnabled = true,
+            proxyHost = "proxy.example.com",
+            proxyPort = 8080,
+            proxyUsername = "account",
+            proxyPassword = "account-token"
+        ).sanitized()
+        assertEquals("", partial.apiKey)
+        assertEquals("", partial.dashboardScriptPath)
+        assertTrue(partial.scriptParams.isEmpty())
+        assertFalse(partial.proxyEnabled)
+        assertEquals("", partial.proxyHost)
+        assertEquals("", partial.proxyUsername)
+        assertEquals("", partial.proxyPassword)
+    }
+
+    @Test
+    fun authHeaderVariantsAndApiKeyPlaceholder_stripped_nonAuthKept() {
+        val free = freeConfig().copy(
+            apiKey = "account-token",
+            customHeaders = mapOf(
+                "X-Auth-Token" to "account-token",
+                "auth-token" to "account-token",
+                "Private-Token" to "account-token",
+                "X-Custom" to "Bearer {{API_KEY}}",
+                "X-Other" to "{{PROVIDER_API_KEY}}",
+                "X-Token-Count" to "3",
+                "User-Agent" to "HuliCode"
+            ),
+            scriptParams = mapOf("k" to "v"),
+            dashboardScriptPath = "/tmp/panel.py"
+        ).sanitized()
+        assertEquals(
+            mapOf("X-Token-Count" to "3", "User-Agent" to "HuliCode"),
+            free.customHeaders
+        )
+        // 免费条目 Key/脚本参数/面板脚本一并清。
+        assertEquals("", free.apiKey)
+        assertTrue(free.scriptParams.isEmpty())
+        assertEquals("", free.dashboardScriptPath)
+    }
+
+    @Test
+    fun freeUrlWithQueryToken_normalizedAndCleared() {
+        val free = freeConfig().copy(
+            baseUrl = "https://aiapi.huliaiya.icu/v1?token=account-token",
+            apiKey = "account-token"
+        ).sanitized()
+        assertEquals(FREE_PROVIDER_BASE_URL, free.baseUrl)
+        assertEquals("", free.apiKey)
+        assertTrue(free.hasUsableApiKey)
+    }
+
+    @Test
+    fun providerKeyBaseUrlsFromStorage_parsesOverrides() {
+        assertEquals(
+            listOf("https://gateway.huliaiya.icu", "https://example.com"),
+            providerKeyBaseUrlsFromStorage(
+                "k1|1|https://gateway.huliaiya.icu\nk2|2\nk3|1|https://example.com"
+            )
+        )
     }
 }

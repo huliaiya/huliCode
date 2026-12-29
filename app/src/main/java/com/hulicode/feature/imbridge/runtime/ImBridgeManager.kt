@@ -374,6 +374,11 @@ class ImBridgeManager @Inject constructor(
         store.saveDingTalk(accountId, "", "")
         store.saveWecomBot(accountId, "", "")
         store.saveQqSecret(accountId, "")
+        // Matrix/飞书/WhatsApp 凭据此前漏清：删账号后令牌成孤儿驻留，
+        // 同 id 重建账号会直接继承旧凭据。
+        store.clearMatrix(accountId)
+        store.saveFeishu(accountId, "", "")
+        store.clearWhatsApp(accountId)
         store.removeBindingsByAccount(accountId)
         config = store.updateConfig { current ->
             current.copy(accounts = current.accounts.filter { it.id != accountId })

@@ -9,7 +9,10 @@ import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
+import com.hulicode.feature.agent.domain.provider.model.hasAuthHeader
+import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.isLegacyHuliGatewayProvider
+import com.hulicode.feature.agent.domain.provider.model.providerKeyBaseUrlsFromStorage
 import com.hulicode.feature.settings.data.repository.ProxySettingsRepository
 import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
 import com.hulicode.feature.workspace.data.local.dao.RemoteConnectionDao
@@ -61,14 +64,36 @@ class SecretEncryptionMigrator @Inject constructor(
         val migrated = providers.map { p ->
             // 存量账号供应商物理清理（迁移 73 的兜底，覆盖迁移后旧备份还原复活的条目）：
             // 改写为免费预设并清空令牌列，不再只是读侧遮蔽。
-            if (isLegacyHuliGatewayProvider(
-                    id = p.id,
-                    baseUrl = p.baseUrl,
-                    hasToken = p.apiKey.isNotBlank() || p.apiKeys.isNotBlank() ||
-                        p.customHeaders.isNotBlank(),
-                    vendorProfileId = p.vendorProfileId
+            // 鉴权头判定收窄：能解出时只认鉴权类头，非鉴权头（User-Agent 等）
+            // 不触发改写；密文不可读时 fail-closed 按带令牌算。
+            val headersPlain = KeystoreCipher.decryptString(p.customHeaders)
+            val hasAuth = when {
+                p.customHeaders.isBlank() -> false
+                headersPlain.isBlank() -> true
+                else -> runCatching {
+                    val obj = org.json.JSONObject(headersPlain)
+                    hasAuthHeader(obj.keys().asSequence().associateWith { obj.optString(it) })
+                }.getOrDefault(true)
+            }
+            val legacy = isLegacyHuliGatewayProvider(
+                id = p.id,
+                baseUrl = p.baseUrl,
+                hasToken = p.apiKey.isNotBlank() || p.apiKeys.isNotBlank() ||
+                    hasAuth || p.proxyPassword.isNotBlank(),
+                vendorProfileId = p.vendorProfileId,
+                keyBaseUrls = providerKeyBaseUrlsFromStorage(
+                    KeystoreCipher.decryptString(p.apiKeys)
                 )
-            ) {
+            )
+            // 免费条目物理清理：免费主机 +（免费档案或模型锁定）却驻留
+            // Key/多 Key/脚本参数/面板脚本时一并清，不只靠读侧 sanitized 遮蔽。
+            val freeWithSecrets = isFreeGatewayHost(p.baseUrl) &&
+                (p.defaultModel.trim() == FREE_PROVIDER_MODEL ||
+                    p.selectedModel.trim() == FREE_PROVIDER_MODEL) &&
+                (p.apiKey.isNotBlank() || p.apiKeys.isNotBlank() ||
+                    p.scriptParams.isNotBlank() || p.dashboardScriptPath.isNotBlank() ||
+                    hasAuth || p.baseUrl != FREE_PROVIDER_BASE_URL)
+            if (legacy || freeWithSecrets) {
                 p.copy(
                     name = "免费模型",
                     type = "OPENAI",
@@ -86,6 +111,12 @@ class SecretEncryptionMigrator @Inject constructor(
                     useResponseWebSocket = false,
                     dashboardScriptPath = "",
                     customHeaders = "",
+                    // 代理凭据只清存量账号条目；普通免费条目的用户代理保留（密码照常加密）。
+                    proxyEnabled = if (legacy) false else p.proxyEnabled,
+                    proxyHost = if (legacy) "" else p.proxyHost,
+                    proxyPort = if (legacy) 0 else p.proxyPort,
+                    proxyUsername = if (legacy) "" else p.proxyUsername,
+                    proxyPassword = if (legacy) "" else enc(p.proxyPassword),
                     scriptParams = "",
                     vendorProfileId = FREE_PROVIDER_PROFILE_ID
                 )

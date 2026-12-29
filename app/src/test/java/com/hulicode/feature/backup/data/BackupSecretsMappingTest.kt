@@ -21,6 +21,7 @@ class BackupSecretsMappingTest {
     private fun stubCipher() {
         mockkObject(KeystoreCipher)
         every { KeystoreCipher.decryptStringStrict(any()) } answers { firstArg() }
+        every { KeystoreCipher.decryptString(any()) } answers { firstArg() }
         every { KeystoreCipher.encryptStringStrict(any()) } answers { firstArg() }
     }
 
@@ -155,5 +156,96 @@ class BackupSecretsMappingTest {
             defaultModel = "other", models = "[\"other\"]", selectedModel = "other"
         )
         assertEquals(256, own.toEntity(null).maxConcurrentRequests)
+    }
+
+    @Test
+    fun freeEntry_exportWithSecrets_neverCarriesKeyOrScriptParams() {
+        stubCipher()
+        val free = provider(scriptParams = "SCRIPT_TOKEN").copy(
+            baseUrl = "https://aiapi.huliaiya.icu/v1?token=account-token",
+            defaultModel = "huli-free",
+            selectedModel = "huli-free",
+            vendorProfileId = "hulicode",
+            dashboardScriptPath = "/tmp/panel.py",
+            customHeaders = "{\"X-Auth-Token\":\"account-token\",\"User-Agent\":\"HuliCode\"}"
+        )
+        val dto = free.toDto(includeSecrets = true)
+        assertEquals("", dto.apiKey)
+        assertEquals("", dto.apiKeys)
+        assertNull(dto.scriptParams)
+        assertEquals("", dto.dashboardScriptPath)
+        assertEquals("https://aiapi.huliaiya.icu", dto.baseUrl)
+        assertFalse(dto.customHeaders.orEmpty().contains("account-token"))
+        assertTrue(dto.customHeaders.orEmpty().contains("User-Agent"))
+    }
+
+    @Test
+    fun legacyOverrideUrlAndOldIdFreeProfile_exportImportCleared() {
+        stubCipher()
+        // 主地址普通、多 Key 覆盖指旧网关。
+        val override = provider().copy(
+            apiKeys = "account-token|1|https://gateway.huliaiya.icu"
+        )
+        val dto = override.toDto(includeSecrets = true)
+        assertEquals("", dto.apiKey)
+        assertEquals("https://aiapi.huliaiya.icu", dto.baseUrl)
+        // 旧 id + hulicode 档案 + 免费地址 + 旧令牌：不豁免。
+        val partial = ProviderDto(
+            id = "huli-gateway", name = "免费模型", type = "OPENAI",
+            apiKey = "account-token",
+            baseUrl = "https://aiapi.huliaiya.icu",
+            defaultModel = "huli-free", selectedModel = "huli-free",
+            vendorProfileId = "hulicode", secretsStripped = false,
+            scriptParams = "SCRIPT_TOKEN",
+            dashboardScriptPath = "/tmp/panel.py",
+            proxyEnabled = true, proxyHost = "proxy.example.com",
+            proxyPort = 8080, proxyUsername = "account",
+            proxyPassword = "account-token"
+        )
+        val entity = partial.toEntity(null)
+        assertEquals("", entity.apiKey)
+        assertEquals("", entity.scriptParams)
+        assertEquals("", entity.dashboardScriptPath)
+        assertFalse(entity.proxyEnabled)
+        assertEquals("", entity.proxyUsername)
+        assertEquals("", entity.proxyPassword)
+    }
+
+    @Test
+    fun freeEntry_import_clearsExistingKeyAndScriptParams() {
+        stubCipher()
+        val existing = provider(scriptParams = "EXISTING_TOKEN").copy(
+            baseUrl = "https://aiapi.huliaiya.icu",
+            defaultModel = "huli-free", selectedModel = "huli-free",
+            vendorProfileId = "hulicode"
+        )
+        val dto = ProviderDto(
+            id = "p", name = "免费模型", type = "OPENAI",
+            apiKey = "account-token",
+            baseUrl = "https://aiapi.huliaiya.icu",
+            defaultModel = "huli-free", selectedModel = "huli-free",
+            vendorProfileId = "hulicode", secretsStripped = false,
+            scriptParams = "SCRIPT_TOKEN",
+            dashboardScriptPath = "/tmp/panel.py"
+        )
+        val entity = dto.toEntity(existing)
+        assertEquals("", entity.apiKey)
+        assertEquals("", entity.apiKeys)
+        assertEquals("", entity.scriptParams)
+        assertEquals("", entity.dashboardScriptPath)
+    }
+
+    @Test
+    fun legacyIdOnlyNonAuthHeader_notRewritten() {
+        stubCipher()
+        // 只有非鉴权头、无令牌的旧 id 条目不误伤改写。
+        val clean = provider().copy(
+            id = "huli-gateway",
+            apiKey = "",
+            apiKeys = "",
+            customHeaders = "{\"User-Agent\":\"HuliCode\"}"
+        )
+        val dto = clean.toDto(includeSecrets = true)
+        assertEquals("https://example.com", dto.baseUrl)
     }
 }

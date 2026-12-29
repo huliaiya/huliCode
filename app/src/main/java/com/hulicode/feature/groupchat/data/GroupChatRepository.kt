@@ -11,7 +11,6 @@ import com.hulicode.feature.groupchat.domain.GroupChatSettings
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
-import com.hulicode.feature.groupchat.domain.sanitizeGroupAvatarPath
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -137,13 +136,31 @@ class GroupChatRepository @Inject constructor(
         }
     }
 
+    /**
+     * 头像文件孤儿清理：换头像/删智能体/删群后，旧头像图片若不再被任何
+     * 智能体/群/用户资料引用就删掉文件（此前只改路径，图片永久驻留，
+     * 含用户照片的 PII 文件删不掉）。只删 group_chat/avatars 目录内的
+     * 文件，路径被篡改指向目录外一律不碰；历史消息里的发送者头像快照
+     * 路径不算引用（文件删后 UI 回退 emoji/软件图标）。
+     */
+    private fun deleteOrphanAvatar(path: String?, snapshot: GroupChatSnapshot) {
+        val clean = path?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val referenced = snapshot.agents.any { it.avatarImagePath == clean } ||
+            snapshot.groups.any { it.avatarImagePath == clean } ||
+            snapshot.userProfile.avatarImagePath == clean
+        if (referenced) return
+        val avatarsDir = File(File(context.filesDir, DIR_NAME), "avatars")
+        if (!isPathUnderRoot(clean, avatarsDir)) return
+        runCatching { File(clean).canonicalFile.delete() }
+    }
+
     suspend fun saveAgent(input: GroupAgentProfile): GroupAgentProfile = ensureLoadedAndLock {
         val now = System.currentTimeMillis()
         val profile = input.copy(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
             name = input.name.trim().take(MAX_NAME_CHARS),
             avatar = input.avatar.trim().take(MAX_AVATAR_CHARS),
-            avatarImagePath = sanitizeAvatar(input.avatarImagePath?.take(MAX_PATH_CHARS)),
+            avatarImagePath = input.avatarImagePath?.trim()?.take(MAX_PATH_CHARS)?.takeIf { it.isNotEmpty() },
             description = input.description.trim().take(MAX_DESCRIPTION_CHARS),
             systemPrompt = input.systemPrompt.trim().take(MAX_SYSTEM_PROMPT_CHARS),
             providerId = input.providerId?.trim()?.take(256)?.takeIf { it.isNotEmpty() },
@@ -167,6 +184,10 @@ class GroupChatRepository @Inject constructor(
         val next = current.copy(agents = agents)
         _snapshot.value = next
         persistLocked(next)
+        deleteOrphanAvatar(
+            current.agents.firstOrNull { it.id == profile.id }?.avatarImagePath,
+            next
+        )
         profile
     }
 
@@ -190,6 +211,7 @@ class GroupChatRepository @Inject constructor(
         val next = current.copy(agents = agents, groups = groups)
         _snapshot.value = next
         persistLocked(next)
+        deleteOrphanAvatar(target.avatarImagePath, next)
     }
 
     suspend fun saveGroup(input: GroupChat): GroupChat = ensureLoadedAndLock {
@@ -206,7 +228,7 @@ class GroupChatRepository @Inject constructor(
                 ?: UUID.randomUUID().toString(),
             name = input.name.trim().take(MAX_NAME_CHARS),
             avatar = input.avatar.trim().take(MAX_AVATAR_CHARS),
-            avatarImagePath = sanitizeAvatar(input.avatarImagePath?.take(MAX_PATH_CHARS)),
+            avatarImagePath = input.avatarImagePath?.trim()?.take(MAX_PATH_CHARS)?.takeIf { it.isNotEmpty() },
             memberIds = memberIds,
             announcement = input.announcement.trim().take(MAX_ANNOUNCEMENT_CHARS),
             rules = input.rules.trim().take(MAX_RULES_CHARS),
@@ -235,6 +257,10 @@ class GroupChatRepository @Inject constructor(
         val next = current.copy(groups = groups)
         _snapshot.value = next
         persistLocked(next)
+        deleteOrphanAvatar(
+            current.groups.firstOrNull { it.id == group.id }?.avatarImagePath,
+            next
+        )
         mergedGroup
     }
 
@@ -340,6 +366,10 @@ class GroupChatRepository @Inject constructor(
             messageFileLines.remove(id)
             dirtyMessageGroups.remove(id)
         }
+        deleteOrphanAvatar(
+            current.groups.firstOrNull { it.id == id }?.avatarImagePath,
+            next
+        )
         runCatching { groupFilesDir(id).deleteRecursively() }
         // 旧原始名目录迁移失败时可能还留着，一并清（穿越嫌疑的 id 返回 null 不碰）。
         runCatching { legacyGroupFilesDir(id)?.deleteRecursively() }
@@ -392,18 +422,15 @@ class GroupChatRepository @Inject constructor(
         val profile = input.copy(
             name = input.name.trim().take(40),
             avatar = input.avatar.trim().ifBlank { "🙂" }.take(8),
-            avatarImagePath = sanitizeAvatar(input.avatarImagePath)
+            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() }
         )
         val current = _snapshot.value
         val next = current.copy(userProfile = profile)
         _snapshot.value = next
         persistLocked(next)
+        deleteOrphanAvatar(current.userProfile.avatarImagePath, next)
         profile
     }
-
-    /** 头像路径只认 group_chat 目录内文件，目录外/符号链接逃逸一律清空。 */
-    private fun sanitizeAvatar(path: String?): String? =
-        sanitizeGroupAvatarPath(path, File(context.filesDir, DIR_NAME))
 
     suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
         if (loadUnrecoverable) {
@@ -412,9 +439,7 @@ class GroupChatRepository @Inject constructor(
         }
         val current = _snapshot.value
         if (current.groups.none { it.id == message.groupId }) return@ensureLoadedAndLock
-        val capped = capGroupChatMessage(message).copy(
-            senderAvatarImagePath = sanitizeAvatar(message.senderAvatarImagePath)
-        )
+        val capped = capGroupChatMessage(message)
         val existing = current.messages[message.groupId].orEmpty()
         val messages = current.messages + (message.groupId to (existing + capped).takeLast(MAX_MESSAGES_PER_GROUP))
         val groups = current.groups.map {

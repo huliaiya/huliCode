@@ -149,9 +149,34 @@ class ProviderSettingsStateHolder @Inject constructor(
         subagentTierSettingsRepository.clearTiersUsingProvider(provider.id)
     }
 
+    /**
+     * 供应商被删后清掉仍指向它的专用模型选中态（默认/视觉/生图/压缩/标题/
+     * 子代理档位），否则这些引用成孤儿、运行时才失败。此前 UI 删除路径
+     * 只删供应商行，清理只在 appControl 删除时做。
+     */
+    private suspend fun cleanupDeletedProvider(id: String) {
+        if (defaultModelSettingsRepository.getDefaultProviderId() == id) {
+            defaultModelSettingsRepository.clear()
+        }
+        if (visionModelSettingsRepository.getVisionProviderId() == id) {
+            visionModelSettingsRepository.clear()
+        }
+        if (imageGenModelSettingsRepository.getImageGenProviderId() == id) {
+            imageGenModelSettingsRepository.clear()
+        }
+        if (compactionModelSettingsRepository.getCompactionProviderId() == id) {
+            compactionModelSettingsRepository.clear()
+        }
+        if (titleModelSettingsRepository.getTitleProviderId() == id) {
+            titleModelSettingsRepository.clear()
+        }
+        subagentTierSettingsRepository.clearTiersUsingProvider(id)
+    }
+
     fun deleteProvider(id: String) {
         viewModelScope.launch {
             repository.deleteProvider(id)
+            cleanupDeletedProvider(id)
         }
     }
 
@@ -160,6 +185,7 @@ class ProviderSettingsStateHolder @Inject constructor(
         if (ids.isEmpty()) return
         viewModelScope.launch {
             repository.deleteProviders(ids)
+            ids.forEach { cleanupDeletedProvider(it) }
         }
     }
 
@@ -224,13 +250,7 @@ class ProviderSettingsStateHolder @Inject constructor(
             val cached = _modelMetadata.value[key]
             if (cached != null && cached.contextTokens > 0) return cached
         }
-        // 钉扎免费条目走 resolve（带 providerId 判定 1M 窗口）；其余走
-        // resolveAuto，同名 huli-free 不套免费窗口。
-        val catalog = if (provider?.isPinnedFreeProvider == true) {
-            modelMetadataService.resolve(provider.id, type, modelId)
-        } else {
-            modelMetadataService.resolveAuto(type, modelId)
-        }
+        val catalog = modelMetadataService.resolveAuto(type, modelId)
         val config = provider ?: return catalog
         if (config.baseUrl.isBlank() || !config.hasUsableApiKey) return catalog
         val fingerprint = listOf(

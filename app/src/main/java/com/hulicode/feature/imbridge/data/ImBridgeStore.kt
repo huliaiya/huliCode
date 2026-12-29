@@ -255,6 +255,10 @@ class ImBridgeStore @Inject constructor(
         }
     }
 
+    suspend fun clearMatrix(accountId: String) {
+        locked { prefs.edit().remove("mx_cred:$accountId").commit() }
+    }
+
     suspend fun saveMatrix(accountId: String, homeserver: String, user: String, password: String, token: String) {
         locked {
             val json = JSONObject().put("homeserver", homeserver).put("user", user).put("password", password).put("token", token).toString()

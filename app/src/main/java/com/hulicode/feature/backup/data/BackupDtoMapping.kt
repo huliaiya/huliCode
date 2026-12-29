@@ -25,8 +25,9 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.domain.provider.model.freeConcurrencyLimit
 import com.hulicode.feature.agent.domain.provider.model.hasAuthHeader
 import com.hulicode.feature.agent.domain.provider.model.isFreeConcurrencyChannelFields
-import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEndpoint
 import com.hulicode.feature.agent.domain.provider.model.isLegacyHuliGatewayProvider
+import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
+import com.hulicode.feature.agent.domain.provider.model.providerKeyBaseUrlsFromStorage
 import com.hulicode.feature.agent.domain.provider.model.stripAuthHeaders
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.workspace.data.local.entity.RemoteConnectionEntity
@@ -130,13 +131,44 @@ private fun parseModelsColumn(raw: String?): List<String> {
     return text.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
 }
 
+/**
+ * 免费条目识别（备份侧）：免费网关主机 +（免费档案或模型锁定）。
+ * 只认精确同源会漏掉带 userinfo/查询令牌的免费地址变体。
+ */
+private fun isFreeBackupEntry(
+    vendorProfileId: String?,
+    baseUrl: String,
+    defaultModel: String,
+    selectedModel: String
+): Boolean = isFreeGatewayHost(baseUrl) &&
+    (vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID ||
+        defaultModel.trim() == FREE_PROVIDER_MODEL ||
+        selectedModel.trim() == FREE_PROVIDER_MODEL)
+
+/**
+ * 实体侧鉴权头判定：能解出并解析时只认鉴权类头（非鉴权头如 User-Agent
+ * 不触发存量改写，避免误伤）；密文不可读/解析失败时 fail-closed 按带令牌算。
+ */
+private fun entityHasAuthHeader(stored: String): Boolean {
+    if (stored.isBlank()) return false
+    val plain = KeystoreCipher.decryptString(stored)
+    if (plain.isBlank()) return true
+    val parsed = parseHeadersJson(plain) ?: return true
+    return hasAuthHeader(parsed)
+}
+
 internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDto {
     // 存量账号供应商：无论是否勾选包含密钥，旧令牌永不导出，条目改写为免费预设。
     val legacy = isLegacyHuliGatewayProvider(
         id = id,
         baseUrl = baseUrl,
-        hasToken = apiKey.isNotBlank() || apiKeys.isNotBlank() || customHeaders.isNotBlank(),
-        vendorProfileId = vendorProfileId
+        hasToken = apiKey.isNotBlank() || apiKeys.isNotBlank() ||
+            entityHasAuthHeader(customHeaders) || proxyPassword.isNotBlank(),
+        vendorProfileId = vendorProfileId,
+        // 多 Key 覆盖地址纳入判定：主地址已改、覆盖仍指旧网关也算存量。
+        keyBaseUrls = providerKeyBaseUrlsFromStorage(
+            KeystoreCipher.decryptString(apiKeys)
+        )
     )
     if (legacy) {
         return ProviderDto(
@@ -159,11 +191,11 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
             apiKeys = "",
             scriptParams = null,
             customHeaders = null,
-            proxyEnabled = proxyEnabled,
+            proxyEnabled = false,
             proxyType = proxyType,
-            proxyHost = proxyHost,
-            proxyPort = proxyPort,
-            proxyUsername = proxyUsername,
+            proxyHost = "",
+            proxyPort = 0,
+            proxyUsername = "",
             proxyPassword = null,
             keySwitchStatusCodes = "",
             maxConcurrentRequests = FREE_PROVIDER_MAX_CONCURRENT_REQUESTS,
@@ -172,10 +204,10 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
         )
     }
     val withSecrets = includeSecrets
-    val freeEndpoint = isFreeGatewayEndpoint(vendorProfileId, baseUrl)
+    val freeEndpoint = isFreeBackupEntry(vendorProfileId, baseUrl, defaultModel, selectedModel)
     // 免费通道（含无档案副本）导出时并发压到上限、协议开关清掉，
     // 备份文件里不留可绕过并发 2 的原始值。
-    val freeChannel = isFreeConcurrencyChannelFields(
+    val freeChannel = freeEndpoint || isFreeConcurrencyChannelFields(
         vendorProfileId = vendorProfileId,
         type = runCatching { ProviderType.valueOf(type) }.getOrDefault(ProviderType.OPENAI),
         baseUrl = baseUrl,
@@ -189,9 +221,16 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     id = id,
     name = name,
     type = type,
-    apiKey = if (withSecrets) KeystoreCipher.decryptStringStrict(apiKey) else "",
-    // 未含密钥时 baseUrl 的 userinfo/查询/片段令牌一并剥离，明文/自动备份不带令牌。
-    baseUrl = if (withSecrets) baseUrl else BackupSecurity.stripUrlSecrets(baseUrl),
+    // 免费条目即使勾选含密钥也不导出 Key：免费通道无 Key，条目上驻留的
+    // 只可能是存量旧令牌或误填，导出即扩散。
+    apiKey = if (freeEndpoint || !withSecrets) "" else KeystoreCipher.decryptStringStrict(apiKey),
+    // 未含密钥时 baseUrl 的 userinfo/查询/片段令牌一并剥离，明文/自动备份不带令牌；
+    // 免费条目直接收敛到预设原址，URL 内嵌令牌不带出。
+    baseUrl = when {
+        freeEndpoint -> FREE_PROVIDER_BASE_URL
+        withSecrets -> baseUrl
+        else -> BackupSecurity.stripUrlSecrets(baseUrl)
+    },
     defaultModel = defaultModel,
     models = models,
     selectedModel = selectedModel,
@@ -201,15 +240,15 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     useResponseWebSocket = if (freeChannel) false else useResponseWebSocket,
     anthropicCacheBreakpoints = anthropicCacheBreakpoints,
     openaiChatCacheKey = openaiChatCacheKey,
-    dashboardScriptPath = dashboardScriptPath,
+    dashboardScriptPath = if (freeEndpoint) "" else dashboardScriptPath,
     dashboardRefreshInterval = dashboardRefreshInterval,
     sortOrder = sortOrder,
-    multiKeyEnabled = multiKeyEnabled,
-    apiKeys = if (withSecrets) KeystoreCipher.decryptStringStrict(apiKeys) else "",
+    multiKeyEnabled = if (freeEndpoint) false else multiKeyEnabled,
+    apiKeys = if (freeEndpoint || !withSecrets) "" else KeystoreCipher.decryptStringStrict(apiKeys),
     keyRotationStrategy = keyRotationStrategy,
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
-    scriptParams = if (withSecrets) KeystoreCipher.decryptStringStrict(scriptParams) else null,
+    scriptParams = if (freeEndpoint || !withSecrets) null else KeystoreCipher.decryptStringStrict(scriptParams),
     // 自定义头与代理密码同属密钥：未含密钥时剥离为 null，还原侧保留本地值不清掉；
     // 代理的非密字段（开关/类型/主机/端口/用户名）始终带走，还原不丢代理配置。
     customHeaders = if (!withSecrets) null else {
@@ -242,8 +281,10 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         id = id,
         baseUrl = baseUrl,
         hasToken = apiKey.isNotBlank() || !apiKeys.isNullOrBlank() ||
-            (dtoHeaders?.let { hasAuthHeader(it) } ?: !customHeaders.isNullOrBlank()),
-        vendorProfileId = vendorProfileId
+            (dtoHeaders?.let { hasAuthHeader(it) } ?: !customHeaders.isNullOrBlank()) ||
+            !proxyPassword.isNullOrBlank(),
+        vendorProfileId = vendorProfileId,
+        keyBaseUrls = providerKeyBaseUrlsFromStorage(apiKeys.orEmpty())
     )
     if (legacy) {
         return AIProviderEntity(
@@ -266,24 +307,24 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
             dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
             sortOrder = sortOrder ?: 0,
             customHeaders = "",
-            proxyEnabled = proxyEnabled ?: false,
+            proxyEnabled = false,
             proxyType = proxyType ?: "HTTP",
-            proxyHost = proxyHost.orEmpty(),
-            proxyPort = proxyPort ?: 0,
-            proxyUsername = proxyUsername.orEmpty(),
+            proxyHost = "",
+            proxyPort = 0,
+            proxyUsername = "",
             proxyPassword = "",
             scriptParams = "",
             vendorProfileId = FREE_PROVIDER_PROFILE_ID
         )
     }
-    val freeEndpoint = isFreeGatewayEndpoint(vendorProfileId, baseUrl)
+    val freeEndpoint = isFreeBackupEntry(vendorProfileId, baseUrl, defaultModel, selectedModel)
     // 保留本地 Key 的前提：端点同源且类型不变。恶意备份只改 baseUrl（不带 Key）
     // 时若仍保留本地 Key，下一次请求就会把 Key 发到第三方——此时宁可清空 Key。
     val sameEndpoint = existing != null && existing.type == type &&
         BackupSecurity.sameOrigin(existing.baseUrl, baseUrl)
-    val keepExistingKey = secretsStripped && apiKey.isBlank() && sameEndpoint
-    val keepExistingKeys = secretsStripped && apiKeys.isNullOrBlank() && sameEndpoint
-    val keepExistingScriptParams = secretsStripped && scriptParams == null && sameEndpoint &&
+    val keepExistingKey = !freeEndpoint && secretsStripped && apiKey.isBlank() && sameEndpoint
+    val keepExistingKeys = !freeEndpoint && secretsStripped && apiKeys.isNullOrBlank() && sameEndpoint
+    val keepExistingScriptParams = !freeEndpoint && secretsStripped && scriptParams == null && sameEndpoint &&
         (existing?.dashboardScriptPath.orEmpty() == dashboardScriptPath.orEmpty())
     // 自定义头/代理密码被剥离（null）时保留本地已有值，不因还原被清掉；
     // 前提仍是端点同源，改 baseUrl 的备份不得带走本地头/密码外发。
@@ -313,8 +354,14 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         id = id,
         name = name,
         type = type,
-        apiKey = if (keepExistingKey) existing!!.apiKey else KeystoreCipher.encryptStringStrict(apiKey),
-        baseUrl = baseUrl,
+        // 免费条目还原即时清理：备份带来的与本地保留的 Key 都不复活，
+        // 不等下次启动迁移才清。
+        apiKey = when {
+            freeEndpoint -> ""
+            keepExistingKey -> existing!!.apiKey
+            else -> KeystoreCipher.encryptStringStrict(apiKey)
+        },
+        baseUrl = if (freeEndpoint) FREE_PROVIDER_BASE_URL else baseUrl,
         defaultModel = defaultModel,
         models = models,
         selectedModel = selectedModel,
@@ -324,15 +371,23 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         useResponseWebSocket = if (freeChannel) false else useResponseWebSocket ?: false,
         anthropicCacheBreakpoints = anthropicCacheBreakpoints ?: true,
         openaiChatCacheKey = openaiChatCacheKey ?: false,
-        dashboardScriptPath = dashboardScriptPath ?: "",
+        dashboardScriptPath = if (freeEndpoint) "" else dashboardScriptPath ?: "",
         dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
         sortOrder = sortOrder ?: 0,
-        multiKeyEnabled = multiKeyEnabled ?: false,
-        apiKeys = if (keepExistingKeys) existing!!.apiKeys else KeystoreCipher.encryptStringStrict(apiKeys ?: ""),
+        multiKeyEnabled = if (freeEndpoint) false else multiKeyEnabled ?: false,
+        apiKeys = when {
+            freeEndpoint -> ""
+            keepExistingKeys -> existing!!.apiKeys
+            else -> KeystoreCipher.encryptStringStrict(apiKeys ?: "")
+        },
         keyRotationStrategy = keyRotationStrategy ?: "SEQUENTIAL",
         keyFailoverThreshold = keyFailoverThreshold ?: 2,
         keyCooldownMinutes = keyCooldownMinutes ?: 5,
-        scriptParams = if (keepExistingScriptParams) existing!!.scriptParams else KeystoreCipher.encryptStringStrict(scriptParams ?: ""),
+        scriptParams = when {
+            freeEndpoint -> ""
+            keepExistingScriptParams -> existing!!.scriptParams
+            else -> KeystoreCipher.encryptStringStrict(scriptParams ?: "")
+        },
         keySwitchStatusCodes = keySwitchStatusCodes ?: "",
         maxConcurrentRequests = if (freeChannel) {
             freeConcurrency(maxConcurrentRequests)

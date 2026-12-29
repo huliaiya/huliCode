@@ -9,7 +9,10 @@ import com.hulicode.feature.agent.domain.provider.model.ModelTestResult
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.data.provider.FREE_MODEL_RATE_LIMIT_MESSAGE
 import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
 import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEndpoint
+import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
+import com.hulicode.feature.agent.domain.provider.model.isLegacyHuliGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.isKeylessLocalProvider
 import com.hulicode.feature.agent.domain.provider.model.isPinnedFreeEndpoint
 import com.hulicode.feature.agent.domain.provider.model.stripAuthHeaders
@@ -119,14 +122,21 @@ class ModelApiService @Inject constructor(
             if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
                 error(context.getString(R.string.provider_api_key_required))
             }
-            val effectiveHeaders = if (isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
+            // 旧网关主机一律不发请求：存量令牌不得再外发到已删除网关。
+            check(!isLegacyHuliGatewayHost(baseUrl)) { "该供应商地址已停用" }
+            // 免费网关主机（含 userinfo/查询变体）不带 Key、不带鉴权头，
+            // 地址收敛到预设原址，URL 内嵌令牌不随请求出去。
+            val freeHost = isFreeGatewayHost(baseUrl)
+            @Suppress("NAME_SHADOWING") val baseUrl = if (freeHost) FREE_PROVIDER_BASE_URL else baseUrl
+            @Suppress("NAME_SHADOWING") val apiKey = if (freeHost) "" else apiKey
+            val effectiveHeaders = if (freeHost || isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
                 stripAuthHeaders(customHeaders)
             } else {
                 customHeaders
             }
 
             val modelsPath = if (type == ProviderType.GEMINI) "v1beta/models" else "v1/models"
-            val url = if (useFullUrl) baseUrl else joinUrl(baseUrl, modelsPath)
+            val url = if (useFullUrl && !freeHost) baseUrl else joinUrl(baseUrl, modelsPath)
             capturedUrl = url
             val request = Request.Builder()
                 .url(url)
@@ -277,7 +287,11 @@ class ModelApiService @Inject constructor(
             if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
                 error(context.getString(R.string.provider_api_key_required))
             }
-            val effectiveHeaders = if (isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
+            check(!isLegacyHuliGatewayHost(baseUrl)) { "该供应商地址已停用" }
+            val freeHost = isFreeGatewayHost(baseUrl)
+            @Suppress("NAME_SHADOWING") val baseUrl = if (freeHost) FREE_PROVIDER_BASE_URL else baseUrl
+            @Suppress("NAME_SHADOWING") val apiKey = if (freeHost) "" else apiKey
+            val effectiveHeaders = if (freeHost || isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
                 stripAuthHeaders(customHeaders)
             } else {
                 customHeaders
@@ -288,7 +302,7 @@ class ModelApiService @Inject constructor(
             val effectiveUseResponseApi = useResponseApi && !pinnedFree
             val (url, payload) = when (type) {
                 ProviderType.ANTHROPIC -> {
-                    val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1/messages")
+                    val u = if (useFullUrl && !freeHost) baseUrl else joinUrl(baseUrl, "v1/messages")
                     u to """{"model":${model.jsonStr()},"max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}"""
                 }
                 ProviderType.GEMINI -> {
@@ -296,10 +310,10 @@ class ModelApiService @Inject constructor(
                     // v1beta/interactions 端点；仍打到 generateContent 会被以缺 `contents` 拒绝。
                     // 图像模型（Nano Banana 系）只支持 Interactions，无论开关是否开启都强制切。
                     if (effectiveUseResponseApi || model.endsWith("-image", ignoreCase = true)) {
-                        val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, "v1beta/interactions?alt=sse")
+                        val u = if (useFullUrl && !freeHost) baseUrl else joinUrl(baseUrl, "v1beta/interactions?alt=sse")
                         u to """{"model":${model.jsonStr()},"input":"hi","store":false}"""
                     } else {
-                        val u = if (useFullUrl) {
+                        val u = if (useFullUrl && !freeHost) {
                             baseUrl
                         } else {
                             val path = if (baseUrl.trimEnd('/').endsWith(model)) {
@@ -316,7 +330,7 @@ class ModelApiService @Inject constructor(
                     // Responses API 的请求体是 `input` 格式，必须同时切到 v1/responses 端点；
                     // 仍打到 chat/completions 会被服务端以「missing field `messages`」拒绝。
                     val path = if (effectiveUseResponseApi) "v1/responses" else "v1/chat/completions"
-                    val u = if (useFullUrl) baseUrl else joinUrl(baseUrl, path)
+                    val u = if (useFullUrl && !freeHost) baseUrl else joinUrl(baseUrl, path)
                     if (effectiveUseResponseApi) {
                         u to """{"model":${model.jsonStr()},"stream":true,"input":[{"role":"user","content":"hi"}]}"""
                     } else {

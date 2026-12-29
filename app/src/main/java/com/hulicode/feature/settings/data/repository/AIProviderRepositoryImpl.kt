@@ -12,8 +12,10 @@ import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.LEGACY_HULI_GATEWAY_PROVIDER_ID
 import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
 import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
+import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.suppressesBuiltinFreeProvider
 import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
@@ -282,8 +284,17 @@ class AIProviderRepositoryImpl @Inject constructor(
     override suspend fun setProviderApiKey(id: String, apiKey: String): Unit =
         saveMutex.withLock {
             FileLogger.i(TAG, "更新提供商 API Key id=$id")
+            // 直写 Key 不得绕过清洗给免费/存量条目塞回令牌（内置免费条目
+            // 物化后同样不落 Key）。
+            val current = aiProviderDao.getProviderById(id)
+            val blocked = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID ||
+                id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID ||
+                (current != null && isFreeGatewayHost(current.baseUrl))
             if (materializeBuiltinIfNeeded(id)) {
-                aiProviderDao.setProviderApiKey(id, KeystoreCipher.encryptString(apiKey))
+                aiProviderDao.setProviderApiKey(
+                    id,
+                    if (blocked) "" else KeystoreCipher.encryptString(apiKey)
+                )
             }
         }
 
@@ -378,15 +389,22 @@ class AIProviderRepositoryImpl @Inject constructor(
         val normalizedModels = models.ifEmpty {
             listOf(defaultModel, selectedModel).filter { it.isNotBlank() }.distinct()
         }
+        // 清洗后为空的秘密列不得被「不可读密文保留」写回复活：免费/存量条目
+        // 的 apiKey/apiKeys/请求头/脚本参数已被 sanitized 清掉，库里残留的
+        // 不可读密文（旧令牌）若保留，下次密钥恢复/导出又会冒出来。
+        val cleanedFree = isPinnedFreeProvider || isFreeGatewayHost(baseUrl)
+        val legacyId = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID
         return AIProviderEntity(
             id = id,
             name = name,
             type = type.name,
-            apiKey = keepUnreadableSecret(current?.apiKey, apiKey)
-                ?: KeystoreCipher.encryptString(apiKey),
+            apiKey = if (cleanedFree || legacyId) ""
+                else keepUnreadableSecret(current?.apiKey, apiKey)
+                    ?: KeystoreCipher.encryptString(apiKey),
             multiKeyEnabled = multiKeyEnabled,
-            apiKeys = keepUnreadableKeys(current?.apiKeys, apiKeys)
-                ?: KeystoreCipher.encryptString(encodeProviderKeys(apiKeys)),
+            apiKeys = if (cleanedFree || legacyId) ""
+                else keepUnreadableKeys(current?.apiKeys, apiKeys)
+                    ?: KeystoreCipher.encryptString(encodeProviderKeys(apiKeys)),
             keyRotationStrategy = keyRotationStrategy.name,
             keyFailoverThreshold = keyFailoverThreshold,
             keyCooldownMinutes = keyCooldownMinutes,
@@ -413,12 +431,18 @@ class AIProviderRepositoryImpl @Inject constructor(
             proxyHost = proxyHost,
             proxyPort = proxyPort,
             proxyUsername = proxyUsername,
-            proxyPassword = keepUnreadableSecret(current?.proxyPassword, proxyPassword)
-                ?: KeystoreCipher.encryptString(proxyPassword),
-            customHeaders = keepUnreadableColumn(current?.customHeaders, customHeaders)
-                ?: KeystoreCipher.encryptString(encodeMap(customHeaders)),
-            scriptParams = keepUnreadableColumn(current?.scriptParams, scriptParams)
-                ?: KeystoreCipher.encryptString(encodeMap(scriptParams)),
+            proxyPassword = if (legacyId) ""
+                else keepUnreadableSecret(current?.proxyPassword, proxyPassword)
+                    ?: KeystoreCipher.encryptString(proxyPassword),
+            customHeaders = if (cleanedFree || legacyId) {
+                KeystoreCipher.encryptString(encodeMap(customHeaders))
+            } else {
+                keepUnreadableColumn(current?.customHeaders, customHeaders)
+                    ?: KeystoreCipher.encryptString(encodeMap(customHeaders))
+            },
+            scriptParams = if (cleanedFree || legacyId) ""
+                else keepUnreadableColumn(current?.scriptParams, scriptParams)
+                    ?: KeystoreCipher.encryptString(encodeMap(scriptParams)),
             vendorProfileId = vendorProfileId
         )
     }
