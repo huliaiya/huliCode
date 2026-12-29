@@ -3,6 +3,7 @@ package com.hulicode
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -574,7 +576,13 @@ fun AppNavigation(
     val currentTab = MainTab.fromRoute(currentRoute)
     val agentStates by agentViewModel.agentStates.collectAsStateWithLifecycle()
     val navBarStyle by settingsViewModel.navBarStyle.collectAsStateWithLifecycle()
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    // 只读布尔：直接读 ime inset 数值会让整个导航树随键盘动画逐帧重组，
+    // 全局液态玻璃下再叠每卡折射采样，弹出/收起都卡。derivedStateOf
+    // 仅在键盘显隐翻转时重组。
+    val imeDensity = LocalDensity.current
+    val imeVisible by remember(imeDensity) {
+        derivedStateOf { WindowInsets.ime.getBottom(imeDensity) > 0 }
+    }
     var homeReselectSignal by remember { mutableStateOf(0) }
     var chatPickerReselectSignal by remember { mutableStateOf(0) }
     var subTabBarPageOpen by remember { mutableStateOf(false) }
@@ -680,7 +688,10 @@ fun AppNavigation(
           } else {
               0.dp
           },
-          animationSpec = tween(durationMillis = 250),
+          // 键盘弹出时底距直接清零跟随 IME inset，不再另跑 250ms 动画
+          // 逐帧改 LocalBottomBarClearance 引发各页列表重组与键盘动画打架；
+          // 键盘收起后底栏回来仍走渐变。
+          animationSpec = if (imeVisible) snap() else tween(durationMillis = 250),
           label = "floating-bottom-bar-clearance"
       )
       // backdrop 底色强制不透明且随深浅色重建：此前 pageBackground 在玻璃/自定义

@@ -7,16 +7,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imeAnimationSource
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -73,6 +80,18 @@ fun Modifier.liquidGlassSurface(
     frostedOverlay: Boolean = false
 ): Modifier {
     val backdrop = LocalGlassBackdrop.current
+    // 键盘弹出/收起动画期间逐帧位移：每张玻璃卡都重跑 blur+lens 着色器
+    // 采样，是全局液态玻璃点输入框卡顿主因。只读动画起止布尔（derivedStateOf
+    // 仅在动画开始/结束翻转，不随 inset 逐帧重组），动画期间暂停折射
+    // （跳过 vibrancy/blur/lens，保留高光描边与略提 tint 保可读，不回
+    // 毛玻璃白雾），动画结束自动恢复真折射。
+    val imeDensity = LocalDensity.current
+    val imeAnimating by remember(imeDensity) {
+        derivedStateOf {
+            WindowInsets.imeAnimationSource.getBottom(imeDensity) !=
+                WindowInsets.imeAnimationTarget.getBottom(imeDensity)
+        }
+    }
     val light = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     val tint = tintColor?.copy(alpha = tintAlpha * alphaScale)
         ?: if (light) Color.White.copy(alpha = tintAlpha * alphaScale)
@@ -98,9 +117,11 @@ fun Modifier.liquidGlassSurface(
                 // 滚动时逐卡跑 blur+lens 着色器采样静态背景层，是卡顿主因。
                 // 弱档（卡片）blur 2dp->1dp、lens 10/20->8/16dp，边缘折射与
                 // 高光保留不回毛玻璃；强档（滑块/水滴/主按钮）保持原配方。
-                vibrancy()
-                blur((if (strongRefraction) 2f else 1f).dp.toPx())
-                if (lensSupported) {
+                if (!imeAnimating) {
+                    vibrancy()
+                    blur((if (strongRefraction) 2f else 1f).dp.toPx())
+                }
+                if (lensSupported && !imeAnimating) {
                     lens(
                         (if (strongRefraction) 12f else 8f).dp.toPx() * lensScale,
                         (if (strongRefraction) 24f else 16f).dp.toPx() * lensScale
@@ -109,13 +130,13 @@ fun Modifier.liquidGlassSurface(
             },
             highlight = {
                 if (strongRefraction) Highlight.Default
-                else Highlight.Default.copy(alpha = 0.85f)
+                else Highlight.Default.copy(alpha = if (imeAnimating) 0.55f else 0.85f)
             },
-            shadow = { Shadow(alpha = if (strongRefraction) 0.35f else 0.10f) },
+            shadow = { Shadow(alpha = if (imeAnimating) 0.05f else if (strongRefraction) 0.35f else 0.10f) },
             innerShadow = {
                 InnerShadow(radius = if (strongRefraction) 6.dp else 4.dp, alpha = if (strongRefraction) 0.25f else 0.12f)
             },
-            onDrawSurface = { drawRect(tint) }
+            onDrawSurface = { drawRect(if (imeAnimating) tint.copy(alpha = (tint.alpha + 0.08f).coerceAtMost(0.6f)) else tint) }
         ))
     } else {
         // 无 Backdrop 兜底（弹层/抽屉内）：高不透明主题面，不透字；
