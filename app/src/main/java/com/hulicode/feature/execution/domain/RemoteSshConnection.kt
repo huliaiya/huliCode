@@ -95,6 +95,12 @@ private const val SSH_SUPERVISOR_STOP_TIMEOUT_MS = 5_000L
 /** 连接正常时的兑底探活间隔；断开检测主要靠 DisconnectListener 即时推送，这里只兑底。 */
 private const val SSH_SUPERVISOR_IDLE_CHECK_MS = 15_000L
 
+/** 真探活等待对端回显的上限：超时即判定假连接并断开重连。 */
+private const val SSH_PROBE_TIMEOUT_MS = 8_000L
+
+/** 验活新鲜窗口：窗口内刚建连/探活成功/有业务活动时不重复探活。 */
+private const val SSH_PROBE_FRESH_MS = 10_000L
+
 /** 传输意外断开后的首轮重连等待；失败后指数退避，上限 [SSH_RECONNECT_MAX_BACKOFF_MS]。 */
 private const val SSH_RECONNECT_INITIAL_BACKOFF_MS = 4_000L
 
@@ -520,7 +526,7 @@ class RemoteSshConnection @Inject constructor(
         val generation = connectionGeneration
         val ok = withTimeoutOrNull(SSH_PROBE_TIMEOUT_MS) {
             withContext(Dispatchers.IO) {
-                runCatching {
+                try {
                     runInterruptible {
                         val session = client.startSession()
                         try {
@@ -534,7 +540,11 @@ class RemoteSshConnection @Inject constructor(
                             runCatching { session.close() }
                         }
                     }
-                }.getOrDefault(false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
             }
         } ?: false
         if (ok && sshClient === client && connectionGeneration == generation) {
@@ -936,7 +946,13 @@ class RemoteSshConnection @Inject constructor(
         // InstaBox 冷却中：到点前重连只会撞暂停网关形成假连接/报错循环。
         // 先诊断唤醒（冷却会登记截止时间），冷却未结束就等监督协程到点再连。
         if (isInstaBoxHost(cfg.host) && instaBoxKeepalive.cooldownRemainingMs() <= 0L) {
-            runCatching { instaBoxKeepalive.diagnoseAndWake(cfg.extractMachineId() ?: "") }
+            try {
+                instaBoxKeepalive.diagnoseAndWake(cfg.extractMachineId() ?: "")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "InstaBox 诊断唤醒失败: ${e.message}")
+            }
             val remaining = instaBoxKeepalive.cooldownRemainingMs()
             if (remaining > 0L) {
                 _connectionState.value = ConnectionState.FAILED
@@ -997,9 +1013,14 @@ class RemoteSshConnection @Inject constructor(
                     _connectionState.value = ConnectionState.FAILED
                     delay(cooldownRemaining.coerceAtMost(30_000L))
                     if (instaBoxKeepalive.cooldownRemainingMs() <= 0L) {
-                        config?.let { cfg ->
-                            runCatching {
+                        val cfg = config
+                        if (cfg != null) {
+                            try {
                                 instaBoxKeepalive.diagnoseAndWake(cfg.extractMachineId() ?: "")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                FileLogger.w(TAG, "InstaBox 冷却结束唤醒失败: ${e.message}")
                             }
                         }
                     }
