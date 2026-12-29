@@ -11,6 +11,7 @@ import com.hulicode.feature.groupchat.domain.GroupChatSettings
 import com.hulicode.feature.groupchat.domain.GroupChatSnapshot
 import com.hulicode.feature.groupchat.domain.GroupChatUserProfile
 import com.hulicode.feature.groupchat.domain.LOCAL_USER_SENDER_ID
+import com.hulicode.feature.groupchat.domain.sanitizeGroupAvatarPath
 import com.hulicode.feature.groupchat.domain.GroupMessageRole
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -142,7 +143,7 @@ class GroupChatRepository @Inject constructor(
             id = input.id.ifBlank { UUID.randomUUID().toString() },
             name = input.name.trim().take(MAX_NAME_CHARS),
             avatar = input.avatar.trim().take(MAX_AVATAR_CHARS),
-            avatarImagePath = input.avatarImagePath?.trim()?.take(MAX_PATH_CHARS)?.takeIf { it.isNotEmpty() },
+            avatarImagePath = sanitizeAvatar(input.avatarImagePath?.take(MAX_PATH_CHARS)),
             description = input.description.trim().take(MAX_DESCRIPTION_CHARS),
             systemPrompt = input.systemPrompt.trim().take(MAX_SYSTEM_PROMPT_CHARS),
             providerId = input.providerId?.trim()?.take(256)?.takeIf { it.isNotEmpty() },
@@ -205,7 +206,7 @@ class GroupChatRepository @Inject constructor(
                 ?: UUID.randomUUID().toString(),
             name = input.name.trim().take(MAX_NAME_CHARS),
             avatar = input.avatar.trim().take(MAX_AVATAR_CHARS),
-            avatarImagePath = input.avatarImagePath?.trim()?.take(MAX_PATH_CHARS)?.takeIf { it.isNotEmpty() },
+            avatarImagePath = sanitizeAvatar(input.avatarImagePath?.take(MAX_PATH_CHARS)),
             memberIds = memberIds,
             announcement = input.announcement.trim().take(MAX_ANNOUNCEMENT_CHARS),
             rules = input.rules.trim().take(MAX_RULES_CHARS),
@@ -391,7 +392,7 @@ class GroupChatRepository @Inject constructor(
         val profile = input.copy(
             name = input.name.trim().take(40),
             avatar = input.avatar.trim().ifBlank { "🙂" }.take(8),
-            avatarImagePath = input.avatarImagePath?.trim()?.takeIf { it.isNotEmpty() }
+            avatarImagePath = sanitizeAvatar(input.avatarImagePath)
         )
         val current = _snapshot.value
         val next = current.copy(userProfile = profile)
@@ -400,6 +401,10 @@ class GroupChatRepository @Inject constructor(
         profile
     }
 
+    /** 头像路径只认 group_chat 目录内文件，目录外/符号链接逃逸一律清空。 */
+    private fun sanitizeAvatar(path: String?): String? =
+        sanitizeGroupAvatarPath(path, File(context.filesDir, DIR_NAME))
+
     suspend fun appendMessage(message: GroupChatMessage) = ensureLoadedAndLock {
         if (loadUnrecoverable) {
             FileLogger.e(TAG, "群聊数据损坏且不可恢复，拒绝写入消息以免覆盖原数据")
@@ -407,7 +412,9 @@ class GroupChatRepository @Inject constructor(
         }
         val current = _snapshot.value
         if (current.groups.none { it.id == message.groupId }) return@ensureLoadedAndLock
-        val capped = capGroupChatMessage(message)
+        val capped = capGroupChatMessage(message).copy(
+            senderAvatarImagePath = sanitizeAvatar(message.senderAvatarImagePath)
+        )
         val existing = current.messages[message.groupId].orEmpty()
         val messages = current.messages + (message.groupId to (existing + capped).takeLast(MAX_MESSAGES_PER_GROUP))
         val groups = current.groups.map {

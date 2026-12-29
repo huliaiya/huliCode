@@ -134,6 +134,13 @@ internal suspend fun BackupManagerImpl.importFromStream(
                 if (captured != null) {
                     val rolled = rollbackRestore(captured, journal)
                     FileLogger.e(TAG, "导入失败，回滚结果：$rolled", e)
+                    // 部分/失败回滚必须让用户看见，不能只写日志静默残留。
+                    if ("部分回滚" in rolled || "回滚失败" in rolled) {
+                        throw BackupImportException(
+                            "${e.message ?: "导入失败"}；已尝试回滚但未完全退回：$rolled",
+                            e
+                        )
+                    }
                 }
                 throw e
             } finally {
@@ -184,7 +191,13 @@ internal fun BackupManagerImpl.scanAndParseMetadata(file: File): Pair<BackupMeta
  */
 internal data class ConfigDirSnapshot(
     val copies: Map<String, File> = emptyMap(),
-    val existingPaths: Set<String> = emptySet()
+    val existingPaths: Set<String> = emptySet(),
+    /**
+     * 既有普通文件但内容未捕获（超副本总量/文件数上限或复制失败）：
+     * 还原若覆盖它们，回滚退不回原内容，报告须明示部分回滚，
+     * 不能静默报整段成功。符号链接不计（回滚保留链接本身）。
+     */
+    val uncapturedPaths: Set<String> = emptySet()
 )
 
 /** 还原前的回滚快照：数据库表与配置目录的高风险状态，失败时整体退回。 */
@@ -562,6 +575,24 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
             }
         }
     }
+    // 未捕获文件明示部分回滚：超 256MB/文件数上限未复制的既有文件
+    // 若已被还原覆盖，原内容退不回来，整段成功会掩盖残留。
+    val uncapturedByDir = listOf(
+        "技能" to snapshot.skillsFiles,
+        "提示词" to snapshot.promptFiles,
+        "子代理" to snapshot.agentFiles,
+        "记忆" to snapshot.memoryFiles
+    ) + snapshot.extraDirs.map { (name, dirSnapshot) -> name to dirSnapshot }
+    uncapturedByDir.forEach { (name, dirSnapshot) ->
+        if (dirSnapshot.uncapturedPaths.isNotEmpty()) {
+            report.recordPartial(
+                "$name 目录 ${dirSnapshot.uncapturedPaths.size} 个既有文件还原前未捕获" +
+                    "（超回滚副本上限 256MB/文件数或复制失败，如 " +
+                    "${dirSnapshot.uncapturedPaths.take(3).joinToString("、")}），" +
+                    "若已被还原覆盖则原内容无法退回"
+            )
+        }
+    }
     // 日志回滚独立执行：前段任一步失败也不能阻断聊天/工作区退回。
     runCatching {
         if (journal != null) {
@@ -643,13 +674,19 @@ internal const val MAX_ROLLBACK_CONFIG_FILES: Int = 20_000
  * 配置上限截断），全部既有条目（含符号链接与超限未捕获文件）记入 existingPaths。
  * 此前按导入上限截断捕获、回滚又删掉快照外全部文件，会把未捕获的既有配置删掉。
  */
-internal fun captureConfigDir(dir: File, destDir: File): ConfigDirSnapshot {
+internal fun captureConfigDir(
+    dir: File,
+    destDir: File,
+    maxBytes: Long = MAX_ROLLBACK_CONFIG_BYTES,
+    maxFiles: Int = MAX_ROLLBACK_CONFIG_FILES
+): ConfigDirSnapshot {
     if (java.nio.file.Files.isSymbolicLink(dir.toPath()) || !dir.isDirectory) {
         return ConfigDirSnapshot()
     }
     destDir.mkdirs()
     val copies = mutableMapOf<String, File>()
     val existing = mutableSetOf<String>()
+    val uncaptured = mutableSetOf<String>()
     var totalBytes = 0L
     var counter = 0
     dir.walkTopDown()
@@ -659,8 +696,14 @@ internal fun captureConfigDir(dir: File, destDir: File): ConfigDirSnapshot {
             val rel = file.relativeTo(dir).invariantSeparatorsPath
             existing += rel
             if (!file.isFile || java.nio.file.Files.isSymbolicLink(file.toPath())) return@forEach
-            if (copies.size >= MAX_ROLLBACK_CONFIG_FILES) return@forEach
-            if (totalBytes + file.length() > MAX_ROLLBACK_CONFIG_BYTES) return@forEach
+            if (copies.size >= maxFiles) {
+                uncaptured += rel
+                return@forEach
+            }
+            if (totalBytes + file.length() > maxBytes) {
+                uncaptured += rel
+                return@forEach
+            }
             val copy = File(destDir, "cfg-${counter++}")
             runCatching {
                 file.inputStream().use { input ->
@@ -669,9 +712,21 @@ internal fun captureConfigDir(dir: File, destDir: File): ConfigDirSnapshot {
             }.onSuccess {
                 copies[rel] = copy
                 totalBytes += file.length()
-            }.onFailure { secureDeleteTemp(copy) }
+            }.onFailure {
+                secureDeleteTemp(copy)
+                uncaptured += rel
+            }
         }
-    return ConfigDirSnapshot(copies = copies, existingPaths = existing)
+    if (uncaptured.isNotEmpty()) {
+        FileLogger.w(
+            BackupManagerImpl.TAG,
+            "回滚快照未捕获 ${uncaptured.size} 个既有文件（超上限/复制失败），" +
+                "还原覆盖它们时回滚为部分回滚：${uncaptured.take(5)}"
+        )
+    }
+    return ConfigDirSnapshot(
+        copies = copies, existingPaths = existing, uncapturedPaths = uncaptured
+    )
 }
 
 /**

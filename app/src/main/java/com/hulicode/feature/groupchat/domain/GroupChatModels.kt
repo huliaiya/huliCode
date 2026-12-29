@@ -1,5 +1,6 @@
 package com.hulicode.feature.groupchat.domain
 
+import java.io.File
 import kotlinx.serialization.Serializable
 
 /** 群聊里的一个智能体角色：头像、名字、职责与技能都可以单独配置。 */
@@ -90,6 +91,22 @@ data class GroupChatUserProfile(
     val avatarImagePath: String? = null,
     val colorArgb: Int = DefaultUserColor
 )
+
+/**
+ * 群聊头像路径 containment：头像只认 App 私有 group_chat 目录内的文件
+ * （选图落点 filesDir/group_chat/avatars/）。state.json/消息 JSONL/
+ * 备份还原/appControl 都能写 avatarImagePath，此前只 trim+限长，
+ * 恶意备份可把路径指向目录外任意图片文件，GroupAvatar 直接解码显示
+ * （路径逃逸）。canonical 解析后必须在 [groupChatDir] 之内（符号链接
+ * 指向目录外同样拒绝）；不合规返回 null，显示回落 emoji/图标。
+ */
+fun sanitizeGroupAvatarPath(path: String?, groupChatDir: File): String? {
+    val raw = path?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (raw.any { it.isISOControl() }) return null
+    val base = runCatching { groupChatDir.canonicalFile }.getOrNull() ?: return null
+    val target = runCatching { File(raw).canonicalFile }.getOrNull() ?: return null
+    return target.path.takeIf { it.startsWith(base.path + File.separator) }
+}
 
 const val LOCAL_USER_SENDER_ID = "local-user"
 

@@ -172,4 +172,101 @@ class MigrationTest {
         assertTrue("迁移 71 应新增 repoOwnerSessionId 列", columns.containsKey("repoOwnerSessionId"))
         assertEquals(null, repoPath)
     }
+
+    /**
+     * 迁移 73：存量账号供应商（旧 id/旧网关主机且带令牌）改写为免费预设
+     * 并清令牌；无令牌同名条目、已钉扎免费条目（用户后填的 Key）、
+     * 仿冒主机一律不动。
+     */
+    @Test
+    fun migrate_72_to_73_rewritesLegacyGatewayProvidersWithTokenOnly() {
+        fun insertProvider(
+            db: androidx.sqlite.db.SupportSQLiteDatabase,
+            id: String,
+            baseUrl: String,
+            apiKey: String,
+            vendorProfileId: String?,
+            customHeaders: String = ""
+        ) {
+            db.execSQL(
+                "INSERT INTO ai_providers (id, name, type, apiKey, multiKeyEnabled, apiKeys, " +
+                    "keyRotationStrategy, keyFailoverThreshold, keyCooldownMinutes, " +
+                    "keySwitchStatusCodes, maxConcurrentRequests, baseUrl, defaultModel, " +
+                    "models, selectedModel, isEnabled, useFullUrl, useResponseApi, " +
+                    "useResponseWebSocket, anthropicCacheBreakpoints, openaiChatCacheKey, " +
+                    "balanceScriptPath, balanceRefreshInterval, userAgent, customHeaders, " +
+                    "sortOrder, proxyEnabled, proxyType, proxyHost, proxyPort, " +
+                    "proxyUsername, proxyPassword, scriptParams, vendor_profile_id) VALUES (" +
+                    "'$id', 'old', 'OPENAI', '$apiKey', 0, '', 'SEQUENTIAL', 2, 5, '', 0, " +
+                    "'$baseUrl', 'old-model', '[\"old-model\"]', 'old-model', 1, 0, 0, 0, 1, 0, " +
+                    "'', 5, '', '$customHeaders', 0, 0, 'HTTP', '', 0, '', '', '', " +
+                    (vendorProfileId?.let { "'$it'" } ?: "NULL") + ")"
+            )
+        }
+
+        helper.createDatabase(dbName, 72).apply {
+            // 旧 id + 令牌：改写。
+            insertProvider(this, "huli-gateway", "https://example.com", "enc-token", null)
+            // 旧网关主机 + 鉴权头令牌：改写。
+            insertProvider(
+                this, "legacy-host", "https://gateway.huliaiya.icu/v1", "", null,
+                customHeaders = "enc-headers"
+            )
+            // 旧 id 无令牌：不动。
+            insertProvider(this, "huli-gateway-notoken", "https://gateway.huliaiya.icu", "", null)
+            // 已钉扎免费条目 + 用户后填 Key：不动（不是旧账号令牌）。
+            insertProvider(
+                this, "pinned-free", "https://aiapi.huliaiya.icu", "enc-user-key", "hulicode"
+            )
+            // 仿冒主机 + 令牌：不动。
+            insertProvider(
+                this, "lookalike", "https://gateway.huliaiya.icu.evil.com", "enc-token", null
+            )
+        }.close()
+
+        val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
+            .addMigrations(*MigrationLoader.loadMigrations(context))
+            .build()
+        val rows = mutableMapOf<String, Map<String, String?>>()
+        db.openHelper.writableDatabase.query(
+            "SELECT id, name, apiKey, baseUrl, defaultModel, models, selectedModel, " +
+                "customHeaders, vendor_profile_id, maxConcurrentRequests FROM ai_providers"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                rows[cursor.getString(0)] = mapOf(
+                    "name" to cursor.getString(1),
+                    "apiKey" to cursor.getString(2),
+                    "baseUrl" to cursor.getString(3),
+                    "defaultModel" to cursor.getString(4),
+                    "models" to cursor.getString(5),
+                    "selectedModel" to cursor.getString(6),
+                    "customHeaders" to cursor.getString(7),
+                    "vendor" to cursor.getString(8),
+                    "maxConcurrent" to cursor.getInt(9).toString()
+                )
+            }
+        }
+        db.close()
+
+        for (id in listOf("huli-gateway", "legacy-host")) {
+            val row = rows.getValue(id)
+            assertEquals("迁移 73 应改写 $id 为免费预设", "免费模型", row["name"])
+            assertEquals("", row["apiKey"])
+            assertEquals("https://aiapi.huliaiya.icu", row["baseUrl"])
+            assertEquals("huli-free", row["defaultModel"])
+            assertEquals("[\"huli-free\"]", row["models"])
+            assertEquals("huli-free", row["selectedModel"])
+            assertEquals("", row["customHeaders"])
+            assertEquals("hulicode", row["vendor"])
+            assertEquals("2", row["maxConcurrent"])
+        }
+        assertEquals("old", rows.getValue("huli-gateway-notoken")["name"])
+        assertEquals("enc-user-key", rows.getValue("pinned-free")["apiKey"])
+        assertEquals("old-model", rows.getValue("pinned-free")["defaultModel"])
+        assertEquals("enc-token", rows.getValue("lookalike")["apiKey"])
+        assertEquals(
+            "https://gateway.huliaiya.icu.evil.com",
+            rows.getValue("lookalike")["baseUrl"]
+        )
+    }
 }

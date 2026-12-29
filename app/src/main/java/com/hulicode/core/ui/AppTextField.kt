@@ -109,20 +109,16 @@ fun AppTextField(
     // 内部值并清掉 composition，输入法语音输入（靠 setComposingText 连续上屏）会被反复打断。
     // 外部值只有在不是自己刚发出的回声、且当前不在 composing 时才同步进来（清空/程序改写仍生效）。
     var fieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
-    var lastEmitted by remember { mutableStateOf(value) }
-    // 本次 composing 期间发出过的文本：外部 value 若是其中之一，只是父级状态
-    // 滞后回写的旧回声，不能当外部改写覆盖（会清 composition 打断语音输入）。
-    var emittedWhileComposing by remember { mutableStateOf<List<String>>(emptyList()) }
-    // composing 期间到达的真外部改写（清空/程序改写/切会话）先挂起，
-    // composition 结束时再同步进来并回发父级确认，此前直接丢弃且永不重跑。
+    // 回声判定走未确认队列（见 TextFieldEchoTracker）：已确认过的旧文本
+    // 再被外部程序改写成同一字符串时不会被误判回声而吞掉（回声碰撞）。
+    val echoTracker = remember { TextFieldEchoTracker(value) }
     LaunchedEffect(value, fieldValue.composition == null) {
-        if (value == lastEmitted) {
-            if (fieldValue.composition == null) emittedWhileComposing = emptyList()
-        } else if (fieldValue.composition == null && fieldValue.text != value &&
-            value !in emittedWhileComposing
+        val composing = fieldValue.composition != null
+        if (echoTracker.onExternalValue(value, composing) ==
+            TextFieldEchoTracker.Decision.SYNC_EXTERNAL &&
+            fieldValue.text != value
         ) {
             fieldValue = TextFieldValue(value, TextRange(value.length))
-            lastEmitted = value
             onValueChange(value)
         }
     }
@@ -130,15 +126,8 @@ fun AppTextField(
     OutlinedTextField(
         value = fieldValue,
         onValueChange = { new ->
-            if (new.composition != null) {
-                emittedWhileComposing = if (fieldValue.composition == null) {
-                    listOf(new.text)
-                } else {
-                    (emittedWhileComposing + new.text).takeLast(64)
-                }
-            }
+            echoTracker.onEmit(new.text)
             fieldValue = new
-            lastEmitted = new.text
             onValueChange(new.text)
         },
         modifier = modifier,
@@ -161,4 +150,71 @@ fun AppTextField(
         shape = shape,
         colors = colors
     )
+}
+
+/**
+ * 输入框回声判定状态机（纯逻辑，单测覆盖回声碰撞）。
+ *
+ * 父级状态异步回写时，外部 value 会滞后于本地文本：滞后值是自己刚
+ * 发出、父级尚未确认的文本，不能当外部改写覆盖进来（会清 IME
+ * composition、打断语音输入）。此前用「composing 期间发出过的全部
+ * 文本集合」判定：外部程序后来把值改写成其中任一旧字符串（碰撞），
+ * 会被误判回声永久吞掉；且集合在 value 迟迟不等于最终文本时不清，
+ * 旧字符串长期被封。
+ *
+ * 改为未确认队列：发出入队，外部 value 与队中某项相等视为回声并
+ * 确认到该项为止（之前的更旧回声一并确认）；已确认过的字符串再
+ * 出现不在队中，按真外部改写同步。composing 期间的真外部改写先
+ * 挂起（[Decision.DEFER_EXTERNAL]），composition 结束且父级仍是
+ * 该值时再同步；期间本地继续发出新文本则以本地为准、挂起作废
+ * （父级会被本地回发覆盖）。
+ */
+internal class TextFieldEchoTracker(initialValue: String) {
+
+    enum class Decision { ECHO, SYNC_EXTERNAL, DEFER_EXTERNAL }
+
+    private var lastEmitted: String = initialValue
+    private val unacked = ArrayDeque<String>()
+    private var pendingExternal: String? = null
+
+    /** 本地发出新文本（IME/键盘）时登记。 */
+    fun onEmit(text: String) {
+        if (text == lastEmitted && unacked.isEmpty()) return
+        lastEmitted = text
+        unacked.addLast(text)
+        while (unacked.size > MAX_UNACKED) unacked.removeFirst()
+        // 本地继续输入：挂起的外部改写作废，避免结束时覆盖新输入。
+        pendingExternal = null
+    }
+
+    /**
+     * 外部 value 到达时判定。[composing] 为当前是否在 IME composition 中。
+     * SYNC_EXTERNAL 时调用方把本地文本同步为 value 并回发确认。
+     */
+    fun onExternalValue(value: String, composing: Boolean): Decision {
+        if (value == lastEmitted) {
+            unacked.clear()
+            pendingExternal = null
+            return Decision.ECHO
+        }
+        val ackIndex = unacked.indexOf(value)
+        if (ackIndex >= 0) {
+            repeat(ackIndex + 1) { unacked.removeFirst() }
+            return Decision.ECHO
+        }
+        if (composing) {
+            pendingExternal = value
+            return Decision.DEFER_EXTERNAL
+        }
+        // composition 已结束：挂起值与当前外部值一致才同步挂起的那次
+        // 改写；外部值已变成别的（本地回发覆盖/新改写）按当前值同步。
+        pendingExternal = null
+        unacked.clear()
+        lastEmitted = value
+        return Decision.SYNC_EXTERNAL
+    }
+
+    private companion object {
+        const val MAX_UNACKED = 64
+    }
 }

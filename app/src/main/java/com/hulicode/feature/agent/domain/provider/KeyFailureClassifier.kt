@@ -19,6 +19,8 @@ import retrofit2.HttpException
  */
 fun Throwable.isKeySwitchFailure(statusCodes: Set<Int> = DEFAULT_KEY_SWITCH_STATUS_CODES): Boolean {
     if (isConversationBlocked(this)) return false
+    // 终局错误（如免费次数超限）换 Key 无益，不轮换。
+    if (hasTerminalProviderError()) return false
     // bad_response_status_code 包装透传的上游码与真实状态码同等对待：
     // param=401/403/402/429 是坏 Key/限流，必须切 Key，不能当网关瞬时
     // 错误同 Key 反复重发。同样受自定义码表约束。
@@ -84,6 +86,8 @@ private const val MAX_CAUSE_DEPTH = 5
  */
 fun Throwable.isBalanceOrQuotaError(): Boolean {
     if (isConversationBlocked(this)) return false
+    // 终局错误不是余额类：不走余额退避重试（次日前结果不变）。
+    if (hasTerminalProviderError()) return false
     var candidate = false
     val candidateStatuses = mutableSetOf<Int>()
     var hardVeto = false
@@ -179,6 +183,7 @@ fun Throwable.isBalanceOrQuotaError(): Boolean {
  */
 fun Throwable.isForbidden403Error(): Boolean {
     if (isConversationBlocked(this)) return false
+    if (hasTerminalProviderError()) return false
     if (isBalanceOrQuotaError()) return false
     // 响应体明确鉴权/参数错的 403 不是普通 403：切完 Key 快速失败，不退避重试。
     if (isExplicitNonRetryable403Error()) return false

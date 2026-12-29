@@ -269,7 +269,9 @@ fun AIEditorTheme(
     }
     // 卡片透明度扩大覆盖：语义卡面（上）+ surfaceVariant（chip/次级卡面）同步；
     // 但弹层容器（Dialog=surfaceContainerHigh、BottomSheet=surfaceContainerLow、
-    // 默认菜单=surfaceContainer、抽屉=surfaceContainerLow）一律 alpha 兜底近不透明，
+    // 默认菜单=surfaceContainer）一律 alpha 兜底近不透明；抽屉不走这里的
+    // surfaceContainerLow 默认值，统一经 drawerContainerColor 取
+    // surfaceContainerHigh + DRAWER_GLASS_ALPHA（玻璃档）/1（其余档），
     // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
     val cardA = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f

@@ -1,10 +1,16 @@
 # CI 工作流硬化 patch（待手动应用）
 
-`ci-hardening.patch` 是相对当前基线（`4fbcec60`）的 `.github/` 全部变更
-（双架构 release、docs-deploy、新增 ci.yml、dependabot.yml 注释修正；
-dependabot.yml 本身已在 main 上，patch 只改其误导注释，不再新建）。
-当前推送通道（连接器）对 workflows 文件返回 403，无法随代码一起推 main，
-需要有 workflows 写权限的账号应用后提交。
+`ci-hardening.patch` 是 `.github/` 全部变更（双架构 release、docs-deploy、
+新增 ci.yml、dependabot.yml 注释修正；dependabot.yml 本身已在 main 上，
+patch 只改其误导注释，不再新建）。
+
+**状态：未落地。** 2026-12-29 对 main `6eabcb1` 复核
+`git apply --check docs/ci-patches/ci-hardening.patch` 可干净应用，
+但当前推送通道（连接器）对 workflows 文件返回 403，无法随代码一起
+推 main，main 上的 workflows 仍是旧版（无 ci.yml 测试门禁、无
+sign/verify-ci job 拆分、action 未 pin）。不要把本 patch 描述成
+已生效的 CI 硬化；需要有 workflows 写权限的账号按下面步骤应用、
+配好变量/环境 secrets 并跑通 preview 后才算落地。
 
 ## 应用步骤
 

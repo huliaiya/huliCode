@@ -287,7 +287,7 @@ fun EndModalDrawer(
                 }
                 .width(drawerWidth)
                 .fillMaxHeight()
-                // 右抽屉与左抽屉同一高不透明口径：容器色玻璃档 alpha=0.94
+                // 右抽屉与左抽屉同一高不透明口径：容器玻璃档 DRAWER_GLASS_ALPHA
                 // 非全不透，此前右抽屉只有容器色、无面层叠加，是三处抽屉里
                 // 最透的，下层对话文字透上来重叠。玻璃档补与左抽屉
                 // （ChatDrawer）一致的液态玻璃面层 tint，叠加后保可读；

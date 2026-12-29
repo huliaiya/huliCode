@@ -476,6 +476,8 @@ private val NON_RETRYABLE_STREAM_CODES =
  */
 fun isRetriableConversationError(t: Throwable): Boolean {
     if (t is CancellationException) return false
+    // 终局错误（如免费模型每日次数超限）：重试只会再次被本地拦截。
+    if (t.hasTerminalProviderError()) return false
     // 非流式本地超时结果不确定（可能已计费），绝不自动重发。
     if (t is AmbiguousRequestTimeoutException) return false
     if (isConversationBlocked(t)) return false
@@ -521,7 +523,7 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
         var vetoDepth = 0
         while (veto != null && vetoDepth < MAX_CAUSE_DEPTH) {
             if (veto is CancellationException || veto is AmbiguousRequestTimeoutException ||
-                veto is LocalPolicyException ||
+                veto is LocalPolicyException || veto is TerminalProviderException ||
                 veto is java.security.cert.CertificateException
             ) return false
             veto = veto.cause
@@ -529,6 +531,7 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
         }
         return true
     }
+    if (t.hasTerminalProviderError()) return false
     // 第一遍沿 cause 链全扫描：确定性拒绝直接否决（哪怕外层是 503/server_error
     // 这类瞬时包装），结构化瞬时错误先记下、扫完整条链确认无否决才定性。
     // 本地策略确定性拒绝（公网明文、跨源重定向）与证书校验失败原样重试
@@ -694,6 +697,8 @@ private val CLOSED_STREAM_MESSAGES = setOf("closed", "socket closed", "stream cl
  * 次数用完为止。流内明确权限码（permission_error 等）仍是确定性错误。
  */
 fun isDeterministicClientError(t: Throwable): Boolean {
+    // 终局错误快速失败，不进退避重试烧次数。
+    if (t.hasTerminalProviderError()) return true
     if (t.isMultimodalNotEnabledError() || t.maxOutputTokensLimitFromError() != null ||
         t.isUnsupportedPenaltyError() || t.isUnsupportedMaxTokensFieldError()
     ) return true
@@ -808,6 +813,8 @@ private const val MAX_CAUSE_DEPTH = 5
  * Key（单 Key）且尚未吐字时，退避重试才是正确处理——429 是瞬时限流，常带 Retry-After。
  */
 fun isRateLimitError(t: Throwable): Boolean {
+    // 终局错误不是限流：不走限流退避/切 Key。
+    if (t.hasTerminalProviderError()) return false
     // bad_response_status_code 透传的上游 429 就是限流：切 Key / 限流退避，
     // 不能当网关瞬时错误同 Key 原样重发。外层包装 400 不否决它。
     if (t.badResponseUpstreamStatusCode() == 429) return true

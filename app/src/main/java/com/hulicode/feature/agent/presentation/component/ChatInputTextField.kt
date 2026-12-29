@@ -406,20 +406,23 @@ internal fun FullScreenInputDialog(
                 var fieldValue by remember {
                     mutableStateOf(TextFieldValue(value, TextRange(value.length)))
                 }
-                var lastEmitted by remember { mutableStateOf(value) }
-                LaunchedEffect(value) {
-                    if (value != lastEmitted && fieldValue.composition == null &&
+                val echoTracker = remember {
+                    com.hulicode.core.ui.TextFieldEchoTracker(value)
+                }
+                LaunchedEffect(value, fieldValue.composition == null) {
+                    if (echoTracker.onExternalValue(
+                            value, fieldValue.composition != null
+                        ) == com.hulicode.core.ui.TextFieldEchoTracker.Decision.SYNC_EXTERNAL &&
                         fieldValue.text != value
                     ) {
                         fieldValue = TextFieldValue(value, TextRange(value.length))
-                        lastEmitted = value
                     }
                 }
                 TextField(
                     value = fieldValue,
                     onValueChange = { new ->
+                        echoTracker.onEmit(new.text)
                         fieldValue = new
-                        lastEmitted = new.text
                         onValueChange(new.text)
                     },
                     modifier = Modifier

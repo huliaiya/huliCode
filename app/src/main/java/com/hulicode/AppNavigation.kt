@@ -961,7 +961,7 @@ fun AppNavigation(
                     drawerShape = RectangleShape,
                     // 左抽屉高不透明：settingsPageBackground 在玻璃/自定义背景下
                     // alpha=0，抽屉透明底与下层对话文字重叠（P0）；容器玻璃档
-                    // alpha=0.94 非全不透，靠 ChatDrawer 面层 tint 叠加保可读。
+                    // alpha=DRAWER_GLASS_ALPHA 非全不透，靠 ChatDrawer 面层 tint 保可读。
                     drawerContainerColor = drawerContainerColor(),
                     drawerTonalElevation = 0.dp,
                     modifier = Modifier.width(drawerWidth())

@@ -82,6 +82,14 @@ internal fun HomeFreeModelCard() {
         viewModel.refresh()
         onPauseOrDispose { }
     }
+    // 首页常驻跨上海 0 点时没有 resume 事件：定时重读，跨日自动归零，
+    // 不 stale 在昨天的已用/剩余上。刷新与计数同锁，不会写回旧值。
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(30_000L)
+            viewModel.refresh()
+        }
+    }
     val limit = FreeModelDailyQuota.DAILY_SOFT_LIMIT
     val remaining = (limit - used).coerceAtLeast(0)
     DashboardCard(title = stringResource(R.string.home_free_model_title)) {

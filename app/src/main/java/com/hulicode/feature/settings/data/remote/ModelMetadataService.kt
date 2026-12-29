@@ -8,7 +8,11 @@ import com.hulicode.feature.settings.data.local.CustomModelMetadataStore
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
 import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
+import com.hulicode.feature.agent.domain.repository.AIProviderRepository
+import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -33,7 +37,8 @@ import javax.inject.Singleton
 class ModelMetadataService @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val customModelMetadataStore: CustomModelMetadataStore,
-    private val mirrorLookup: GitHubMirrorLookup
+    private val mirrorLookup: GitHubMirrorLookup,
+    private val providerRepository: AIProviderRepository
 ) : ModelMetadataSource {
     private val json = Json { ignoreUnknownKeys = true }
     private val activeCatalogParses = java.util.concurrent.atomic.AtomicInteger(0)
@@ -57,24 +62,46 @@ class ModelMetadataService @Inject constructor(
     override suspend fun resolve(providerId: String, type: ProviderType, modelId: String): ModelMetadata =
         withContext(Dispatchers.IO) {
             val catalog = loadCatalog()
-            val auto = findMetadata(catalog, type, modelId) ?: default(type, modelId)
+            val auto = findMetadata(catalog, type, modelId)
+                ?: default(type, modelId, grantsFreeContext(providerId, modelId))
             mergeCustom(providerId, modelId, auto)
         }
 
-    /** 仅按目录/内置规则识别（不含自定义覆盖），供「手动添加模型」自动填充与重置为默认元数据。 */
+    /**
+     * 仅按目录/内置规则识别（不含自定义覆盖），供「手动添加模型」自动填充与重置为默认元数据。
+     * 无供应商上下文：同名 huli-free 不套免费模型 1M 窗口（任意供应商把模型
+     * 命名为 huli-free 不等于免费通道）；钉扎免费条目的自动填充由调用方
+     * 改走 [resolve]（带 providerId 判定）。
+     */
     override suspend fun resolveAuto(type: ProviderType, modelId: String): ModelMetadata =
         withContext(Dispatchers.IO) {
-            findMetadata(loadCatalog(), type, modelId) ?: default(type, modelId)
+            findMetadata(loadCatalog(), type, modelId) ?: default(type, modelId, grantFreeContext = false)
         }
 
     override suspend fun resolveAll(providerId: String, type: ProviderType, modelIds: List<String>): Map<String, ModelMetadata> =
         withContext(Dispatchers.IO) {
             val catalog = loadCatalog()
+            val grantFree = modelIds.any { it.trim() == FREE_PROVIDER_MODEL } &&
+                grantsFreeContext(providerId, FREE_PROVIDER_MODEL)
             modelIds.associateWith { modelId ->
-                val auto = findMetadata(catalog, type, modelId) ?: default(type, modelId)
+                val auto = findMetadata(catalog, type, modelId)
+                    ?: default(type, modelId, grantFree && modelId.trim() == FREE_PROVIDER_MODEL)
                 mergeCustom(providerId, modelId, auto)
             }
         }
+
+    /**
+     * 免费模型 1M 窗口的授予判定：模型须正是 huli-free，且供应商须是
+     * 内置免费条目或档案+端点+模型三重钉扎的免费通道。只看模型名会让
+     * 任意自备供应商的同名模型白套 1M，压缩/预算按假窗口算、请求超限。
+     * 仅 huli-free 时才查库，普通模型零额外开销。
+     */
+    private suspend fun grantsFreeContext(providerId: String, modelId: String): Boolean {
+        if (modelId.trim() != FREE_PROVIDER_MODEL) return false
+        if (providerId == FreeModelDailyQuota.BUILTIN_PROVIDER_ID) return true
+        val config = runCatching { providerRepository.getProviderById(providerId) }.getOrNull()
+        return grantsFreeContext(providerId, modelId, config)
+    }
 
     /** 自定义元数据优先于自动解析（拉取/内置）结果；providerId 为空（未关联配置）时跳过合并。 */
     private suspend fun mergeCustom(providerId: String, modelId: String, auto: ModelMetadata): ModelMetadata {
@@ -183,9 +210,14 @@ class ModelMetadataService @Inject constructor(
     }
 
     /** 目录中匹配不到模型时的兜底：统一视为文本模型，128k 输入 / 64k 输出。 */
-    private fun default(type: ProviderType, modelId: String): ModelMetadata {
-        // 内置免费模型：上下文 1M 写死在预设里，目录匹配不到时也不能回落 128k。
-        if (modelId.trim().equals("huli-free", ignoreCase = true)) {
+    private fun default(
+        type: ProviderType,
+        modelId: String,
+        grantFreeContext: Boolean
+    ): ModelMetadata {
+        // 内置/钉扎免费模型：上下文 1M 写死在预设里，目录匹配不到时也不能回落 128k。
+        // 授予范围已由 grantsFreeContext 收窄，同名任意供应商不套。
+        if (grantFreeContext && modelId.trim() == FREE_PROVIDER_MODEL) {
             return ModelMetadata(
                 id = modelId,
                 providerId = "hulicode",
@@ -220,6 +252,17 @@ class ModelMetadataService @Inject constructor(
                 ?.let { runCatching { it.jsonArray }.getOrNull() }
                 ?.mapNotNull { runCatching { it.jsonObject }.getOrNull() }
                 .orEmpty()
+
+        /** 1M 授予纯判定（单测覆盖）：内置 id 或钉扎免费配置 + 模型正是 huli-free。 */
+        internal fun grantsFreeContext(
+            providerId: String,
+            modelId: String,
+            config: AIProviderConfig?
+        ): Boolean {
+            if (modelId.trim() != FREE_PROVIDER_MODEL) return false
+            if (providerId == FreeModelDailyQuota.BUILTIN_PROVIDER_ID) return true
+            return config != null && config.id == providerId && config.isPinnedFreeProvider
+        }
 
         /** 从 models.dev 的 reasoning_options 数组中提取 effort 类型的档位 values；无 effort 档位时返回空列表。 */
         fun parseReasoningOptions(reasoningOptions: JsonElement?): List<String> =

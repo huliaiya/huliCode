@@ -37,6 +37,15 @@ import androidx.compose.ui.unit.dp
  * 所有导航控件都从这里取色，禁止再各处复制 FAFAFA/121212 等色值。
  */
 
+/**
+ * 抽屉玻璃档容器不透明度（唯一口径）：左抽屉（ModalDrawerSheet 容器）、
+ * 大屏侧栏、右抽屉（EndModalDrawer 底 + ProjectToolsDrawerSheet 容器）
+ * 全部经 [drawerContainerColor] 取此值，面层再叠 liquidGlassSurface
+ * tint（0.55~0.80）保可读；MIUI/默认档为 1 全不透明。各处注释只引用
+ * 本常量名，不再各写一份数字/口径，避免注释与实现矛盾。
+ */
+const val DRAWER_GLASS_ALPHA: Float = 0.94f
+
 @Composable
 fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() >= 0.5f
 
@@ -180,11 +189,11 @@ fun topBarContainerColor(): Color =
     navBarBarContainerColor(LocalFloatingTabBarStyle.current, MaterialTheme.colorScheme.surface)
 
 /**
- * 抽屉容器色：高不透明、非全不透明。玻璃/自定义背景下 alpha=0.94
- * 磨砂（透出背景图但不透下层文字），还须叠抽屉面层 tint 才保可读
- * （左抽屉 ChatDrawer、右抽屉 EndModalDrawer 同一面层口径）；
- * MIUI/默认档 alpha=1 全不透明。抽屉盖在对话内容上，低透明底会与
- * 下层文字重叠（P0）。
+ * 抽屉容器色：高不透明、非全不透明。玻璃/自定义背景下
+ * alpha=[DRAWER_GLASS_ALPHA] 磨砂（透出背景图但不透下层文字），
+ * 还须叠抽屉面层 tint 才保可读（左抽屉 ChatDrawer、右抽屉
+ * EndModalDrawer 同一面层口径）；MIUI/默认档 alpha=1 全不透明。
+ * 抽屉盖在对话内容上，低透明底会与下层文字重叠（P0）。
  */
 @Composable
 fun drawerContainerColor(): Color {
@@ -196,9 +205,11 @@ fun drawerContainerColor(): Color {
     }
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
         MaterialTheme.colorScheme.background.alpha < 1f
-    // 0.78 时下层对话文字透过抽屉与会话列表重叠（真机截图）；抬到与
-    // 弹出菜单玻璃一致的 0.94 高不透明磨砂，折射只在抽屉面层做。
-    return MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glass) 0.94f else 1f)
+    // 0.78 时下层对话文字透过抽屉与会话列表重叠（真机截图）；抬到
+    // DRAWER_GLASS_ALPHA 高不透明磨砂，折射只在抽屉面层做。
+    return MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+        alpha = if (glass) DRAWER_GLASS_ALPHA else 1f
+    )
 }
 
 /** 弹层（Dialog/BottomSheet/默认菜单）兜底面色：永远不透明，不透字。 */

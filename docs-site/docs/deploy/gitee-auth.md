@@ -30,7 +30,7 @@ Gitee 官方只有授权码模式，换令牌必须带 Client Secret，且没有
    curl https://你的-worker-地址/health   # rate_backend 应为 "d1"
    ```
 
-   `ALLOW_LEGACY_EXCHANGE` 默认 `"false"`（无本机秘密意图的旧代换默认拒绝；只在协调部署过渡期临时开启）。
+   `ALLOW_LEGACY_EXCHANGE` 默认 `"false"`（无本机秘密意图的旧代换默认拒绝；只在协调部署过渡期临时开启，且必须同时设 `ALLOW_LEGACY_EXCHANGE_UNTIL` 为未来 31 天内的 ISO 时间，缺期限/过期代码按关闭处理）。`wrangler.toml` 里 D1 绑定默认注释、database_id 为占位：部署前必须先建 D1、把真实 database_id 写回并取消注释（代码在 `REQUIRE_D1_RATE_LIMIT="true"` 且未绑 D1 时 fail-closed 返回 503，不会静默降级内存限流）；线上 Worker 是否已绑 D1、legacy 是否已关，须在 Cloudflare 控制台/两入口 `/health` 核对，仓库代码无法确认线上状态。
 5. 把 App 代码 `GitOAuth.kt` 里两个常量改成你自己的，重新构建 App：
    - `DEFAULT_GITEE_CLIENT_ID` 改为你应用的 Client ID；
    - `DEFAULT_GITEE_PROXY_URL` 改为你 Worker 的地址。代换只在 Client ID 与内置默认一致时才走，两个必须配套改。

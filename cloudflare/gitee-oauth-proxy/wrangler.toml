@@ -26,8 +26,11 @@ RATE_LIMIT_GLOBAL_PER_HOUR = "5000"
 # 整体不可用（App 会回退本机 Secret 流程）。
 REQUIRE_D1_RATE_LIMIT = "true"
 # 过渡期兼容旧 App（无本机秘密意图的代换）默认关闭；只有协调部署
-# 过渡期才临时改 "true"，新 App 全量后必须改回 "false"。
+# 过渡期才临时改 "true"，且必须同时把 ALLOW_LEGACY_EXCHANGE_UNTIL
+# 设为未来 31 天内的 ISO 时间（如 "2027-01-15T00:00:00Z"），缺期限/
+# 过期/过远代码一律按关闭处理。新 App 全量后改回 "false" 并清空期限。
 ALLOW_LEGACY_EXCHANGE = "false"
+ALLOW_LEGACY_EXCHANGE_UNTIL = ""
 # Turnstile（可选）：App 支持传 turnstile_token 前严禁配置 secret
 # TURNSTILE_SECRET_KEY（误配代换全挂）；配置时必须同时填下面
 # 两项清单，否则 503。

@@ -121,33 +121,23 @@ internal fun ChatInputBar(
     // 草稿经 StateFlow 异步回写，语音输入连续 composing 时外部 value 会滞后于本地文本；
     // 若把滞后的旧值当外部改写覆盖进来，composition 被清、语音输入被打断。
     // 只同步「不是自己发出的回声、且不在 composing」的外部改写（清空/快捷命令/切会话仍生效）。
-    var lastEmittedText by remember { mutableStateOf(value) }
-    // 本次 composing 期间发出过的文本：草稿 StateFlow 滞后回写的旧值必在其中，
-    // 不能当外部改写覆盖；不在其中的才是真外部改写（清空/快捷命令/切会话）。
-    var emittedWhileComposing by remember { mutableStateOf<List<String>>(emptyList()) }
-    // composing 期间到达的真外部改写先挂起，composition 结束时同步并回发确认，
-    // 此前直接丢弃且 effect 不重跑，外部改写永久丢失。
+    // 回声判定与 AppTextField 共用未确认队列状态机：已确认旧文本再被
+    // 外部改写成同一字符串不误判回声（回声碰撞），真外部改写
+    // （清空/快捷命令/切会话）composing 期间挂起、结束后同步。
+    val echoTracker = remember { com.hulicode.core.ui.TextFieldEchoTracker(value) }
     LaunchedEffect(value, inputFieldValue.composition == null) {
-        if (value == lastEmittedText) {
-            if (inputFieldValue.composition == null) emittedWhileComposing = emptyList()
-        } else if (inputFieldValue.composition == null && inputFieldValue.text != value &&
-            value !in emittedWhileComposing
+        val composing = inputFieldValue.composition != null
+        if (echoTracker.onExternalValue(value, composing) ==
+            com.hulicode.core.ui.TextFieldEchoTracker.Decision.SYNC_EXTERNAL &&
+            inputFieldValue.text != value
         ) {
             inputFieldValue = TextFieldValue(value, TextRange(value.length))
-            lastEmittedText = value
             onValueChange(value)
         }
     }
     val onInputFieldValueChange: (TextFieldValue) -> Unit = { new ->
-        if (new.composition != null) {
-            emittedWhileComposing = if (inputFieldValue.composition == null) {
-                listOf(new.text)
-            } else {
-                (emittedWhileComposing + new.text).takeLast(64)
-            }
-        }
+        echoTracker.onEmit(new.text)
         inputFieldValue = new
-        lastEmittedText = new.text
         onValueChange(new.text)
     }
 

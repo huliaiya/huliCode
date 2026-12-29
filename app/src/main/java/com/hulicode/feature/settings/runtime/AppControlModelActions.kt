@@ -233,7 +233,11 @@ class AppControlModelActions @Inject constructor(
         autoFetch: Boolean,
         persistApiMetadata: Boolean = true
     ): Triple<ModelMetadata, Boolean, String?> {
-        val catalog = metadataSource.resolveAuto(provider.type, model)
+        val catalog = if (provider.isPinnedFreeProvider) {
+            metadataSource.resolve(provider.id, provider.type, model)
+        } else {
+            metadataSource.resolveAuto(provider.type, model)
+        }
         if (!autoFetch) return Triple(catalog, false, null)
         if (provider.baseUrl.isBlank() || !provider.hasUsableApiKey) {
             return Triple(catalog, false, "提供商未配置端点或 API Key，已用目录配置填充")

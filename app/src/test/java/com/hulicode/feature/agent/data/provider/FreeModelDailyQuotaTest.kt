@@ -58,4 +58,20 @@ class FreeModelDailyQuotaTest {
         assertEquals(FreeModelDailyQuota.DAILY_SOFT_LIMIT + 5, quota.usedToday())
         assertEquals(0, quota.remainingToday())
     }
+
+    @Test
+    fun refreshUsedToday_concurrentWithRecordSend_neverRegressesFlow() {
+        val quota = FreeModelDailyQuota(context)
+        val threads = (1..4).map {
+            Thread { repeat(50) { quota.recordSend("https://aiapi.huliaiya.icu", "huli-free") } }
+        } + (1..2).map {
+            Thread { repeat(100) { quota.refreshUsedToday() } }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        quota.refreshUsedToday()
+        // 刷新与计数同锁：流最终等于真实计数，不 stale 在刷新前的旧值。
+        assertEquals(200, quota.usedToday())
+        assertEquals(200, quota.usedTodayFlow.value)
+    }
 }

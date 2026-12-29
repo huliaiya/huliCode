@@ -529,7 +529,9 @@ object AndroidCliCommands {
         "echo \"按官方方式安装 Android CLI（\$pkg）：\$url\"",
         "tmp=\"\$(\"\$MKTEMP_BIN\")\" || { echo \"无法创建临时文件，安装中止\"; exit 3; }",
         "marker=\"\$tmp.marker\"; : > \"\$marker\"",
-        "if [ -n \"\$CURL_BIN\" ]; then \"\$CURL_BIN\" -fsSL -o \"\$tmp\" \"\$url\"; dl=\$?; elif [ -n \"\$WGET_BIN\" ]; then \"\$WGET_BIN\" -q -O \"\$tmp\" \"\$url\"; dl=\$?; else echo \"缺少受信路径下的 curl/wget，无法下载安装脚本\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 3; fi",
+        // 下载收紧：只许 https（含重定向不降级）、体积封顶 5MiB，
+        // 防重定向把任意内容喂给 bash；官方无校验和，不臆造。
+        "if [ -n \"\$CURL_BIN\" ]; then \"\$CURL_BIN\" --proto '=https' --proto-redir '=https' -fsSL --max-filesize 5242880 -o \"\$tmp\" \"\$url\"; dl=\$?; elif [ -n \"\$WGET_BIN\" ]; then \"\$WGET_BIN\" --https-only -q -O \"\$tmp\" \"\$url\"; dl=\$?; else echo \"缺少受信路径下的 curl/wget，无法下载安装脚本\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 3; fi",
         "if [ \$dl -ne 0 ]; then echo \"下载安装脚本失败（退出码 \$dl）：\$url\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 5; fi",
         "if [ ! -s \"\$tmp\" ]; then echo \"下载的安装脚本为空，拒绝执行\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 5; fi",
         "IFS= read -r first_line < \"\$tmp\" || first_line=\"\"",

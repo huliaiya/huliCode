@@ -28,8 +28,14 @@ find_android_cli() {
 
 if ! ANDROID_BIN="$(find_android_cli)"; then
   cat >&2 <<'EOF'
-未找到 Android CLI。安装（Linux x86_64）：
-  curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+未找到 Android CLI。安装（Linux x86_64，不要 curl | bash 直管执行：
+先下载到文件、核对来源与 shebang，再执行并验证版本）：
+  tmp="$(mktemp)"
+  curl --proto '=https' --proto-redir '=https' -fsSL --max-filesize 5242880 \
+    -o "$tmp" https://dl.google.com/android/cli/latest/linux_x86_64/install.sh
+  head -1 "$tmp"   # 应为 shebang；不是就删掉不要执行
+  bash "$tmp" && rm -f "$tmp"
+  ~/.local/bin/android --version
 或把二进制放到 ~/workspace/tools/android-cli/android，
 或用 ANDROID_CLI=/path/to/android 指定。
 EOF

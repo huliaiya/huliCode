@@ -1674,6 +1674,7 @@ object BackupSecurity {
 class RollbackReport {
     private val succeeded = mutableListOf<String>()
     private val failed = mutableListOf<String>()
+    private val partial = mutableListOf<String>()
 
     fun record(section: String, success: Boolean) {
         if (success) {
@@ -1684,11 +1685,23 @@ class RollbackReport {
         }
     }
 
-    val hasFailures: Boolean get() = failed.isNotEmpty()
+    /**
+     * 记录「部分回滚」：段本身执行完，但有内容还原前未捕获
+     * （如配置目录超 256MB 副本上限未复制的文件被还原覆盖后
+     * 无法退回原内容）。此前这类静默部分回滚被报成整段成功。
+     */
+    fun recordPartial(note: String) {
+        if (note !in partial) partial += note
+    }
+
+    val hasFailures: Boolean get() = failed.isNotEmpty() || partial.isNotEmpty()
 
     fun summary(): String {
         val ok = succeeded.joinToString("、").ifBlank { "无（尚未写入）" }
-        return if (failed.isEmpty()) ok else "$ok；回滚失败：${failed.joinToString("、")}"
+        val parts = mutableListOf(ok)
+        if (partial.isNotEmpty()) parts += "部分回滚：${partial.joinToString("；")}"
+        if (failed.isNotEmpty()) parts += "回滚失败：${failed.joinToString("、")}"
+        return parts.joinToString("；")
     }
 }
 

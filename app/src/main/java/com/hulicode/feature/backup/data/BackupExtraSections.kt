@@ -679,7 +679,9 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
             runCatching { target.setWritable(false, false) }
             runCatching { target.setWritable(true, true) }
         }
-        entryName == BackupManagerImpl.GROUPCHAT_PREFIX + "state.json" -> {
+        entryName == BackupManagerImpl.GROUPCHAT_PREFIX + "state.json" ||
+            (entryName.startsWith(BackupManagerImpl.GROUPCHAT_PREFIX + "messages/") &&
+                entryName.endsWith(".jsonl")) -> {
             rewriteGroupChatAvatarPaths(target)
         }
     }
@@ -687,35 +689,89 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
 }
 
 /**
- * 群聊头像绝对路径重写到本机 filesDir。相对段做 canonical 校验：
- * 含 ../ 等逃逸形态（恶意备份可把头像路径指向 group_chat 外的
- * 任意文件）一律清空该字段，绝不重写出目录外路径；输出做 JSON
- * 转义，避免路径中的引号/反斜杠破坏 state.json 结构。
+ * 群聊头像绝对路径重写到本机 filesDir（state.json 与 messages/*.jsonl）。
+ * 此前只匹配 avatarImagePath 且值须含 /group_chat/：senderAvatarImagePath、
+ * 不含该段的任意绝对/相对路径、JSON 转义形态（\u002e\u002e\u002f 等，
+ * 解析后才是 ../）都原样保留，头像加载可逃逸到目录外任意图片。
+ * 现覆盖两个字段的全部字符串值：先解 JSON 转义，再只保留
+ * /group_chat/ 之后相对段 canonical 落在本机 group_chat 内的，
+ * 其余一律清空；输出做 JSON 转义，不破坏文件结构。
  */
 private fun BackupManagerImpl.rewriteGroupChatAvatarPaths(stateFile: File) {
     runCatching {
         val text = stateFile.readText()
         val base = File(context.filesDir, "group_chat").canonicalFile
-        val rewritten = Regex(""""avatarImagePath"\s*:\s*"[^"]*?/group_chat/([^"]+)"""")
-            .replace(text) { match ->
-                val relative = match.groupValues[1]
-                val local = if (relative.contains('\\')) {
-                    null
-                } else {
-                    runCatching { File(base, relative).canonicalFile }.getOrNull()
-                        ?.takeIf { it.path.startsWith(base.path + File.separator) }
-                }
-                if (local == null) {
-                    "\"avatarImagePath\":\"\""
-                } else {
-                    val escaped = local.path
-                        .replace("\\", "\\\\")
-                        .replace("\"", "\\\"")
-                    "\"avatarImagePath\":\"$escaped\""
-                }
-            }
+        val rewritten = rewriteGroupChatAvatarPathsInText(text, base)
         if (rewritten != text) stateFile.writeText(rewritten)
     }.onFailure { FileLogger.w(BackupManagerImpl.TAG, "群聊头像路径重写失败: ${it.message}") }
+}
+
+internal fun rewriteGroupChatAvatarPathsInText(text: String, base: File): String {
+    val canonicalBase = runCatching { base.canonicalFile }.getOrNull() ?: return text
+    return Regex("\"((?:sender)?[Aa]vatarImagePath)\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+        .replace(text) { match ->
+            val key = match.groupValues[1]
+            val decoded = decodeJsonStringEscapes(match.groupValues[2])
+            val local = decoded
+                .takeIf { it.isNotBlank() && !it.contains('\\') }
+                ?.let { value ->
+                    val marker = "/group_chat/"
+                    val index = value.lastIndexOf(marker)
+                    if (index < 0) {
+                        null
+                    } else {
+                        val relative = value.substring(index + marker.length)
+                        runCatching { File(canonicalBase, relative).canonicalFile }
+                            .getOrNull()
+                            ?.takeIf {
+                                it.path.startsWith(canonicalBase.path + File.separator)
+                            }
+                    }
+                }
+            if (local == null) {
+                "\"$key\":\"\""
+            } else {
+                val escaped = local.path
+                    .replace("\\", "\\\\")
+                    .replace("\"", "\\\"")
+                "\"$key\":\"$escaped\""
+            }
+        }
+}
+
+/** 解 JSON 字符串转义（\uXXXX、\/、\\、\" 等），供路径校验看解析后的真实值。 */
+internal fun decodeJsonStringEscapes(raw: String): String {
+    if (!raw.contains('\\')) return raw
+    val out = StringBuilder(raw.length)
+    var i = 0
+    while (i < raw.length) {
+        val c = raw[i]
+        if (c != '\\' || i + 1 >= raw.length) {
+            out.append(c)
+            i++
+            continue
+        }
+        when (val esc = raw[i + 1]) {
+            'u' -> {
+                val hex = raw.substring(i + 2, minOf(i + 6, raw.length))
+                val code = hex.toIntOrNull(16)
+                if (code != null && hex.length == 4) {
+                    out.append(code.toChar())
+                    i += 6
+                } else {
+                    out.append(esc)
+                    i += 2
+                }
+            }
+            'n' -> { out.append('\n'); i += 2 }
+            'r' -> { out.append('\r'); i += 2 }
+            't' -> { out.append('\t'); i += 2 }
+            'b' -> { out.append('\b'); i += 2 }
+            'f' -> { out.append('\u000C'); i += 2 }
+            else -> { out.append(esc); i += 2 }
+        }
+    }
+    return out.toString()
 }
 
 internal fun isSafeRelativePath(relative: String): Boolean {

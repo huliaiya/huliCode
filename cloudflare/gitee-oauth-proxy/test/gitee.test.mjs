@@ -399,6 +399,7 @@ test("P1-3/P3: health warnings, legacy flag, https entry rejected", async (t) =>
   const legacy = makeHarness(t, {
     REQUIRE_D1_RATE_LIMIT: "false",
     ALLOW_LEGACY_EXCHANGE: "true",
+    ALLOW_LEGACY_EXCHANGE_UNTIL: new Date(Date.now() + 7 * 86400e3).toISOString(),
   });
   const health = await legacy.call("GET", "/health");
   assert.equal(health.json.rate_backend, "memory");
@@ -421,6 +422,33 @@ test("P1-3/P3: health warnings, legacy flag, https entry rejected", async (t) =>
   assert.ok(
     health2.json.warnings.includes("turnstile_secret_without_lists"),
   );
+
+  // legacy 无期限/已过期/期限过远：一律按关闭 + 明示 warning。
+  for (const until of [
+    undefined,
+    new Date(Date.now() - 86400e3).toISOString(),
+    new Date(Date.now() + 90 * 86400e3).toISOString(),
+    "not-a-date",
+  ]) {
+    const expired = makeHarness(t, {
+      REQUIRE_D1_RATE_LIMIT: "false",
+      ALLOW_LEGACY_EXCHANGE: "true",
+      ALLOW_LEGACY_EXCHANGE_UNTIL: until,
+    });
+    const res = await expired.call("GET", "/health");
+    assert.equal(res.json.legacy_exchange_allowed, false);
+    assert.ok(
+      res.json.warnings.includes("legacy_exchange_misconfigured_or_expired"),
+    );
+    // 无意图代换被拒（不因开关写了 true 就放行）。
+    const exchange = await expired.call("POST", "/gitee/token", {
+      body: { code: "abc", redirect_uri: REDIRECT },
+      ip: "9.9.2.1",
+      raw: true,
+    });
+    assert.equal(exchange.status, 403);
+    assert.equal(exchange.json.error, "local_secret_required");
+  }
 
   const h = makeHarness(t);
   const httpRes = await worker.fetch(

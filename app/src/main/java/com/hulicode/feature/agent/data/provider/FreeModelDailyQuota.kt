@@ -44,9 +44,15 @@ class FreeModelDailyQuota @Inject constructor(
     /** 今日已发送次数（上海时间口径）的可观察流，首页次数卡订阅它实时刷新。 */
     val usedTodayFlow: StateFlow<Int> = _usedToday.asStateFlow()
 
-    /** 重新读取今日计数（跨上海 0 点后首页恢复时调用，流随之归零）。 */
+    /**
+     * 重新读取今日计数（跨上海 0 点后首页恢复/定时刷新时调用，流随之归零）。
+     * 与 [recordSend] 同锁串行：刷新读到的旧值不能在计数之后写回流里，
+     * 否则首页 stale 在刷新前/跨日前的数字，直到下一次刷新才纠正。
+     */
     fun refreshUsedToday() {
-        _usedToday.value = readUsedToday()
+        synchronized(lock) {
+            _usedToday.value = readUsedToday()
+        }
     }
 
     private fun readUsedToday(): Int {

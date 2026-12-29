@@ -137,7 +137,10 @@ internal fun GroupAvatar(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val customImage = imagePath?.takeIf { it.isNotBlank() }
+    // 加载侧再验 containment：存量 state/消息里目录外路径不解码显示。
+    val customImage = com.hulicode.feature.groupchat.domain.sanitizeGroupAvatarPath(
+        imagePath, java.io.File(context.filesDir, "group_chat")
+    )
     val bitmap by produceState<ImageBitmap?>(initialValue = null, customImage) {
         value = customImage?.let { path ->
             withContext(Dispatchers.IO) { decodeSampledBitmap(path, 160) }

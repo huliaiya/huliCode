@@ -32,7 +32,7 @@ internal fun ProjectToolsDrawerSheet(
 ) {
     ModalDrawerSheet(
         drawerShape = RectangleShape,
-        // 右抽屉与左抽屉同一高不透明口径（玻璃档容器 0.94 + EndModalDrawer 面层），防透明底重叠
+        // 右抽屉与左抽屉同一口径（玻璃档容器 DRAWER_GLASS_ALPHA + EndModalDrawer 面层）
         drawerContainerColor = drawerContainerColor(),
         drawerTonalElevation = 0.dp,
         modifier = Modifier.width(drawerWidth())

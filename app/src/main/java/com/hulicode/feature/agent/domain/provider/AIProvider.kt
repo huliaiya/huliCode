@@ -130,6 +130,31 @@ data class KeySwitchOutcome(
 class AllKeysFailedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * 终局供应商错误：原样重试、切 Key、余额/限流退避都改变不了结果，
+ * 必须用户介入或等外部条件变化（如免费模型每日次数超限，次日才重置）。
+ * 重试链各分类（isRetriableConversationError / isDeterministicClientError /
+ * isKeySwitchFailure / isBalanceOrQuotaError / isRateLimitError）统一认
+ * 此类型（含 cause 链包装），不靠文案猜——文案含「额度/上限」曾被当
+ * 余额类退避重试，烧用户重试次数还迟迟不报错。
+ */
+open class TerminalProviderException(
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
+
+/** cause 链里是否含终局供应商错误（上层包装后仍按终局分类）。 */
+fun Throwable.hasTerminalProviderError(): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < 5) {
+        if (current is TerminalProviderException) return true
+        current = current.cause
+        depth++
+    }
+    return false
+}
+
+/**
  * 所有候选 Key 都因限流（HTTP 429 / 流内 rate_limit_*）、余额/额度不足或普通 403
  * 失败时抛出。[restart] 为退避后重开一轮轮换应改用的 Key 条目（由装配方按冷却
  * 现状挑出）。它不是终态：[switchKeyOnFailure] 会应用该条目并返回 null，把重发

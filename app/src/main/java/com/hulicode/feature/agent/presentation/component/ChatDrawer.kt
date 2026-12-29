@@ -252,7 +252,8 @@ fun ChatDrawerContent(
                     // 不是 CornerBasedShape，传给 Kyant lens 会崩（rc.9 真机）。
                     // 高不透明主题磨砂 tint + 折射：此前白 tint 0.30~0.55
                     // 叠半透明容器是半透明白雾，下层对话文字透上来重叠；
-                    // 容器已抬 0.94（drawerContainerColor），面层再用主题
+                    // 容器（ModalDrawerSheet/drawerContainerColor，玻璃档
+                    // DRAWER_GLASS_ALPHA）在本层之后，面层再用主题
                     // surfaceContainerHigh 高 tint 保不透字、边缘仍折射。
                     Modifier.liquidGlassSurface(
                         RoundedCornerShape(0.dp),

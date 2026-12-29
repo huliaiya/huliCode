@@ -224,7 +224,13 @@ class ProviderSettingsStateHolder @Inject constructor(
             val cached = _modelMetadata.value[key]
             if (cached != null && cached.contextTokens > 0) return cached
         }
-        val catalog = modelMetadataService.resolveAuto(type, modelId)
+        // 钉扎免费条目走 resolve（带 providerId 判定 1M 窗口）；其余走
+        // resolveAuto，同名 huli-free 不套免费窗口。
+        val catalog = if (provider?.isPinnedFreeProvider == true) {
+            modelMetadataService.resolve(provider.id, type, modelId)
+        } else {
+            modelMetadataService.resolveAuto(type, modelId)
+        }
         val config = provider ?: return catalog
         if (config.baseUrl.isBlank() || !config.hasUsableApiKey) return catalog
         val fingerprint = listOf(

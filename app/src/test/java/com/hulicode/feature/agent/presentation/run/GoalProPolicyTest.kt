@@ -38,6 +38,15 @@ class GoalProPolicyTest {
         assertTrue(GoalProPolicy.isNonRetryable("permission denied", null))
         assertTrue(GoalProPolicy.isNonRetryable("HTTP 403 forbidden", null))
         assertTrue(GoalProPolicy.isNonRetryable("需要登录后继续", null))
+        // 免费模型服务端限流（HTTP 429）不是终局错误：Pro 应退避重试，
+        // 不能因文案含「限流/次数」被误判不可重试（本机软计数不拦截发送）。
+        assertFalse(
+            GoalProPolicy.isNonRetryable(
+                "免费模型当前请求较多，已被服务端限流（HTTP 429）。" +
+                    "本机每天约 1000 次只是参考计数、不是硬上限。",
+                null
+            )
+        )
     }
 
     /** 余额/额度不足不再停：403 余额优先于普通 403 不可重试，退避后继续。 */

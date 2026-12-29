@@ -128,8 +128,28 @@ function parseEnvBool(env, name, fallback) {
   if (text === "false") return false;
   return null;
 }
+// legacy 过渡开关必须带期限：ALLOW_LEGACY_EXCHANGE=true 且
+// ALLOW_LEGACY_EXCHANGE_UNTIL 为未来 31 天内的 ISO 时间才生效；
+// 缺期限/写错/已过期/期限过远一律按关闭处理（fail-closed），
+// 防止过渡开关被打开后无限期遗忘、代换口长期无鉴权。
+const LEGACY_EXCHANGE_MAX_WINDOW_MS = 31 * 24 * 60 * 60 * 1000;
+function legacyExchangeState(env, now = Date.now()) {
+  if (parseEnvBool(env, "ALLOW_LEGACY_EXCHANGE", false) !== true) {
+    return { configured: false, allowed: false, until: null };
+  }
+  const raw = String(env.ALLOW_LEGACY_EXCHANGE_UNTIL || "").trim();
+  const untilMs = raw ? Date.parse(raw) : NaN;
+  const allowed = Number.isFinite(untilMs) &&
+    untilMs > now &&
+    untilMs - now <= LEGACY_EXCHANGE_MAX_WINDOW_MS;
+  return {
+    configured: true,
+    allowed,
+    until: Number.isFinite(untilMs) ? new Date(untilMs).toISOString() : null,
+  };
+}
 function allowLegacyExchange(env) {
-  return parseEnvBool(env, "ALLOW_LEGACY_EXCHANGE", false) === true;
+  return legacyExchangeState(env).allowed;
 }
 function requireD1RateLimit(env) {
   return parseEnvBool(env, "REQUIRE_D1_RATE_LIMIT", true) !== false;
@@ -681,7 +701,8 @@ export default {
         String(env.TURNSTILE_EXPECTED_HOSTNAMES || "").trim() &&
         String(env.TURNSTILE_EXPECTED_ACTIONS || "").trim(),
       );
-      const legacy = allowLegacyExchange(env);
+      const legacyState = legacyExchangeState(env);
+      const legacy = legacyState.allowed;
       const configValid = invalidNumericEnvVars(env).length === 0;
       const configured =
         Boolean(env.GITEE_CLIENT_ID && env.GITEE_CLIENT_SECRET) &&
@@ -696,6 +717,8 @@ export default {
       // 代换口本身不受影响；过渡结束改回 false 即恢复。
       const warnings = [
         ...(legacy ? ["legacy_exchange_allowed"] : []),
+        ...(legacyState.configured && !legacy
+          ? ["legacy_exchange_misconfigured_or_expired"] : []),
         ...(backend !== "d1" ? ["d1_not_bound"] : []),
         ...(turnstile && !turnstileLists
           ? ["turnstile_secret_without_lists"] : []),
@@ -712,6 +735,7 @@ export default {
         d1_bound: backend === "d1",
         d1_required: d1Required,
         legacy_exchange_allowed: legacy,
+        legacy_exchange_until: legacyState.until,
         turnstile,
         turnstile_lists_configured: turnstileLists,
         config_valid: configValid,

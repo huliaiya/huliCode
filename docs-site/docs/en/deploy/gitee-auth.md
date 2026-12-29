@@ -31,7 +31,7 @@ Gitee only offers the authorization-code flow, exchanging a code requires the Cl
    curl https://your-worker-url/health   # rate_backend should be "d1"
    ```
 
-   `ALLOW_LEGACY_EXCHANGE` defaults to `"false"` (legacy exchange without a local-secret intent is refused; enable it only temporarily during a coordinated rollout).
+   `ALLOW_LEGACY_EXCHANGE` defaults to `"false"` (legacy exchange without a local-secret intent is refused; enable it only temporarily during a coordinated rollout, and only together with `ALLOW_LEGACY_EXCHANGE_UNTIL` set to an ISO time within the next 31 days — missing/expired deadlines are treated as disabled). The D1 binding in `wrangler.toml` is commented out with a placeholder database_id: create D1 first, write the real database_id back, and uncomment it before deploying (with `REQUIRE_D1_RATE_LIMIT="true"` and no D1 bound, the code fail-closes with 503 instead of silently falling back to in-memory rate limiting). Whether the deployed Worker actually has D1 bound and legacy disabled must be verified in the Cloudflare console and via `/health` on both entrances; the repo cannot confirm live state.
 5. Point the app at your own setup in `GitOAuth.kt` and rebuild:
    - `DEFAULT_GITEE_CLIENT_ID` → your app's Client ID;
    - `DEFAULT_GITEE_PROXY_URL` → your Worker URL. The proxy is only used when the Client ID matches the built-in default, so change both together.

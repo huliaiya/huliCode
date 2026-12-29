@@ -90,6 +90,11 @@ class AndroidCliCommandsTest {
         assertTrue(cmd.contains("安装脚本执行失败"))
         assertTrue(cmd.contains("--version 验证失败"))
         assertTrue(cmd.contains("未检测到更新"))
+        // 下载收紧：https-only（含重定向）+ 体积封顶，不直管执行。
+        assertTrue(cmd.contains("--proto '=https'"))
+        assertTrue(cmd.contains("--proto-redir '=https'"))
+        assertTrue(cmd.contains("--max-filesize 5242880"))
+        assertTrue(cmd.contains("--https-only"))
     }
 
     @Test
