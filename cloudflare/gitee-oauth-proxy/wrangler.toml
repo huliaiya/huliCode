@@ -47,10 +47,10 @@ UPSTREAM_TIMEOUT_MS = "15000"
 #   3. npx wrangler d1 execute hulicode-gitee-oauth --remote --file=./schema.sql
 #   4. 部署后两入口 curl /health 确认 rate_backend="d1"、
 #      legacy_exchange_allowed=false、warnings=[]
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "hulicode-gitee-oauth"
-# database_id = "REPLACE_WITH_D1_DATABASE_ID"
+[[d1_databases]]
+binding = "DB"
+database_name = "hulicode-gitee-oauth"
+database_id = "d6bad999-dfe5-40a9-96d1-f7c9dde4aa22"
 
 # KV 仅作 REQUIRE_D1_RATE_LIMIT=false 时的次选（非原子）：
 # [[kv_namespaces]]
