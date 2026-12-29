@@ -54,6 +54,7 @@ import com.hulicode.core.theme.ThemeIcon
 import com.hulicode.core.theme.ThemeIconRole
 import com.hulicode.core.ui.BetaBuildBadge
 import com.hulicode.core.ui.formatTokenCount
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
@@ -94,14 +95,22 @@ internal fun ChatHeader(
     pluginLanguageTag: String = "zh-CN",
     onPluginEntry: (PluginUiEntry) -> Unit = {}
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.92f))
+    // 顶栏跟随全局材质（与输入框/群聊顶栏同一 globalCardSurface 口径）：
+    // 全局 iOS 液态玻璃采样背景真折射、低 tint 透明露出背景图，此前恒
+    // surface 0.92 近不透明白面，整页玻璃唯独顶部一块实心（真机截图）；
+    // 全局 MIUI 纯色面；默认档保持原 0.92 面。材质在 statusBarsPadding
+    // 之前，状态栏区域同材质不断层。
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .globalCardSurface(
+                RoundedCornerShape(0.dp),
+                MaterialTheme.colorScheme.surface.copy(
+                    alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.92f)
+                )
+            )
+            .statusBarsPadding()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -188,7 +197,6 @@ internal fun ChatHeader(
                     )
                 }
             }
-        }
     }
 }
 
