@@ -2,6 +2,8 @@ package com.hulicode.core.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -10,6 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
@@ -61,6 +64,12 @@ fun Modifier.liquidGlassSurface(
     else Color.Black.copy(alpha = tintAlpha * alphaScale)
     // alphaScale 是导航透明度：必须作用于整个折射面，只乘 tint 时采样层仍不透明、滑块像没用。
     val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.25f, 1f) } else Modifier
+    // Kyant lens 只支持 CornerBasedShape，非此类 shape 传入会在绘制期抛
+    // UnsupportedOperationException（rc.9 抽屉 RectangleShape 真机崩溃）。
+    // RectangleShape 归一为 0 圆角（轮廓不变、保留 lens）；其他非
+    // CornerBasedShape（如 GenericShape）保留原轮廓、降级为无 lens。
+    val lensSupported = shape is CornerBasedShape || shape == RectangleShape
+    val backdropShape = if (shape == RectangleShape) RoundedCornerShape(0.dp) else shape
     return if (backdrop != null) {
         this.then(surfaceAlpha).then(
         // 卡片/轨道类同样真折射：此前弱档只 blur(6dp) 无 lens，叠高 tint
@@ -68,14 +77,16 @@ fun Modifier.liquidGlassSurface(
         // vibrancy + blur(2dp) + lens，强度略低于滑块水滴。
         Modifier.drawBackdrop(
             backdrop = backdrop,
-            shape = { shape },
+            shape = { backdropShape },
             effects = {
                 vibrancy()
                 blur(2f.dp.toPx())
-                lens(
-                    (if (strongRefraction) 12f else 10f).dp.toPx() * lensScale,
-                    (if (strongRefraction) 24f else 20f).dp.toPx() * lensScale
-                )
+                if (lensSupported) {
+                    lens(
+                        (if (strongRefraction) 12f else 10f).dp.toPx() * lensScale,
+                        (if (strongRefraction) 24f else 20f).dp.toPx() * lensScale
+                    )
+                }
             },
             highlight = {
                 if (strongRefraction) Highlight.Default

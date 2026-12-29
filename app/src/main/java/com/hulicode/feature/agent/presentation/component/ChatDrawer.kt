@@ -44,7 +44,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -248,8 +247,10 @@ fun ChatDrawerContent(
                 } else if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
                     MaterialTheme.colorScheme.background.alpha < 1f
                 ) {
+                    // 抽屉直角轮廓用 0 圆角 RoundedCornerShape：RectangleShape
+                    // 不是 CornerBasedShape，传给 Kyant lens 会崩（rc.9 真机）。
                     Modifier.liquidGlassSurface(
-                        RectangleShape,
+                        RoundedCornerShape(0.dp),
                         tintAlpha = 0.30f + 0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
                         strongRefraction = false
                     )
