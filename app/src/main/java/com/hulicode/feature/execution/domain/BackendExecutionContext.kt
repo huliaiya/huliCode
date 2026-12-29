@@ -9,7 +9,7 @@ import kotlinx.coroutines.asContextElement
  * 一次后台运行固定下来的执行上下文：后端实例 + 工作区。
  *
  * 绑定后不再跟随 UI 的工作区选择；但执行后端仍必须是当前激活的同一实例。
- * 后端切换、同实例 refresh 或运行环境变化都会让绑定失效，FileAccess/Editor 依赖该语义。
+ * 后端切换或运行环境变化会让绑定失效；内置后端同实例 refresh（SSH 重连等）不失效，任务继续。
  */
 class BackendExecutionBinding(
     val backend: ExecutionBackend,
@@ -26,11 +26,16 @@ class BackendExecutionBinding(
     fun isAvailable(registry: ExecutionBackendRegistry): Boolean {
         if (workspace != null && workspace.instanceId != instanceId) return false
         val current = registry.currentBackend()
-        // 同一 ID/实例/environmentKey 的插件 delegate 也可能是重新注册的不同对象，必须按对象身份校验。
-        if (current !== backend) return false
-        if (current.id != backendId || current.instanceId != instanceId ||
-            current.environmentCacheKey() != environmentCacheKey
-        ) return false
+        if (current.id != backendId || current.instanceId != instanceId) return false
+        // 内置后端是单例引擎/连接，wrapper 被 refresh/update 换对象（revision
+        // 环境键变化）不代表环境变了：SSH 断线重连、实例同步期间若按对象身份
+        // 判失效，正在跑的整轮任务会以 backend unavailable 异常中断，且重连
+        // 后也恢复不了。内置同 ID/同实例即视为可用，命令经同一引擎自动重连。
+        // 插件 delegate 可能是重新注册的不同对象，仍按对象身份严格校验。
+        if (backendId !in BUILTIN_BACKEND_IDS) {
+            if (current !== backend) return false
+            if (current.environmentCacheKey() != environmentCacheKey) return false
+        }
         // 插件后端把选中工作区保存在适配器内部，不支持同一后端的并发工作区；
         // UI 切走后必须 fail closed，避免把 A 的调用落到 B。内置后端不依赖该状态。
         if (workspace != null && backendId !in BUILTIN_BACKEND_IDS) {
@@ -52,7 +57,10 @@ class BackendExecutionBinding(
 
     /** 严格校验传入后端就是绑定后端（用于仍以当前后端为入口的委托层）。 */
     fun checkActive(current: ExecutionBackend) {
-        check(current === backend && current.instanceId == instanceId && current.environmentCacheKey() == environmentCacheKey) {
+        val sameBuiltin = backendId in BUILTIN_BACKEND_IDS &&
+            current.id == backendId && current.instanceId == instanceId
+        check(sameBuiltin || (current === backend && current.instanceId == instanceId &&
+            current.environmentCacheKey() == environmentCacheKey)) {
             "Execution backend changed during the operation"
         }
     }

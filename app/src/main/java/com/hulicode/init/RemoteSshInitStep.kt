@@ -52,10 +52,10 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
                     val remoteIdentity = config?.let {
                         listOf(profileId, it.host, it.port.toString(), it.username, it.remoteWorkspacePath).joinToString("\u0000")
                     } ?: "unconfigured:$profileId"
-                    val targetInstanceId = "${ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID}:$remoteIdentity"
-                    if (config != app.remoteSshConnection.config ||
-                        app.executionBackendRegistry.currentBackend().instanceId != targetInstanceId
-                    ) {
+                    // 仅配置真变化才刷新实例并断开旧连接。实例 ID 不一致可能只是
+                    // 激活后端切换滞后/同步中，此时断开 SSH 会把正在跑的任务打断；
+                    // 下面的 updateBuiltinInstance 会把实例对齐，无需断连。
+                    if (config != app.remoteSshConnection.config) {
                         if (app.remoteSshConnection.config != null) {
                             app.executionBackendSwitchCoordinator.cleanup(app.executionBackendRegistry.currentBackend())
                             app.executionBackendRegistry.refreshBuiltinInstance(
