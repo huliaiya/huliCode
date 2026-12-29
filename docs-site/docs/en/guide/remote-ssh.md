@@ -135,8 +135,8 @@ InstaBox tokens use SSH `none` authentication, with the token itself as the SSH 
 
 Keepalive runs on two channels and is on by default while SSH is connected:
 
-- **Activity lease**: renewed every 20 minutes (lease TTL 3600 seconds). It only prevents idle suspension; it does not count as "use" and cannot extend the free tier's per-run runtime. The lease is released when keepalive is turned off or the connection drops.
-- **Real activity**: every 10 minutes a lightweight command (such as `uptime`) runs over SSH to create platform-recognized activity that extends runtime — no CPU-burning loop. If real commands or file operations happened within the last minute, that round waits until the minute is up instead of stacking onto your tasks.
+- **Activity lease**: renewed every 15 minutes (lease TTL 3600 seconds). It only prevents idle suspension; it does not count as "use" and cannot extend the free tier's per-run runtime. The lease is released when keepalive is turned off or the connection drops.
+- **Real activity**: every 4 minutes a sustained 75-second workload (urandom hashing at nice priority, so it does not steal CPU from your tasks) runs over SSH and is waited to completion. The platform extends free-plan runtime based on minutes in use within the last 30 minutes (5+ minutes extends), and instant commands such as `uptime` do not register as use, so the sandbox would be paused into cooldown for having almost no activity; the sustained workload accumulates about 9 minutes of use per 30-minute window.
 
 Keepalive stops on disconnect, switching servers, or switching back to a local container. When the runtime cap triggers a cooldown (`409 machine_cooldown`), the app waits out the server-provided cooldown before waking instead of retrying frequently; waking waits at most about 45 seconds and shows a "waking" state meanwhile. Keepalive status and the latest result are visible in settings.
 
@@ -149,4 +149,4 @@ The InstaBox SSH token is stored encrypted with the system Keystore in the conne
 Remote server stats collection is on by default and can be turned off via general.remoteSystemStatsEnabled.
 
 
-SSH liveness is verified with a real exec probe every 15 seconds; half-open connections are dropped and reconnected automatically instead of showing as connected. InstaBox keepalive renews the activity lease every 15 minutes and runs a bounded CPU/memory workload every 5 minutes. Max-runtime cooldown cannot be bypassed: the chat header shows the cooldown end time, reconnect attempts pause during cooldown, and the sandbox is woken and reconnected automatically when it ends.
+SSH liveness is verified with a real exec probe every 15 seconds, and connecting only reports connected after an exec check passes; half-open connections and cooldown gateways that accept auth but never answer exec are treated as failed instead of showing as connected. InstaBox keepalive renews the activity lease every 15 minutes and runs a sustained 75-second CPU workload every 4 minutes, because the free plan extends a run based on minutes in use within the last 30 minutes and instant commands do not register. Max-runtime cooldown cannot be bypassed: the chat header shows the cooldown end time, reconnect attempts pause during cooldown, and the sandbox is woken and reconnected automatically when it ends.

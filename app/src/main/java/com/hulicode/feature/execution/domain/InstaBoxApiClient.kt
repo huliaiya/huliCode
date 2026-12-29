@@ -29,13 +29,23 @@ data class InstaBoxMachineState(
 ) {
     /** 沙盒关闭/不可唤醒的原因分类，供日志与界面区分。 */
     val pauseReason: String
-        get() = when {
-            !cooldownUntil.isNullOrBlank() && cooldownUntil != "null" -> "max_runtime_cooldown"
-            !autoSuspendedAt.isNullOrBlank() && autoSuspendedAt != "null" -> "idle_auto_suspended"
-            maxRunMinutes == 0 -> "max_run_disabled"
-            state.equals("suspended", ignoreCase = true) -> "suspended"
-            state.equals("stopped", ignoreCase = true) -> "stopped"
-            else -> "running"
+        get() {
+            // cooldownUntil/autoSuspendedAt 是历史字段：过期冷却、旧的闲置
+            // 暂停记录不能把正在运行的沙盒误判成冷却/暂停。先看冷却是否
+            // 还没到期，再看当前 state，最后才看历史暂停记录。
+            val cooldownMs = cooldownUntil?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.let { text ->
+                runCatching { java.time.Instant.parse(text).toEpochMilli() }.getOrNull()
+                    ?: runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
+            }
+            return when {
+                cooldownMs != null && cooldownMs > System.currentTimeMillis() -> "max_runtime_cooldown"
+                state.equals("running", ignoreCase = true) -> "running"
+                !autoSuspendedAt.isNullOrBlank() && autoSuspendedAt != "null" -> "idle_auto_suspended"
+                maxRunMinutes == 0 -> "max_run_disabled"
+                state.equals("suspended", ignoreCase = true) -> "suspended"
+                state.equals("stopped", ignoreCase = true) -> "stopped"
+                else -> "running"
+            }
         }
 }
 
@@ -165,13 +175,22 @@ class InstaBoxApiClient @Inject constructor(
                         InstaBoxApiResult.Failure(response.code, "invalid_response", parsed.exceptionOrNull()?.message)
                     }
                 }
+                // 错误码可能在顶层 code，也可能嵌套在 error.code：两处都认，
+                // 否则 machine_cooldown 识别不到、冷却截止永远登记不上。
+                val errorObj = json?.optJSONObject("error")
                 val errorCode = json?.optString("code").takeUnless { it.isNullOrBlank() }
+                    ?: errorObj?.optString("code").takeUnless { it.isNullOrBlank() }
                 val error = when (errorCode) {
                     "machine_cooldown" -> {
                         val seconds = json?.optLong("retryAfterSeconds")?.takeIf { it > 0 }
+                            ?: errorObj?.optLong("retryAfterSeconds")?.takeIf { it > 0 }
                             ?: response.header("Retry-After")?.toLongOrNull()?.takeIf { it > 0 }
                             ?: 60L
-                        return@use InstaBoxApiResult.Cooldown(seconds, json?.optString("cooldownUntil"))
+                        return@use InstaBoxApiResult.Cooldown(
+                            seconds,
+                            json?.optString("cooldownUntil")?.takeIf { it.isNotBlank() }
+                                ?: errorObj?.optString("cooldownUntil")
+                        )
                     }
                     "operation_conflict" -> {
                         val seconds = json?.optLong("retryAfterSeconds")?.takeIf { it > 0 } ?: 5L

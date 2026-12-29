@@ -60,7 +60,12 @@ internal class RemoteSshWorkspaceAccess(
         onCreateFailed: suspend () -> Unit
     ): Boolean {
         val cfg = remoteSshConnection.config ?: return false
-        if (!remoteSshConnection.isConnected()) return false
+        // 标志位已连接不算数：先真探活，假连接（沙盒冷却/暂停）直接
+        // 返回等重连，不拿假连接 mkdir 三轮再弹「创建失败」误报。
+        if (!remoteSshConnection.probeIfStale()) {
+            remoteSshConnection.tryReconnectIfDisconnected()
+            if (!remoteSshConnection.probeIfStale()) return false
+        }
         val wsRoot = pathHomeResolver.expandHome(cfg.remoteWorkspacePath.trimEnd('/'))
         if (wsRoot.isEmpty()) return false
         // 连接刚建立时 exec 通道可能尚未就绪（网关/InstaBox 常见），
@@ -82,7 +87,9 @@ internal class RemoteSshWorkspaceAccess(
             if (attempt < 2) delay(1_500L * (attempt + 1))
         }
         checkCurrent()
-        if (!remoteSshConnection.isConnected()) return false
+        // 只有探活通过（连接真活、纯目录/权限问题）才弹创建失败；
+        // 探活不过是沙盒冷却/断线，静默等到点唤醒重连后自动恢复。
+        if (!remoteSshConnection.probeConnected()) return false
         FileLogger.w(WORKSPACE_TAG, "创建远程工作区根目录失败: $wsRoot")
         onCreateFailed()
         return false

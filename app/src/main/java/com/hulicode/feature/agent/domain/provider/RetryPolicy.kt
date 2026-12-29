@@ -352,7 +352,10 @@ private val TRANSIENT_MESSAGES = listOf(
     "econnreset",
     "econnrefused",
     "etimedout",
-    "socket hang up"
+    "socket hang up",
+    // 网关/上游裸断流文案：整条错误只有 "Disconnected" 一个词，
+    // 此前不在任何词表里，已吐字后被判不可重发整轮直接失败。
+    "disconnected"
 )
 
 /** 退避 jitter 幅度：在名义等待之上再随机增加至多该比例，避免多请求同一时刻齐步重试。 */
@@ -656,7 +659,18 @@ internal fun isPostContentResendable(
             is AmbiguousRequestTimeoutException -> return false
             is LocalPolicyException -> return false
             is java.security.cert.CertificateException -> return false
-            is StreamApiException -> return false
+            is StreamApiException -> {
+                // 流内 error 事件裸报 Disconnected 是网关断流，不是结构化
+                // 服务端拒绝：按传输层断流放行重发（仍受已吐字限次）。
+                val code = cause.code.normalizedStreamCode()
+                if (cause.message?.trim()?.lowercase() == "disconnected" ||
+                    code in setOf("disconnected", "connection_disconnected", "stream_disconnected")
+                ) {
+                    transportDisconnect = true
+                } else {
+                    return false
+                }
+            }
             is HttpException -> return false
             is EnrichedHttpException -> return false
             // 连接建立/TLS 握手失败不可能发生在吐字之后：不算传输层断流。
@@ -683,7 +697,7 @@ internal fun isPostContentResendable(
 }
 
 /** 响应体被本地关闭时阻塞读取的裸文案（看门狗掐断的典型形态）。 */
-private val CLOSED_STREAM_MESSAGES = setOf("closed", "socket closed", "stream closed")
+private val CLOSED_STREAM_MESSAGES = setOf("closed", "socket closed", "stream closed", "disconnected")
 
 /**
  * 结构化确定性客户端错误：本地策略拒绝、证书校验失败、HTTP/流内 4xx
@@ -980,6 +994,11 @@ private fun StreamApiException.streamRetryErrorInfo(): RetryErrorInfo {
         }
         return RetryErrorInfo(kind, status)
     }
+    if (message?.trim()?.lowercase() == "disconnected" ||
+        code.normalizedStreamCode() in setOf("disconnected", "connection_disconnected", "stream_disconnected")
+    ) {
+        return RetryErrorInfo(RetryErrorKind.CONNECTION_RESET)
+    }
     return when (code.normalizedStreamCode()) {
         "rate_limit_exceeded", "rate_limit_error", "too_many_requests",
         "resource_exhausted", "insufficient_quota" -> RetryErrorInfo(RetryErrorKind.RATE_LIMIT)
@@ -1018,7 +1037,8 @@ private val RESET_MESSAGES = listOf(
     "stream closed",
     "stream aborted",
     "stream interrupted",
-    "request aborted"
+    "request aborted",
+    "disconnected"
 )
 
 /** "eof" 只按整词命中：子串匹配会把 thereof 等无关文案误判成断流。 */
@@ -1111,7 +1131,12 @@ internal fun isGatewayTimeoutError(error: Throwable): Boolean {
             is EnrichedHttpException -> current.statusCode == 502 || current.statusCode == 504
             is StreamApiException ->
                 current.code.normalizedStreamCode() in setOf("deadline_exceeded", "bad_gateway") ||
-                    current.code.streamStatusCode() in setOf(502, 504)
+                    current.code.streamStatusCode() in setOf(502, 504) ||
+                    // 大上下文时网关常不回 504、直接裸断流 Disconnected：
+                    // 同样走瘦身恢复，不原样重发同一大包反复撞断。
+                    current.message?.trim()?.lowercase() == "disconnected" ||
+                    current.code.normalizedStreamCode() in
+                        setOf("disconnected", "connection_disconnected", "stream_disconnected")
             else -> false
         }
         if (hit) return true

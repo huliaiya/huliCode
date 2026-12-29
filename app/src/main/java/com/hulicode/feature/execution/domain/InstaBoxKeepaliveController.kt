@@ -67,7 +67,17 @@ class InstaBoxKeepaliveController @Inject constructor(
             return
         }
         credentials.saveMachineId(resolvedId)
-        _status.value = InstaBoxKeepaliveStatus(enabled = true, machineId = resolvedId, state = "starting")
+        // 重连/重启保活不得清掉已知冷却截止：此前每次 start 都重置状态，
+        // 冷却信息丢失后监督协程又去撞暂停网关、界面也不显示冷却。
+        val prev = _status.value
+        val keepCooldown = if (prev.machineId == resolvedId) prev.cooldownUntilMs else 0L
+        _status.value = InstaBoxKeepaliveStatus(
+            enabled = true,
+            machineId = resolvedId,
+            state = if (keepCooldown > System.currentTimeMillis()) "cooldown" else "starting",
+            pauseReason = if (keepCooldown > System.currentTimeMillis()) "max_runtime_cooldown" else "",
+            cooldownUntilMs = keepCooldown
+        )
         job = scope.launch {
             try {
                 maintain(resolvedId)
@@ -97,7 +107,13 @@ class InstaBoxKeepaliveController @Inject constructor(
                 }
             }
         }
-        _status.value = _status.value.copy(enabled = false, state = "stopped", lastResult = "已释放租约并停止保活")
+        // 停止保活保留冷却截止：SSH 监督协程靠它停重连、到点自动唤醒。
+        val cooling = _status.value.cooldownUntilMs > System.currentTimeMillis()
+        _status.value = _status.value.copy(
+            enabled = false,
+            state = if (cooling) "cooldown" else "stopped",
+            lastResult = if (cooling) _status.value.lastResult else "已释放租约并停止保活"
+        )
     }
 
     private suspend fun maintain(machineId: String) {
@@ -107,6 +123,17 @@ class InstaBoxKeepaliveController @Inject constructor(
         var nextLeaseAt = 0L
         var nextActivityAt = 0L
         while (coroutineContext.isActive) {
+            val cooldownLeft = cooldownRemainingMs()
+            if (cooldownLeft > 0L) {
+                // 冷却期不续租、不 exec 撞网关；到点先诊断唤醒再立即续租+活动。
+                delay(cooldownLeft.coerceAtMost(30_000L))
+                if (cooldownRemainingMs() <= 0L) {
+                    diagnoseAndWake(machineId)
+                    nextLeaseAt = 0L
+                    nextActivityAt = 0L
+                }
+                continue
+            }
             val now = System.currentTimeMillis()
             if (now >= nextLeaseAt) {
                 handleResult(machineId, api.renewLease(machineId, taskId(), LEASE_TTL_SECONDS)) {
@@ -125,7 +152,10 @@ class InstaBoxKeepaliveController @Inject constructor(
                         cooldownUntilMs = 0L
                     )
                 } else {
-                    _status.value = _status.value.copy(lastResult = "轻量活跃命令未执行成功，等待下轮")
+                    _status.value = _status.value.copy(lastResult = "真实活跃命令未执行成功，正在诊断沙盒状态")
+                    // 活动失败多半是沙盒已暂停/冷却：立即诊断登记冷却截止，
+                    // 不能等下一轮续租才发现，期间 SSH 还假报已连接。
+                    diagnoseAndWake(machineId)
                 }
                 nextActivityAt = System.currentTimeMillis() + ACTIVITY_INTERVAL_MS
             }
@@ -154,7 +184,8 @@ class InstaBoxKeepaliveController @Inject constructor(
                 )
             }
             is InstaBoxApiResult.Cooldown -> {
-                val untilMs = System.currentTimeMillis() + result.retryAfterSeconds * 1000L
+                val untilMs = parseEpochMs(result.cooldownUntil)
+                    ?: (System.currentTimeMillis() + result.retryAfterSeconds * 1000L)
                 val reason = "沙盒冷却中，${formatClock(untilMs)} 后自动唤醒"
                 _status.value = _status.value.copy(
                     state = "cooldown",
@@ -178,9 +209,18 @@ class InstaBoxKeepaliveController @Inject constructor(
                     else -> null
                 }
                 if (machineState != null) {
+                    // 诊断到冷却必须登记截止时间：此前只写文案，
+                    // cooldownRemainingMs 恒为 0，SSH 照样反复重连假连接。
+                    val untilMs = parseEpochMs(machineState.cooldownUntil)
                     _status.value = _status.value.copy(
                         pauseReason = machineState.pauseReason,
-                        lastResult = "沙盒状态：${machineState.pauseReason}"
+                        lastResult = if (untilMs != null && untilMs > System.currentTimeMillis()) {
+                            "沙盒冷却中，${formatClock(untilMs)} 后自动唤醒"
+                        } else {
+                            "沙盒状态：${machineState.pauseReason}"
+                        },
+                        state = if (untilMs != null && untilMs > System.currentTimeMillis()) "cooldown" else _status.value.state,
+                        cooldownUntilMs = untilMs ?: _status.value.cooldownUntilMs
                     )
                 }
                 FileLogger.d(
@@ -207,15 +247,28 @@ class InstaBoxKeepaliveController @Inject constructor(
         if (resolvedId.isNullOrBlank()) return@withContext null
         when (val state = api.getMachine(resolvedId)) {
             is InstaBoxApiResult.Ok -> {
+                val cooldownUntilMs = parseEpochMs(state.value.cooldownUntil)
+                if (cooldownUntilMs != null && cooldownUntilMs > System.currentTimeMillis()) {
+                    // 冷却中不发 wake（必吃 409）：直接登记截止等到点。
+                    _status.value = _status.value.copy(
+                        state = "cooldown",
+                        lastResult = "沙盒冷却中，${formatClock(cooldownUntilMs)} 后自动唤醒",
+                        pauseReason = "max_runtime_cooldown",
+                        cooldownUntilMs = cooldownUntilMs
+                    )
+                    return@withContext state.value
+                }
                 _status.value = _status.value.copy(
                     pauseReason = state.value.pauseReason,
-                    state = if (state.value.pauseReason != "running") "waking" else "active"
+                    state = if (state.value.pauseReason != "running") "waking" else "active",
+                    cooldownUntilMs = if (state.value.pauseReason == "running") 0L else _status.value.cooldownUntilMs
                 )
                 if (state.value.pauseReason == "running") return@withContext state.value
                 when (val wake = api.wake(resolvedId)) {
                     is InstaBoxApiResult.Ok -> state.value
                     is InstaBoxApiResult.Cooldown -> {
-                        val untilMs = System.currentTimeMillis() + wake.retryAfterSeconds * 1000L
+                        val untilMs = parseEpochMs(wake.cooldownUntil)
+                            ?: (System.currentTimeMillis() + wake.retryAfterSeconds * 1000L)
                         _status.value = _status.value.copy(
                             state = "cooldown",
                             lastResult = "沙盒冷却中，${formatClock(untilMs)} 后自动唤醒",
@@ -232,7 +285,8 @@ class InstaBoxKeepaliveController @Inject constructor(
                 }
             }
             is InstaBoxApiResult.Cooldown -> {
-                val untilMs = System.currentTimeMillis() + state.retryAfterSeconds * 1000L
+                val untilMs = parseEpochMs(state.cooldownUntil)
+                    ?: (System.currentTimeMillis() + state.retryAfterSeconds * 1000L)
                 _status.value = _status.value.copy(
                     state = "cooldown",
                     lastResult = "沙盒冷却中，${formatClock(untilMs)} 后自动唤醒",
@@ -245,11 +299,20 @@ class InstaBoxKeepaliveController @Inject constructor(
         }
     }
 
+    /** 解析 API 的 ISO 时间（cooldownUntil）为 epoch ms；解析不了返回 null。 */
+    private fun parseEpochMs(value: String?): Long? {
+        val text = value?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+        return runCatching { java.time.Instant.parse(text).toEpochMilli() }.getOrNull()
+            ?: runCatching { java.time.OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
+    }
+
     private companion object {
         const val TAG = "InstaBoxKeepalive"
         const val LEASE_TTL_SECONDS = 3600
         const val LEASE_RENEW_INTERVAL_MS = 15L * 60_000L
-        const val ACTIVITY_INTERVAL_MS = 5L * 60_000L
+        // 每 4 分钟跑 75 秒持续负载：官方按最近 30 分钟「使用分钟数」
+        // 决定是否延长运行时长（>=5 分钟才延长），瞬时命令测不到。
+        const val ACTIVITY_INTERVAL_MS = 4L * 60_000L
         const val MIN_WAIT_MS = 1_000L
         const val MAX_WAIT_MS = 10L * 60_000L
     }
