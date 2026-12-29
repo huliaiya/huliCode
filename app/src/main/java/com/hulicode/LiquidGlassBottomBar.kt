@@ -335,29 +335,11 @@ internal fun LiquidGlassBottomBar(
                         .alpha(0f)
                         .layerBackdrop(tabsBackdrop)
                         .graphicsLayer { translationX = panelOffset }
-                        .drawBackdrop(
-                            backdrop = backdrop,
-                            shape = {
-                                androidx.compose.foundation.shape.RoundedCornerShape(50)
-                            },
-                            effects = {
-                                // 静止也保留一半折射：全靠 pressProgress 时
-                                // 不按压就没有水滴流光，观感时有时无。
-                                val progress = 0.5f + 0.5f * dampedDragAnimation.pressProgress
-                                vibrancy()
-                                blur(2f.dp.toPx())
-                                lens(
-                                    12f.dp.toPx() * progress,
-                                    24f.dp.toPx() * progress
-                                )
-                            },
-                            highlight = {
-                                val progress = 0.5f + 0.5f * dampedDragAnimation.pressProgress
-                                Highlight.Default.copy(alpha = progress)
-                            },
-                            onDrawSurface = { drawRect(containerColor) }
-                        )
-                        .then(interactiveHighlight.modifier)
+                        // 性能：隐藏着色层只负责把主题色 tab 内容录入 tabsBackdrop
+                        // 供滑块采样，自身 alpha=0 不可见；此前它还整栏 drawBackdrop
+                        // 跑一遍 vibrancy+blur+lens 并叠一层按压柔光，每帧多两次
+                        // 全栏着色器绘制。去掉后滑块仍采样 combined(页面, tabs)
+                        // 带色差 lens+高光，水滴流光不变。
                         .height(sliderHeight)
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp)

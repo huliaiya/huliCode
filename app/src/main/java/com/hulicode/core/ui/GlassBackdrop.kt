@@ -94,12 +94,16 @@ fun Modifier.liquidGlassSurface(
             backdrop = backdrop,
             shape = { backdropShape },
             effects = {
+                // 性能分级：全局玻璃时列表里每张卡都是一个 drawBackdrop，
+                // 滚动时逐卡跑 blur+lens 着色器采样静态背景层，是卡顿主因。
+                // 弱档（卡片）blur 2dp->1dp、lens 10/20->8/16dp，边缘折射与
+                // 高光保留不回毛玻璃；强档（滑块/水滴/主按钮）保持原配方。
                 vibrancy()
-                blur(2f.dp.toPx())
+                blur((if (strongRefraction) 2f else 1f).dp.toPx())
                 if (lensSupported) {
                     lens(
-                        (if (strongRefraction) 12f else 10f).dp.toPx() * lensScale,
-                        (if (strongRefraction) 24f else 20f).dp.toPx() * lensScale
+                        (if (strongRefraction) 12f else 8f).dp.toPx() * lensScale,
+                        (if (strongRefraction) 24f else 16f).dp.toPx() * lensScale
                     )
                 }
             },
@@ -107,9 +111,9 @@ fun Modifier.liquidGlassSurface(
                 if (strongRefraction) Highlight.Default
                 else Highlight.Default.copy(alpha = 0.85f)
             },
-            shadow = { Shadow(alpha = if (strongRefraction) 0.35f else 0.20f) },
+            shadow = { Shadow(alpha = if (strongRefraction) 0.35f else 0.10f) },
             innerShadow = {
-                InnerShadow(radius = 6.dp, alpha = if (strongRefraction) 0.25f else 0.18f)
+                InnerShadow(radius = if (strongRefraction) 6.dp else 4.dp, alpha = if (strongRefraction) 0.25f else 0.12f)
             },
             onDrawSurface = { drawRect(tint) }
         ))
