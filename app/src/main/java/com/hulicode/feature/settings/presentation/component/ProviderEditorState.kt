@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.hulicode.R
 import com.hulicode.feature.settings.data.local.ProviderPreset
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
+import com.hulicode.feature.agent.domain.provider.model.ProviderCatalog
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
@@ -170,6 +171,10 @@ internal class ProviderEditorState(
 
     fun saveCurrent(onSave: (AIProviderConfig) -> Unit) {
         if (!hasSubstantiveInput()) return
+        // 保存时才校验 Key：未填 Key 且非免 Key 预设（免费模型/本地）不落盘，
+        // 返回即放弃添加，不再拦截返回强制输入。
+        val hasKey = apiKey.isNotBlank() || apiKeys.any { it.value.isNotBlank() }
+        if (!hasKey && ProviderCatalog.byId(vendorProfileId)?.keylessAllowed != true) return
         val config = currentConfig()
         if (config == lastSubmittedConfig) return
         onSave(config)

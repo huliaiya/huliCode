@@ -88,7 +88,6 @@ import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CON
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.ProviderKey
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
-import com.hulicode.feature.agent.domain.provider.model.ProviderCatalog
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.core.net.ProxyConfig
@@ -260,12 +259,8 @@ fun ProviderEditorScreen(
         ?: stringResource(R.string.provider_vendor_preset_custom)
 
     fun saveAndNavigateBack() {
-        val profile = ProviderCatalog.byId(editorState.vendorProfileId)
-        val hasKey = editorState.apiKey.isNotBlank() || editorState.apiKeys.any { it.value.isNotBlank() }
-        if (profile?.keylessAllowed != true && !hasKey) {
-            Toast.makeText(context, R.string.provider_api_key_required, Toast.LENGTH_SHORT).show()
-            return
-        }
+        // 返回不强制填 Key：未填且非免 Key 预设时 saveCurrent 内部不保存，
+        // 视为放弃本次添加/编辑直接返回；已填 Key 或免 Key（免费模型/本地）才保存。
         modelsOrderDirty = false
         editorState.saveCurrent(onSave)
         onNavigateBack()
