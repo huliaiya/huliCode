@@ -660,9 +660,9 @@
     <string name="chat_picker_no_results">No matching chats</string>
     <string name="chat_picker_running">Running</string>
     <string name="home_free_model_title">Free model</string>
-    <string name="home_free_model_remaining">~%1$d / %2$d reference calls left today</string>
+    <string name="home_free_model_remaining">%1$d / %2$d calls left today</string>
     <string name="home_free_model_used">%1$d sent</string>
-    <string name="home_free_model_desc">Ready out of the box: no vendor to add, no API key to fill in — pick it in the chat model switcher. about 1000 calls per day is a local soft count, not a hard limit, resetting at midnight Asia/Shanghai time; actual availability depends on server rate limits</string>
+    <string name="home_free_model_desc">Ready out of the box: no vendor to add, no API key to fill in — pick it in the chat model switcher. up to 1000 calls per day is a hard limit enforced by the app — once used up, requests are blocked and not sent — resetting at midnight Asia/Shanghai time; server rate limits may still trigger earlier</string>
     <string name="home_container_title">Container status</string>
     <string name="home_container_ready">Ready</string>
     <string name="home_container_not_installed">Not installed</string>
@@ -2285,7 +2285,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_section_options">Options</string>    <string name="provider_show_api_key">Show API Key</string>
     <string name="provider_hide_api_key">Hide API Key</string>
     <string name="provider_api_key">API Key</string>
-    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (about 1,000 requests per day is a local soft count, not a hard limit, resetting at midnight Asia/Shanghai; actual availability depends on server rate limits; concurrency is capped at 2, excess requests queue). Do not enter a paid API key here: the free channel does not need one, and anything entered is sent to the free gateway.</string>
+    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (up to 1,000 requests per day is a hard limit enforced by the app — once used up, requests are blocked and not sent — resetting at midnight Asia/Shanghai; server rate limits may still trigger earlier; concurrency is capped at 2, excess requests queue). Do not enter a paid API key here: the free channel does not need one, and anything entered is sent to the free gateway.</string>
     <string name="provider_free_paid_key_warning">Warning: you are entering an API key on the free-model entry. The free channel works without a key; a paid key entered here will be sent to the free gateway (aiapi.huliaiya.icu). Clear it, or put it on your own provider entry instead.</string>
     <string name="provider_base_url">Base URL</string>
     <string name="provider_api_key_required">Please enter an API Key first</string>

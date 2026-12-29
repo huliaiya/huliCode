@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -50,12 +51,16 @@ class FreeModelDailyQuotaTest {
     }
 
     @Test
-    fun recordSend_softCountNeverBlocksPastReferenceLimit() {
+    fun recordSend_hardLimitBlocksPastDailyLimit() {
         val quota = FreeModelDailyQuota(context)
-        repeat(FreeModelDailyQuota.DAILY_SOFT_LIMIT + 5) {
+        repeat(FreeModelDailyQuota.DAILY_LIMIT) {
             assertTrue(quota.recordSend("https://aiapi.huliaiya.icu", "huli-free"))
         }
-        assertEquals(FreeModelDailyQuota.DAILY_SOFT_LIMIT + 5, quota.usedToday())
+        // 硬限制：第 1001 次发送前拦截抛错，计数不超上限。
+        assertThrows(FreeModelDailyLimitExceededException::class.java) {
+            quota.recordSend("https://aiapi.huliaiya.icu", "huli-free")
+        }
+        assertEquals(FreeModelDailyQuota.DAILY_LIMIT, quota.usedToday())
         assertEquals(0, quota.remainingToday())
     }
 

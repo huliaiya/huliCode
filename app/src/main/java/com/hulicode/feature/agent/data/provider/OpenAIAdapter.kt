@@ -120,13 +120,13 @@ class OpenAIAdapter @Inject constructor(
      */
     var chatCacheKeyEnabled: Boolean = false
 
-    /** 内置免费模型每日软计数（工厂注入）；实际发送时计数，永不拦截。 */
+    /** 内置免费模型每日硬限制计数（工厂注入）；实际发送时计数，用满拦截不发送。 */
     var freeModelQuota: FreeModelDailyQuota? = null
 
     /**
      * 实际发送生成请求前计数：判定跟随本次实际取用的 baseUrl/apiKey
      * （多 Key 切换后已改写），内部重试/切 Key/纠正重发每次发送各计
-     * 1 次；排队取消与发送前失败不计。软计数不抛错、不拦截。
+     * 1 次；排队取消与发送前失败不计。今日用满 1000 次时抛硬限制异常拦截，本次请求不发出。
      */
     internal fun recordFreeSend() {
         freeModelQuota?.recordSend(baseUrl, model, apiKey, customHeaders)

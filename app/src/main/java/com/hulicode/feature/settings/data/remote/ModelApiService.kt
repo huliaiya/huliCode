@@ -354,7 +354,7 @@ class ModelApiService @Inject constructor(
             capturedHeaders = reqHeadersMap
 
             // 测连通是真实生成请求：实际发送时计数（重试的第二次尝试同样计），
-            // 自备 Key/明文/非 443/userinfo 不计；软计数不拦截测试本身。
+            // 自备 Key/明文/非 443/userinfo 不计；今日用满时硬限制拦截，测试请求不发出。
             freeModelQuota.recordSend(baseUrl, model, apiKey, effectiveHeaders)
             client.newCall(request).execute().use { response ->
                 val latency = (System.nanoTime() - start) / 1_000_000

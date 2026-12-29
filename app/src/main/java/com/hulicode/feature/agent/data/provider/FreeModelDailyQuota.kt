@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.data.provider
 
 import android.content.Context
+import com.hulicode.core.net.LocalPolicyException
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
@@ -15,11 +16,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 内置「免费模型」每日次数的本机软计数：每天约 [DAILY_SOFT_LIMIT] 次
+ * 内置「免费模型」每日次数的软件硬限制：每天最多 [DAILY_LIMIT] 次
  * （按实际发送的生成请求计，不按 token），上海时间（Asia/Shanghai）
- * 凌晨 0 点重置。这不是硬限制——本机计数只作参考展示，超过后仍可
- * 继续发送，实际能否调用以服务端限流（HTTP 429）为准；清数据/换设备
- * 后本机计数归零，也不代表服务端额度恢复。
+ * 凌晨 0 点重置。今日已用满时 [recordSend] 直接抛
+ * [FreeModelDailyLimitExceededException] 拦截，请求不发出；服务端
+ * 限流（HTTP 429）仍可能更早触发。清数据/换设备后本机计数归零，
+ * 也不代表服务端额度恢复。
  *
  * 计数口径与文案一致：只数真正发往免费网关的生成请求——对话（含内部
  * 重试/切 Key 重发/纠正重发，每次实际发送各计 1 次）、测连通的真实
@@ -64,7 +66,9 @@ class FreeModelDailyQuota @Inject constructor(
 
     /**
      * 实际发送一次生成请求前调用：走免费额度通道才计数 +1 并同步落盘，
-     * 返回是否计数。软计数永不拦截发送，超过参考次数照常放行。
+     * 返回是否计数。今日已达 [DAILY_LIMIT] 次时抛
+     * [FreeModelDailyLimitExceededException] 硬拦截，本次请求不发出、
+     * 也不再计数（计数不超上限）。
      * [baseUrl]/[apiKey] 必须是本次实际取用的地址与 Key（多 Key 切条目
      * 后判定跟随新条目），不能用装配时的快照。
      */
@@ -77,7 +81,12 @@ class FreeModelDailyQuota @Inject constructor(
         if (!isFreeModel(baseUrl, model, apiKey, customHeaders)) return false
         synchronized(lock) {
             val today = LocalDate.now(SHANGHAI_ZONE).toString()
-            val used = readUsedToday() + 1
+            val current = readUsedToday()
+            if (current >= DAILY_LIMIT) {
+                _usedToday.value = current
+                throw FreeModelDailyLimitExceededException()
+            }
+            val used = current + 1
             // 同步 commit：apply 异步落盘在杀进程时会丢增量，计数随之少算。
             prefs.edit()
                 .putString(KEY_DAY, today)
@@ -93,15 +102,15 @@ class FreeModelDailyQuota @Inject constructor(
     /** 今日已发送次数（上海时间口径），供 UI/诊断展示。 */
     fun usedToday(): Int = synchronized(lock) { readUsedToday() }
 
-    /** 今日参考剩余次数（软计数口径，超过后为 0），供首页次数卡展示。 */
-    fun remainingToday(): Int = (DAILY_SOFT_LIMIT - usedToday()).coerceAtLeast(0)
+    /** 今日剩余次数（硬限制口径，用满为 0），供首页次数卡展示。 */
+    fun remainingToday(): Int = (DAILY_LIMIT - usedToday()).coerceAtLeast(0)
 
     companion object {
-        /** 每日参考次数（软计数，非硬限制）。 */
-        const val DAILY_SOFT_LIMIT = 1000
+        /** 每日硬上限次数：用满后软件拦截、不再发送，上海 0 点重置。 */
+        const val DAILY_LIMIT = 1000
 
-        /** 兼容旧引用名；语义同 [DAILY_SOFT_LIMIT]，不是硬上限。 */
-        const val DAILY_LIMIT = DAILY_SOFT_LIMIT
+        /** 兼容旧引用名；语义同 [DAILY_LIMIT] 硬上限。 */
+        const val DAILY_SOFT_LIMIT = DAILY_LIMIT
         const val FREE_MODEL_ID = FREE_PROVIDER_MODEL
         const val FREE_GATEWAY_HOST = "aiapi.huliaiya.icu"
         const val FREE_GATEWAY_BASE_URL = "https://aiapi.huliaiya.icu"
@@ -126,10 +135,23 @@ class FreeModelDailyQuota @Inject constructor(
     }
 }
 
-/** 免费网关限流（HTTP 429）的专属文案：说明是服务端限流而非 Key/配置问题，不把软计数说成硬额度。 */
+/** 免费模型今日次数用满（软件硬限制）的拦截文案。 */
+const val FREE_MODEL_DAILY_LIMIT_MESSAGE: String =
+    "免费模型今日次数已用完（每天最多 1000 次，软件硬限制），上海时间凌晨 0 点重置；" +
+        "请明天再试，或改用自备供应商 API Key。"
+
+/**
+ * 免费模型今日次数用满：本地策略硬拦截，请求未发出。继承
+ * [LocalPolicyException] 使重试/切 Key 分类快速失败，不反复重试烧次数。
+ */
+class FreeModelDailyLimitExceededException :
+    LocalPolicyException(FREE_MODEL_DAILY_LIMIT_MESSAGE)
+
+/** 免费网关限流（HTTP 429）的专属文案：说明是服务端限流而非 Key/配置问题。 */
 const val FREE_MODEL_RATE_LIMIT_MESSAGE: String =
-    "免费模型当前请求较多，已被服务端限流（HTTP 429）。本机每天约 1000 次只是参考计数、" +
-        "不是硬上限，实际以服务端限流为准；请稍后再试、降低并发，或改用自备供应商 API Key。"
+    "免费模型当前请求较多，已被服务端限流（HTTP 429）。免费模型每天最多 1000 次" +
+        "（软件硬限制，上海时间凌晨 0 点重置），服务端也可能更早限流；" +
+        "请稍后再试、降低并发，或改用自备供应商 API Key。"
 
 /** 免费网关限流错误：保留 HTTP 429 字样，上层限流分类与退避口径不变。 */
 class FreeModelRateLimitedException(cause: Throwable) :
