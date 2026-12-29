@@ -43,7 +43,8 @@ import com.hulicode.core.theme.semanticColors
  * 分段控件：材质与选中态跟随外观设置的导航栏风格
  * （[LocalFloatingTabBarStyle]），与主导航 / 子导航保持一致，三风格齐全：
  * - DEFAULT：中性灰轨道 + 白色（深色下为抬起灰）滑块 + 主题色选中字；
- * - MIUI：主题色微染轨道 + 主题色浅底滑块 + 主题色加粗选中字；
+ * - MIUI：照 miuix TabRow——高 42dp、圆角 12dp（非胶囊）、轨道 surface、
+ *   选中 surfaceContainer 白面 + onBackground 加粗字，未选中 60% 灰字；
  * - LIQUID_GLASS：轨道/滑块采样背景层真折射（GlassBackdrop，
  *   上游 LiquidButton 的 vibrancy+blur+lens 配方），滑块是比轨道亮的
  *   水滴而不是灰胶囊；弹层内无 Backdrop 时半透明白面兜底。
@@ -70,19 +71,27 @@ fun SegmentedTabs(
 ) {
     val style = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     val safeSelected = selected.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
-    val trackColor = navBarContainerColor(style, MaterialTheme.semanticColors.mutedSurface)
+    val miui = style == FloatingTabBarStyle.MIUI
+    // miuix TabRowColors：轨道 surface、选中面 surfaceContainer，只差一档明度。
+    val trackColor = if (miui) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        navBarContainerColor(style, MaterialTheme.semanticColors.mutedSurface)
+    }
     val thumbColor = when (style) {
         FloatingTabBarStyle.DEFAULT ->
             if (navBarIsLight()) MaterialTheme.semanticColors.cardSurface
             else MaterialTheme.semanticColors.capsuleSurface
+        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer
         else -> navBarPillColor(style, selected = true)
     }
     val resolvedSelectedColor = when {
         selectedContentColor.isSpecified -> selectedContentColor
         else -> navBarSelectedContentColor()
     }
-    val trackShape = RoundedCornerShape(50)
-    val thumbShape = RoundedCornerShape(50)
+    // miuix TabRowCornerRadius=12dp、contour 圆角 8dp；其余风格胶囊。
+    val trackShape = if (miui) RoundedCornerShape(12.dp) else RoundedCornerShape(50)
+    val thumbShape = if (miui) RoundedCornerShape(9.dp) else RoundedCornerShape(50)
 
     val liquid = style == FloatingTabBarStyle.LIQUID_GLASS
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current

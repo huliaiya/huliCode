@@ -43,29 +43,46 @@ fun AppSwitch(
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
     val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    // 全局 MIUI 时照 miuix Switch：49x28dp 轨道、20dp 白滑块、4dp 内边距、
+    // 21dp 行程；未选轨道 secondary（浅 #E6E6E6 / 深 #505050），选中 primary。
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
 
     // 轨道颜色
     val targetTrackColor = when {
         checked -> MaterialTheme.colorScheme.primary
+        miui -> MaterialTheme.colorScheme.secondary
         isLight -> Color(0xFFE2E8F0)
         else -> Color(0xFF334155)
     }
     val animatedTrackColor by animateColorAsState(
         targetValue = targetTrackColor,
-        animationSpec = tween(durationMillis = 200),
+        // miuix TrackColorSpring: dampingRatio 0.99 / stiffness 438.6。
+        animationSpec = if (miui) {
+            spring(dampingRatio = 0.99f, stiffness = 438.6f)
+        } else {
+            tween(durationMillis = 200)
+        },
         label = "switchTrackColor"
     )
 
     // 滑块颜色
     val thumbColor = if (isLight) Color.White else Color(0xFFF8FAFC)
 
-    // 滑块位移（轨道宽 42dp，内边距 2dp，滑块 20dp，位移范围 2dp -> 20dp）
+    // 滑块位移：默认轨道宽 42dp/内边距 2dp（2->20dp）；
+    // MIUI 轨道宽 49dp/内边距 4dp/行程 21dp（4->25dp，miuix ThumbStart/ThumbTravel）。
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 20.dp else 2.dp,
-        animationSpec = spring(
-            dampingRatio = 0.8f,
-            stiffness = Spring.StiffnessMediumLow
-        ),
+        targetValue = when {
+            miui && checked -> 25.dp
+            miui -> 4.dp
+            checked -> 20.dp
+            else -> 2.dp
+        },
+        // miuix ThumbScaleSpring 同族弹性：dampingRatio 0.6 / stiffness 987。
+        animationSpec = if (miui) {
+            spring(dampingRatio = 0.6f, stiffness = 987f)
+        } else {
+            spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+        },
         label = "switchThumbOffset"
     )
 
@@ -86,8 +103,8 @@ fun AppSwitch(
         modifier = modifier
             .alpha(if (enabled) 1f else 0.4f)
             .then(toggleModifier)
-            .size(width = 42.dp, height = 24.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .size(width = if (miui) 49.dp else 42.dp, height = if (miui) 28.dp else 24.dp)
+            .clip(RoundedCornerShape(if (miui) 14.dp else 12.dp))
             .background(animatedTrackColor),
         contentAlignment = Alignment.CenterStart
     ) {

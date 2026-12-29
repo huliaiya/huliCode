@@ -113,8 +113,12 @@ fun Modifier.liquidGlassSurface(
 
 /**
  * 全局卡片面：全局液态玻璃开时采样背景真折射（低 tint，卡片透明度滑块
- * 只在 0.06~0.26 间调提亮，不再默认 0.70 白雾）；全局 MIUI 开时主题
- * 微染 + 柔和阴影 + 主题色浅描边；两者都关时用调用方默认卡面色。
+ * 只在 0.06~0.26 间调提亮，不再默认 0.70 白雾）；全局 MIUI 开时照
+ * compose-miuix-ui/miuix 的 Card 配方（CardDefaults.CornerRadius=16dp、
+ * defaultColors=surfaceContainer 纯色面、squircleSurface 无描边无主题色
+ * 微染，靠页面灰底与白卡的明度差分层）；两者都关时用调用方默认卡面色。
+ * 此前 MIUI 卡面叠 primary 7% 微染 + primary 18% 描边 + 3dp 阴影 +
+ * 至少 20dp 圆角，是凭印象的「主题色卡片」，与 HyperOS 中性面不符。
  * 两开关互斥（仓库层保证），异常双开时 MIUI 优先，与主题层一致。
  */
 @Composable
@@ -123,14 +127,13 @@ fun Modifier.globalCardSurface(shape: Shape, defaultColor: Color): Modifier {
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
     return when {
         miui -> shadow(
-            elevation = 3.dp,
+            // miuix Card 无外阴影；只留 1dp 极淡影在自定义背景图上分层。
+            elevation = 1.dp,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.10f),
-            spotColor = Color.Black.copy(alpha = 0.10f)
+            ambientColor = Color.Black.copy(alpha = 0.05f),
+            spotColor = Color.Black.copy(alpha = 0.05f)
         ).clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.07f))
-            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), shape)
+            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f))
         glass -> liquidGlassSurface(
             shape,
             tintAlpha = 0.06f + 0.20f * com.hulicode.core.theme.LocalCardAlpha.current,
@@ -140,7 +143,7 @@ fun Modifier.globalCardSurface(shape: Shape, defaultColor: Color): Modifier {
     }
 }
 
-/** 全局 MIUI 时卡片圆角至少 20dp（MIUI 大圆角风格），其余用调用方圆角。 */
+/** 全局 MIUI 时卡片圆角照 miuix CardDefaults.CornerRadius 固定 16dp，其余用调用方圆角。 */
 @Composable
 fun globalCardCornerDp(defaultDp: Float): Float =
-    if (com.hulicode.core.theme.LocalMiuiGlobal.current) maxOf(defaultDp, 20f) else defaultDp
+    if (com.hulicode.core.theme.LocalMiuiGlobal.current) 16f else defaultDp

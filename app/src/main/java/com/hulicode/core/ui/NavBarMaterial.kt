@@ -24,7 +24,10 @@ import androidx.compose.ui.unit.dp
  * 导航栏风格一一对应，三种风格缺一不可：
  *
  * - DEFAULT：实心卡片面 + 中性灰 pill，选中文字/图标主题色；
- * - MIUI：卡片面带主题色微染 + 主题色浅底 pill + 选中加粗；
+ * - MIUI：照 compose-miuix-ui/miuix——容器 surfaceContainer 纯色面、
+ *   选中中性灰 pill（TabRow selected=surfaceContainer / 轨道 surface 的
+ *   明度差分层）+ 选中加粗深色字、未选中 40% 透明度（NavigationBar
+ *   UnselectedAlpha=0.4），不用主题色微染；
  * - LIQUID_GLASS：低透明提亮面 + 渐变高光描边 + 选中水滴 pill
  *   （比轨道更亮的半透明白，不是黑灰块；禁止外阴影透底形成灰矩形）。
  *
@@ -45,7 +48,7 @@ fun effectiveNavBarStyle(style: FloatingTabBarStyle): FloatingTabBarStyle = when
     else -> style
 }
 
-/** 导航容器面色：液态玻璃半透明白雾，MIUI 主题色微染，默认用调用方底色。 */
+/** 导航容器面色：液态玻璃半透明白雾，MIUI surfaceContainer 纯色面，默认用调用方底色。 */
 @Composable
 fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color {
     val light = navBarIsLight()
@@ -56,22 +59,24 @@ fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color
             // 只做低透明提亮，背景图要透出来；0.55 白雾会整块发白。
             if (light) Color.White.copy(alpha = 0.28f)
             else Color.Black.copy(alpha = 0.32f)
-        FloatingTabBarStyle.MIUI ->
-            MaterialTheme.colorScheme.primary.copy(alpha = if (light) 0.10f else 0.16f)
-                .compositeOver(defaultColor)
+        // miuix NavigationBar 容器色 = surfaceContainer（浅色白 / 深色 #242424）。
+        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer
         FloatingTabBarStyle.DEFAULT -> defaultColor
     }
     return if (navAlpha >= 1f) base else base.copy(alpha = base.alpha * navAlpha)
 }
 
-/** 选中 pill 底色：默认中性灰，MIUI 主题色浅底，液态玻璃水滴低透明。 */
+/** 选中 pill 底色：默认中性灰，MIUI 中性灰（miuix secondaryContainer），液态玻璃水滴低透明。 */
 @Composable
 fun navBarPillColor(style: FloatingTabBarStyle, selected: Boolean): Color {
     if (!selected) return Color.Transparent
     val light = navBarIsLight()
     val effectiveStyle = effectiveNavBarStyle(style)
     return when (effectiveStyle) {
-        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        // miuix TabRow 选中面与轨道只差一档明度（surfaceContainer vs surface），
+        // 胶囊容器已是 surfaceContainer，pill 取 secondaryContainer
+        // （浅 #F0F0F0 / 深 #434343）做同款一档差，不再主题色 24% 浅底。
+        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.secondaryContainer
         FloatingTabBarStyle.LIQUID_GLASS ->
             // 水滴滑块比轨道亮：浅色半透明白，深色白提亮。
             // 此前浅色黑 10% 叠白轨道就是截图里的大灰胶囊。
@@ -80,9 +85,15 @@ fun navBarPillColor(style: FloatingTabBarStyle, selected: Boolean): Color {
     }
 }
 
-/** 选中文字/图标色：三风格统一主题色（与主胶囊一致）。 */
+/** 选中文字/图标色：默认/液态玻璃主题色；MIUI 照 miuix NavigationBarItem
+ * 选中 onSurfaceContainer 全不透明 + 加粗（主题色只留给开关/滑块/按钮）。 */
 @Composable
-fun navBarSelectedContentColor(): Color = MaterialTheme.colorScheme.primary
+fun navBarSelectedContentColor(): Color =
+    if (effectiveNavBarStyle(LocalFloatingTabBarStyle.current) == FloatingTabBarStyle.MIUI) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
 
 /** 液态玻璃高光描边渐变：上亮下暗，模拟玻璃边缘反光。 */
 fun navBarGlassBorderBrush(light: Boolean): Brush = Brush.verticalGradient(
@@ -111,9 +122,10 @@ fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
     val effectiveStyle = effectiveNavBarStyle(style)
     return when (effectiveStyle) {
         FloatingTabBarStyle.LIQUID_GLASS -> border(1.dp, navBarGlassBorderBrush(light), shape)
+        // miuix 分隔线 dividerLine（浅 #E0E0E0 / 深 #393939），非主题色描边。
         FloatingTabBarStyle.MIUI -> border(
             0.5.dp,
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+            MaterialTheme.colorScheme.outlineVariant,
             shape
         )
         FloatingTabBarStyle.DEFAULT -> border(
@@ -156,9 +168,7 @@ fun navBarBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Co
     val base = when (effectiveNavBarStyle(style)) {
         FloatingTabBarStyle.LIQUID_GLASS ->
             MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (light) 0.90f else 0.92f)
-        FloatingTabBarStyle.MIUI ->
-            MaterialTheme.colorScheme.primary.copy(alpha = if (light) 0.10f else 0.16f)
-                .compositeOver(defaultColor.copy(alpha = 1f))
+        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
         FloatingTabBarStyle.DEFAULT -> defaultColor.copy(alpha = maxOf(defaultColor.alpha, 0.94f))
     }
     return if (navAlpha >= 1f) base else base.copy(alpha = base.alpha * navAlpha)
@@ -175,9 +185,8 @@ fun drawerContainerColor(): Color {
     // 玻璃/自定义背景下抽屉走高不透明磨砂（透出背景图但不透下层文字），
     // 此前一律实心与液态玻璃全站不一致、侧栏像贴上去的白板。
     if (com.hulicode.core.theme.LocalMiuiGlobal.current) {
-        // 全局 MIUI 抽屉：主题微染不透明面，不透下层文字。
-        return MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
-            .compositeOver(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f))
+        // 全局 MIUI 抽屉：miuix surfaceContainer 纯色不透明面，不透下层文字。
+        return MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
     }
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
         MaterialTheme.colorScheme.background.alpha < 1f

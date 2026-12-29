@@ -152,10 +152,12 @@ private fun StyledFloatingTabBar(
                 .width(capsuleWidth)
                 .height(capsuleHeight)
                 .shadow(
-                    elevation = 14.dp,
+                    // miuix NavigationBarDefaults.ShadowElevation=1dp；14dp 浓影是
+                    // 悬浮胶囊凭印象加的，MIUI 档收回 1dp 淡影。
+                    elevation = if (miui) 1.dp else 14.dp,
                     shape = RoundedCornerShape(50),
-                    ambientColor = Color.Black.copy(alpha = 0.18f),
-                    spotColor = Color.Black.copy(alpha = 0.18f)
+                    ambientColor = Color.Black.copy(alpha = if (miui) 0.08f else 0.18f),
+                    spotColor = Color.Black.copy(alpha = if (miui) 0.08f else 0.18f)
                 )
                 .clip(RoundedCornerShape(50))
                 .background(navBarContainerColor(style, MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)))
@@ -201,9 +203,14 @@ private fun StyledFloatingTabBar(
                     targetValue = if (pressed) 0.92f else 1f,
                     label = "subtab-press"
                 )
-                val contentColor =
-                    if (isSelected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface
+                // miuix NavigationBarItem：选中 onSurfaceContainer 全不透明，
+                // 未选中同色 40% 透明度（UnselectedAlpha=0.4），非主题色。
+                val contentColor = when {
+                    miui && isSelected -> MaterialTheme.colorScheme.onSurface
+                    miui -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)

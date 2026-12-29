@@ -233,21 +233,39 @@ fun AIEditorTheme(
     // 互斥兜底：存储层已保证二选一，主题包等异常双开时 MIUI 优先，玻璃不生效。
     val effectiveGlass = liquidGlassGlobal && !miuiGlobal
     val pageTransparent = effectiveGlass || hasCustomBackground
-    val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent) {
+    val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent, miuiGlobal, darkTheme) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
         // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
         // 乘算而非取更透一档：此前 min(滑块,0.35) 让卡片几乎全透且滑块大半程无效。
         // 默认滑块 0% 透明时玻璃卡约 0.68 磨砂可读，拉到 70% 透明时约 0.20。
         val a = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f
-        themeColors.semanticColors.copy(
-            cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
-            mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
-            capsuleSurface = themeColors.semanticColors.capsuleSurface.copy(alpha = a),
-            buttonMutedBg = themeColors.semanticColors.buttonMutedBg.copy(alpha = a),
-            pageBackground = if (pageTransparent) {
-                themeColors.semanticColors.pageBackground.copy(alpha = 0f)
-            } else themeColors.semanticColors.pageBackground
-        )
+        if (miuiGlobal) {
+            // 全局 MIUI 照 compose-miuix-ui/miuix 的 light/darkColorScheme 中性面：
+            // 浅色页面灰底 #F7F7F7（miuix surface）+ 白卡（surfaceContainer），
+            // 深色页面黑底（miuix surface）+ #242424 卡（surfaceContainer）。
+            // 此前只在卡面叠主题色微染，底色/卡面仍是原主题色阶，看着不像 HyperOS。
+            val page = if (darkTheme) Color.Black else Color(0xFFF7F7F7)
+            val card = if (darkTheme) Color(0xFF242424) else Color.White
+            val muted = if (darkTheme) Color(0xFF434343) else Color(0xFFF0F0F0)
+            themeColors.semanticColors.copy(
+                cardSurface = card.copy(alpha = a),
+                mutedSurface = muted.copy(alpha = a),
+                capsuleSurface = card.copy(alpha = a),
+                buttonMutedBg = muted.copy(alpha = a),
+                subtleBorder = if (darkTheme) Color(0xFF393939) else Color(0xFFE0E0E0),
+                pageBackground = if (pageTransparent) page.copy(alpha = 0f) else page
+            )
+        } else {
+            themeColors.semanticColors.copy(
+                cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
+                mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
+                capsuleSurface = themeColors.semanticColors.capsuleSurface.copy(alpha = a),
+                buttonMutedBg = themeColors.semanticColors.buttonMutedBg.copy(alpha = a),
+                pageBackground = if (pageTransparent) {
+                    themeColors.semanticColors.pageBackground.copy(alpha = 0f)
+                } else themeColors.semanticColors.pageBackground
+            )
+        }
     }
     // 卡片透明度扩大覆盖：语义卡面（上）+ surfaceVariant（chip/次级卡面）同步；
     // 但弹层容器（Dialog=surfaceContainerHigh、BottomSheet=surfaceContainerLow、
@@ -255,24 +273,67 @@ fun AIEditorTheme(
     // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
     val cardA = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f
-    val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA) {
-        themeColors.colorScheme.copy(
+    val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA, miuiGlobal, darkTheme) {
+        val baseScheme = if (miuiGlobal) {
+            // miuix light/darkColorScheme 原色值（Colors.kt）：primary 浅 #3482FF /
+            // 深 #277AF7，secondary 浅 #E6E6E6 / 深 #505050（开关未选轨道），
+            // secondaryContainer 浅 #F0F0F0 / 深 #434343，outline 浅 #D9D9D9 /
+            // 深 #404040，dividerLine 浅 #E0E0E0 / 深 #393939。
+            if (darkTheme) {
+                themeColors.colorScheme.copy(
+                    primary = Color(0xFF277AF7), onPrimary = Color.White,
+                    secondary = Color(0xFF505050), onSecondary = Color.White,
+                    secondaryContainer = Color(0xFF434343),
+                    background = Color.Black, onBackground = Color(0xE6FFFFFF),
+                    surface = Color(0xFF242424), onSurface = Color(0xFFF2F2F2),
+                    surfaceVariant = Color(0xFF242424),
+                    onSurfaceVariant = Color(0x80FFFFFF),
+                    surfaceContainerLowest = Color(0xFF1A1A1A),
+                    surfaceContainerLow = Color(0xFF242424),
+                    surfaceContainer = Color(0xFF242424),
+                    onSurfaceContainer = Color(0xE6FFFFFF),
+                    surfaceContainerHigh = Color(0xFF292929),
+                    surfaceContainerHighest = Color(0xFF2D2D2D),
+                    outline = Color(0xFF404040), outlineVariant = Color(0xFF393939)
+                )
+            } else {
+                themeColors.colorScheme.copy(
+                    primary = Color(0xFF3482FF), onPrimary = Color.White,
+                    secondary = Color(0xFFE6E6E6), onSecondary = Color.White,
+                    secondaryContainer = Color(0xFFF0F0F0),
+                    background = Color(0xFFF7F7F7), onBackground = Color.Black,
+                    surface = Color.White, onSurface = Color.Black,
+                    surfaceVariant = Color(0xFFF0F0F0),
+                    onSurfaceVariant = Color(0x99000000),
+                    surfaceContainerLowest = Color.White,
+                    surfaceContainerLow = Color.White,
+                    surfaceContainer = Color.White,
+                    onSurfaceContainer = Color.Black,
+                    surfaceContainerHigh = Color(0xFFF0F0F0),
+                    surfaceContainerHighest = Color(0xFFE8E8E8),
+                    outline = Color(0xFFD9D9D9), outlineVariant = Color(0xFFE0E0E0)
+                )
+            }
+        } else {
+            themeColors.colorScheme
+        }
+        baseScheme.copy(
             background = if (pageTransparent) {
-                themeColors.colorScheme.background.copy(alpha = 0f)
-            } else themeColors.colorScheme.background,
-            surface = themeColors.colorScheme.surface.copy(
-                alpha = if (effectiveGlass) 0.92f else themeColors.colorScheme.surface.alpha
+                baseScheme.background.copy(alpha = 0f)
+            } else baseScheme.background,
+            surface = baseScheme.surface.copy(
+                alpha = if (effectiveGlass) 0.92f else baseScheme.surface.alpha
             ),
-            surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(alpha = cardA),
-            surfaceContainerLowest = themeColors.colorScheme.surfaceContainerLowest.copy(
+            surfaceVariant = baseScheme.surfaceVariant.copy(alpha = cardA),
+            surfaceContainerLowest = baseScheme.surfaceContainerLowest.copy(
                 alpha = maxOf(cardA, 0.94f)
             ),
-            surfaceContainerLow = themeColors.colorScheme.surfaceContainerLow.copy(
+            surfaceContainerLow = baseScheme.surfaceContainerLow.copy(
                 alpha = maxOf(cardA, 0.94f)
             ),
-            surfaceContainer = themeColors.colorScheme.surfaceContainer.copy(alpha = 1f),
-            surfaceContainerHigh = themeColors.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
-            surfaceContainerHighest = themeColors.colorScheme.surfaceContainerHighest.copy(alpha = 1f)
+            surfaceContainer = baseScheme.surfaceContainer.copy(alpha = 1f),
+            surfaceContainerHigh = baseScheme.surfaceContainerHigh.copy(alpha = 1f),
+            surfaceContainerHighest = baseScheme.surfaceContainerHighest.copy(alpha = 1f)
         )
     }
     CompositionLocalProvider(
