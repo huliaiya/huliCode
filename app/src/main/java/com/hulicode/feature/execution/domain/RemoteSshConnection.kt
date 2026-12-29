@@ -1,4 +1,5 @@
 package com.hulicode.feature.execution.domain
+import com.hulicode.core.net.applyTcpKeepAlive
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.execution.domain.RemoteAuth
@@ -28,6 +29,9 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import net.schmizz.keepalive.KeepAliveProvider
+import net.schmizz.keepalive.KeepAliveRunner
+import net.schmizz.sshj.DefaultConfig
 import net.schmizz.sshj.SSHClient
 import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.connection.channel.direct.Session
@@ -213,6 +217,9 @@ class RemoteSshConnection @Inject constructor(
     @Volatile
     private var explicitlyDisconnected: Boolean = false
 
+    /** 是否已配置且未被显式断开：断线重连期间仍需前台保活守护，见 AIEditorApp.syncSshKeepalive。 */
+    val wantsKeepalive: Boolean get() = config != null && !explicitlyDisconnected
+
     /** 远程服务器上的真实 home 路径（连接成功后查 $HOME 缓存），供文件工具展开 ~。 */
     @Volatile
     var remoteHome: String? = null
@@ -275,9 +282,15 @@ class RemoteSshConnection @Inject constructor(
                 }
                 // 注册 transport 断开监听：连接断开时即时推状态，不等 supervisor 轮询
                 client.transport.setDisconnectListener { reason, info ->
+                    // 仅当前连接（或正在建连的这条）的断开才推状态：换服/重连后
+                    // 旧 client 迟到的断开事件不得把新连接误报为已断开，
+                    // 否则界面闪断、前台保活被误释放。
+                    if (sshClient !== client && inFlightConnectClient.get() !== client) {
+                        FileLogger.d(TAG, "忽略已废弃 SSH 连接的断开事件: $reason")
+                        return@setDisconnectListener
+                    }
                     FileLogger.w(TAG, "SSH 连接断开: $reason, $info")
                     _connectionState.value = ConnectionState.DISCONNECTED
-                    // 仅记录当前连接的断开：建连期间已废弃的旧 client 不覆盖新状态
                     if (sshClient === client) {
                         _lastDisconnect.value = SshDisconnectEvent(
                             reason = reason.toString(),
@@ -428,12 +441,27 @@ class RemoteSshConnection @Inject constructor(
     internal fun newSshClient(
         config: RemoteConnectionConfig,
         onCreated: (SSHClient) -> Unit = {}
-    ): SSHClient = SSHClient().apply {
+    ): SSHClient = SSHClient(
+        // sshj 默认 HEARTBEAT 只单向发 SSH_MSG_IGNORE、不等回复：NAT/InstaBox
+        // 空闲回收造成的半开连接永远测不出来，isConnected 恒真、监督协程
+        // 不重连，表现为莫名断开后一直假活。改 KEEP_ALIVE 全局请求验活：
+        // 每 15 秒一次、连续 4 次无回复判定断开并触发自动重连。
+        // 间隔必须在 connect 前设置，sshj 在建连时才启动心跳线程。
+        DefaultConfig().apply { keepAliveProvider = KeepAliveProvider.KEEP_ALIVE }
+    ).apply {
         connectTimeout = SSH_CONNECT_TIMEOUT_MS
+        runCatching {
+            connection.keepAlive?.let {
+                it.setKeepAliveInterval(15)
+                (it as? KeepAliveRunner)?.setMaxAliveCount(4)
+            }
+        }
         try {
             onCreated(this)
             addHostKeyVerifier(hostKeyVerifier)
             connect(config.host, config.port)
+            // TCP 层保活刷新 NAT 映射（此前只有 HTTP 长连接套用，SSH socket 没套）。
+            runCatching { socket?.applyTcpKeepAlive() }
             when (val auth = config.auth) {
                 is RemoteAuth.Password -> authPassword(config.username, auth.password)
                 is RemoteAuth.PrivateKey -> {
@@ -442,13 +470,6 @@ class RemoteSshConnection @Inject constructor(
                     authPublickey(config.username, loadKeys(pem, null, passwordFinder))
                 }
                 is RemoteAuth.None -> auth(auth.token.ifBlank { config.username }, AuthNone())
-            }
-            // 启用 SSH 心跳保活，防止空闲超时断连
-            runCatching {
-                connection.keepAlive?.let {
-                    it.setKeepAliveInterval(30)
-                    it.start()
-                }
             }
         } catch (error: Throwable) {
             runCatching { close() }

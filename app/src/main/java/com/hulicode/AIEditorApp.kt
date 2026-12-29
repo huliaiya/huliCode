@@ -426,8 +426,11 @@ class AIEditorApp : Application(), Configuration.Provider {
 
     /** 根据当前 SSH 连接态同步保活会话计数；后台重连被系统限制时保留未持有态，待回到前台补登记。 */
     internal fun syncSshKeepalive() {
-        val connected = remoteSshConnection.connectionState.value ==
-            com.hulicode.feature.execution.domain.ConnectionState.CONNECTED
+        // 已配置且未显式断开就持有前台保活，包括断线重连的 CONNECTING/
+        // DISCONNECTED/FAILED 期间：此前一断开就释放，退后台时监督协程的
+        // 自动重连失去前台服务守护，被厂商冻结/杀进程后迟迟连不回来。
+        // 显式断开（换服、切本地容器）才释放。
+        val connected = remoteSshConnection.wantsKeepalive
         synchronized(sshKeepaliveLock) {
             if (connected && !sshKeepaliveHeld) {
                 if (TerminalKeepaliveService.startSession(this, TerminalKeepaliveService.OWNER_SSH)) {
