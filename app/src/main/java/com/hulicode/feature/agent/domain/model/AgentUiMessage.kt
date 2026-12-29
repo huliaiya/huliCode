@@ -69,6 +69,15 @@ enum class MessageRole {
 }
 
 /**
+ * 解析落库/备份的 role 字符串。未知值（未来版本新角色、备份损坏/被篡改）
+ * 兜底 TOOL 而非 USER：TOOL 无配对 toolCallId 时回放自动丢弃、不进模型
+ * 上下文；兜底 USER 会让未知内容冒充用户指令进上下文并显示为用户气泡。
+ */
+fun parseMessageRole(raw: String): MessageRole =
+    MessageRole.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+        ?: MessageRole.TOOL
+
+/**
  * 后台任务完成通知的固定前缀。既是
  * [com.hulicode.feature.agent.domain.notification.AgentNotificationFormatter] 生成通知消息时的起首文本，
  * 也是 UI 层识别此类消息（不渲染为普通用户气泡）的依据。改这里需同步两边。

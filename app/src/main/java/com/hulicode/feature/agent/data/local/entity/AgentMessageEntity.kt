@@ -7,7 +7,7 @@ import androidx.room.PrimaryKey
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.AgentMessageUiRow
 import com.hulicode.feature.agent.domain.model.AgentUIMessage
-import com.hulicode.feature.agent.domain.model.MessageRole
+import com.hulicode.feature.agent.domain.model.parseMessageRole
 
 @Entity(
     tableName = "agent_messages",
@@ -79,7 +79,7 @@ data class AgentMessageEntity(
     fun toDomain(): AgentMessageRecord = AgentMessageRecord(
         id = id,
         sessionId = sessionId,
-        role = runCatching { MessageRole.valueOf(role) }.getOrDefault(MessageRole.USER),
+        role = parseMessageRole(role),
         content = content,
         timestamp = timestamp,
         toolCallsJson = toolCallsJson,

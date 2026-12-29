@@ -110,16 +110,33 @@ fun AppTextField(
     // 外部值只有在不是自己刚发出的回声、且当前不在 composing 时才同步进来（清空/程序改写仍生效）。
     var fieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
     var lastEmitted by remember { mutableStateOf(value) }
-    LaunchedEffect(value) {
-        if (value != lastEmitted && fieldValue.composition == null && fieldValue.text != value) {
+    // 本次 composing 期间发出过的文本：外部 value 若是其中之一，只是父级状态
+    // 滞后回写的旧回声，不能当外部改写覆盖（会清 composition 打断语音输入）。
+    var emittedWhileComposing by remember { mutableStateOf<List<String>>(emptyList()) }
+    // composing 期间到达的真外部改写（清空/程序改写/切会话）先挂起，
+    // composition 结束时再同步进来并回发父级确认，此前直接丢弃且永不重跑。
+    LaunchedEffect(value, fieldValue.composition == null) {
+        if (value == lastEmitted) {
+            if (fieldValue.composition == null) emittedWhileComposing = emptyList()
+        } else if (fieldValue.composition == null && fieldValue.text != value &&
+            value !in emittedWhileComposing
+        ) {
             fieldValue = TextFieldValue(value, TextRange(value.length))
             lastEmitted = value
+            onValueChange(value)
         }
     }
 
     OutlinedTextField(
         value = fieldValue,
         onValueChange = { new ->
+            if (new.composition != null) {
+                emittedWhileComposing = if (fieldValue.composition == null) {
+                    listOf(new.text)
+                } else {
+                    (emittedWhileComposing + new.text).takeLast(64)
+                }
+            }
             fieldValue = new
             lastEmitted = new.text
             onValueChange(new.text)
