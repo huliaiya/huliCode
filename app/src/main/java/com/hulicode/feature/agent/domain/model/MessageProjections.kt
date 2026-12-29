@@ -26,7 +26,7 @@ data class AgentMessageUiRow(
     val generationWindowMillis: Int? = null
 ) {
     fun toUIMessage(): AgentUIMessage {
-        val roleEnum = MessageRole.valueOf(role)
+        val roleEnum = runCatching { MessageRole.valueOf(role) }.getOrDefault(MessageRole.USER)
         return AgentUIMessage(
             id = id,
             role = roleEnum,

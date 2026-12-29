@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.presentation.component
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -328,7 +329,16 @@ fun AIChatPanel(
                         .fillMaxSize()
                 ) {
                     // 内容层：消息列表延伸到屏幕底部，输入框悬浮其上，滚动时卡片可滑入输入框后面
-                    Column(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().then(
+                            // 自定义背景/全局玻璃时消息区加磨砂底保可读，间隙仍露背景、不整页白雾。
+                            if (MaterialTheme.colorScheme.background.alpha < 1f) {
+                                Modifier.background(
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.52f)
+                                )
+                            } else Modifier
+                        )
+                    ) {
                         Box(modifier = Modifier.weight(1f)) {
                             if (!state.session.messagesReady) {
                                 val connectionState = state.connection.connectionState

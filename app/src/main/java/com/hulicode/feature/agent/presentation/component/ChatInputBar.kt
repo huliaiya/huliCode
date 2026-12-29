@@ -118,13 +118,21 @@ internal fun ChatInputBar(
     // TextField 的 String 重载在整串替换时会保留旧 selection 下标（点快捷命令补全时光标会停在中间），
     // 这里自持 TextFieldValue：外部改值时把光标移到末尾。
     var inputFieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    // 草稿经 StateFlow 异步回写，语音输入连续 composing 时外部 value 会滞后于本地文本；
+    // 若把滞后的旧值当外部改写覆盖进来，composition 被清、语音输入被打断。
+    // 只同步「不是自己发出的回声、且不在 composing」的外部改写（清空/快捷命令/切会话仍生效）。
+    var lastEmittedText by remember { mutableStateOf(value) }
     LaunchedEffect(value) {
-        if (inputFieldValue.text != value) {
+        if (value != lastEmittedText && inputFieldValue.composition == null &&
+            inputFieldValue.text != value
+        ) {
             inputFieldValue = TextFieldValue(value, TextRange(value.length))
+            lastEmittedText = value
         }
     }
     val onInputFieldValueChange: (TextFieldValue) -> Unit = { new ->
         inputFieldValue = new
+        lastEmittedText = new.text
         onValueChange(new.text)
     }
 

@@ -107,6 +107,7 @@ import com.hulicode.navigation.settingsNavGraph
 import com.hulicode.navigation.toolsNavGraph
 import com.hulicode.feature.settings.domain.model.NavBarStyle
 import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import kotlinx.coroutines.launch
 
@@ -684,7 +685,7 @@ fun AppNavigation(
       )
       // backdrop 底色强制不透明且随深浅色重建：此前 pageBackground 在玻璃/自定义
       // 背景下 alpha=0，切深浅色时旧层残留透出；key 变化整层重录清残留。
-      val pageBackground = MaterialTheme.colorScheme.background.copy(alpha = 1f)
+      val pageBackground = MaterialTheme.colorScheme.background
       val backdrop = androidx.compose.runtime.key(pageBackground) {
           rememberLayerBackdrop {
               drawRect(pageBackground)
@@ -836,6 +837,10 @@ fun AppNavigation(
       // 底部栏只在五栏主页面显示（对话/群聊详情隐藏），键盘弹起时收起不挤输入框。
       // 引导期间隐藏底栏：首页/文件在引导期不可达，避免跳出引导流程。
       // 三种风格都是悬浮覆盖层，内容从胶囊两侧/下方透出。
+      // 主栏采样合并层：静态背景图 + 页面内容；只采内容时底色不透明白被采样成实心白胶囊。
+      val glassBgBackdrop = com.hulicode.core.ui.LocalGlassBackdrop.current
+      // 无条件调用 rememberCombinedBackdrop：条件调用在背景层开关切换时槽位错位会崩。
+      val mainBarBackdrop = rememberCombinedBackdrop(glassBgBackdrop ?: backdrop, backdrop)
       if (showBottomBar) {
           Box(modifier = Modifier.align(Alignment.BottomCenter)) {
               MainBottomBar(
@@ -843,7 +848,7 @@ fun AppNavigation(
                   chatRunning = isChatRunning(agentStates),
                   style = navBarStyle,
                   onSelect = selectTab,
-                  backdrop = if (liquidGlass) backdrop else null
+                  backdrop = if (liquidGlass) mainBarBackdrop else null
               )
           }
       }

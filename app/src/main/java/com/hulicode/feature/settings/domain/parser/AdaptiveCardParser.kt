@@ -109,7 +109,14 @@ object AdaptiveCardParser {
     }
 
     /** 单个元素分派解析 */
+    private var parseDepth = 0
     fun parseElement(element: JsonElement): AdaptiveCardElement? {
+        // 脚本输出可任意嵌套：无上限递归 StackOverflow（Error 不被 catch Exception 拦）
+        if (parseDepth > 32) return null
+        parseDepth++
+        try { return parseElementInner(element) } finally { parseDepth-- }
+    }
+    private fun parseElementInner(element: JsonElement): AdaptiveCardElement? {
         val obj = element as? JsonObject ?: return null
         val type = obj["type"]?.primitiveStringOrNull()?.trim()?.lowercase() ?: "textblock"
 
@@ -332,7 +339,7 @@ object AdaptiveCardParser {
             for (item in itemsArray) {
                 parseElement(item)?.let {
                     items.add(it)
-                    val weight = (item as? JsonObject)?.get("weight")?.primitiveDoubleOrNull()?.toFloat()
+                    val weight = (item as? JsonObject)?.get("weight")?.primitiveDoubleOrNull()?.toFloat()?.takeIf { it.isFinite() && it > 0f }
                     itemWeights.add(weight)
                 }
             }
@@ -403,7 +410,7 @@ object AdaptiveCardParser {
     private fun parseSpacer(obj: JsonObject): SpacerElement {
         val heightDp = parseDpOrNull(obj["height"] ?: obj["heightDp"] ?: obj["size"])
         val widthDp = parseDpOrNull(obj["width"] ?: obj["widthDp"])
-        val weight = obj["weight"]?.primitiveDoubleOrNull()?.toFloat()
+        val weight = obj["weight"]?.primitiveDoubleOrNull()?.toFloat()?.takeIf { it.isFinite() && it > 0f }
         return SpacerElement(heightDp = heightDp, widthDp = widthDp, weight = weight)
     }
 
@@ -529,7 +536,7 @@ object AdaptiveCardParser {
         val weight = TextWeight.fromString(obj["weight"]?.primitiveStringOrNull())
         val color = CardColor.fromString(obj["color"]?.primitiveStringOrNull())
         val isSubtle = obj["isSubtle"]?.primitiveBooleanOrNull() ?: false
-        val maxLines = obj["maxLines"]?.primitiveIntOrNull()
+        val maxLines = obj["maxLines"]?.primitiveIntOrNull()?.takeIf { it >= 1 }
         val verticalAlignment = (obj["verticalAlignment"] ?: obj["vertical_alignment"])
             ?.primitiveStringOrNull()
         val horizontalAlignment = (

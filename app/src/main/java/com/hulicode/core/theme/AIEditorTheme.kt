@@ -230,8 +230,9 @@ fun AIEditorTheme(
     val semanticColors = remember(themeColors, cardAlpha, liquidGlassGlobal, pageTransparent) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
         // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
-        val glassAlpha = if (liquidGlassGlobal) 0.35f else 1f
-        val a = minOf(cardAlpha.coerceIn(0.3f, 1f), glassAlpha)
+        // 乘算而非取更透一档：此前 min(滑块,0.35) 让卡片几乎全透且滑块大半程无效。
+        // 默认滑块 0% 透明时玻璃卡约 0.68 磨砂可读，拉到 70% 透明时约 0.20。
+        val a = cardAlpha.coerceIn(0.3f, 1f) * if (liquidGlassGlobal) 0.68f else 1f
         themeColors.semanticColors.copy(
             cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
             mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
@@ -247,7 +248,7 @@ fun AIEditorTheme(
     // 默认菜单=surfaceContainer、抽屉=surfaceContainerLow）一律 alpha 兜底近不透明，
     // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
-    val cardA = minOf(cardAlpha.coerceIn(0.3f, 1f), if (liquidGlassGlobal) 0.35f else 1f)
+    val cardA = cardAlpha.coerceIn(0.3f, 1f) * if (liquidGlassGlobal) 0.68f else 1f
     val colorScheme = remember(themeColors, liquidGlassGlobal, pageTransparent, cardA) {
         themeColors.colorScheme.copy(
             background = if (pageTransparent) {

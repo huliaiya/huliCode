@@ -145,7 +145,7 @@ internal fun LiquidGlassBottomBar(
     // 导航透明度对液态主栏生效（此前滑杆只影响默认/MIUI 胶囊）。
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
     val containerColor =
-        if (isLightTheme) Color.White.copy(0.28f * navAlpha)
+        if (isLightTheme) Color.White.copy(0.14f * navAlpha)
         else Color.Black.copy(0.32f * navAlpha)
     val contentColor = MaterialTheme.colorScheme.onSurface
     val barHeight = liquidGlassBottomBarHeight(LocalDensity.current.fontScale)
@@ -286,14 +286,14 @@ internal fun LiquidGlassBottomBar(
             // 底栏本体：真采样页面背景，vibrancy + blur + lens 折射。
             Row(
                 Modifier
-                    .graphicsLayer { translationX = panelOffset }
+                    .graphicsLayer { translationX = panelOffset; alpha = navAlpha.coerceIn(0.4f, 1f) }
                     .drawBackdrop(
                         backdrop = backdrop,
                         shape = { androidx.compose.foundation.shape.RoundedCornerShape(50) },
                         effects = {
                             vibrancy()
-                            blur(8f.dp.toPx())
-                            lens(24f.dp.toPx(), 24f.dp.toPx())
+                            blur(2f.dp.toPx())
+                            lens(12f.dp.toPx(), 24f.dp.toPx())
                         },
                         layerBlock = {
                             val progress = dampedDragAnimation.pressProgress
@@ -332,9 +332,9 @@ internal fun LiquidGlassBottomBar(
                             effects = {
                                 val progress = dampedDragAnimation.pressProgress
                                 vibrancy()
-                                blur(8f.dp.toPx())
+                                blur(2f.dp.toPx())
                                 lens(
-                                    24f.dp.toPx() * progress,
+                                    12f.dp.toPx() * progress,
                                     24f.dp.toPx() * progress
                                 )
                             },

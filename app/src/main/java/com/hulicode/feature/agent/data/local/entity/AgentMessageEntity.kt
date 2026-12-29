@@ -79,7 +79,7 @@ data class AgentMessageEntity(
     fun toDomain(): AgentMessageRecord = AgentMessageRecord(
         id = id,
         sessionId = sessionId,
-        role = MessageRole.valueOf(role),
+        role = runCatching { MessageRole.valueOf(role) }.getOrDefault(MessageRole.USER),
         content = content,
         timestamp = timestamp,
         toolCallsJson = toolCallsJson,

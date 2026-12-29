@@ -162,8 +162,13 @@ fun topBarContainerColor(): Color =
 
 /** 抽屉容器色：永远不透明。抽屉盖在对话内容上，透明底会与下层文字重叠（P0）。 */
 @Composable
-fun drawerContainerColor(): Color =
-    MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f)
+fun drawerContainerColor(): Color {
+    // 玻璃/自定义背景下抽屉走高不透明磨砂（透出背景图但不透下层文字），
+    // 此前一律实心与液态玻璃全站不一致、侧栏像贴上去的白板。
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+        MaterialTheme.colorScheme.background.alpha < 1f
+    return MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (glass) 0.78f else 1f)
+}
 
 /** 弹层（Dialog/BottomSheet/默认菜单）兜底面色：永远不透明，不透字。 */
 @Composable

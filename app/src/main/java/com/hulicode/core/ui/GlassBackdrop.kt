@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
@@ -57,11 +58,12 @@ fun Modifier.liquidGlassSurface(
     val light = MaterialTheme.colorScheme.background.luminance() >= 0.5f
     val tint = if (light) Color.White.copy(alpha = tintAlpha * alphaScale)
     else Color.Black.copy(alpha = tintAlpha * alphaScale)
+    // alphaScale 是导航透明度：必须作用于整个折射面，只乘 tint 时采样层仍不透明、滑块像没用。
+    val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.25f, 1f) } else Modifier
     return if (backdrop != null) {
-        // 性能分级：逐卡/轨道类传 strongRefraction=false，只做 vibrancy+blur，
-        // 不做 lens 折射与双阴影——列表里每卡一份 lens+shadow 是 Backdrop
-        // 叠加开销大头；滑块/水滴/主胶囊才保留强折射。
-        drawBackdrop(
+        this.then(surfaceAlpha).then(
+        // 性能分级：逐卡/轨道类只做 vibrancy+blur，滑块/水滴才强折射。
+        Modifier.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
@@ -80,14 +82,14 @@ fun Modifier.liquidGlassSurface(
                 InnerShadow(radius = 6.dp, alpha = if (strongRefraction) 0.25f else 0.10f)
             },
             onDrawSurface = { drawRect(tint) }
-        )
+        ))
     } else {
         // 无 Backdrop 兜底（弹层/抽屉内）：高不透明主题面，不透字；
         // 此前深色只给白 15% 左右，下层文字直接透上来。
         clip(shape)
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = ((tintAlpha + 0.62f) * alphaScale).coerceIn(0.72f, 0.96f)
+                    alpha = ((tintAlpha + 0.62f) * alphaScale).coerceIn(0.25f, 0.96f)
                 )
             )
             .border(1.dp, navBarGlassBorderBrush(light), shape)

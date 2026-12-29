@@ -26,9 +26,11 @@ internal data class EditDiff(
  * 从持久化的 TOOL 内容中解析 editFile / writeFile 的结构化差异
  */
 internal fun parseEditDiff(content: String): EditDiff? {
-    val dataObj = extractToolDataObject(content)
+    // 畸形持久化/插件改写结果字段类型不对时 .jsonPrimitive 等直接抛，
+    // 打开会话即崩且反复崩：整体兜底降级纯文本。
+    val dataObj = runCatching { extractToolDataObject(content) }.getOrNull()
     if (dataObj != null) {
-        return parseEditDiffObject(dataObj)
+        return runCatching { parseEditDiffObject(dataObj) }.getOrNull()
     }
 
     val start = content.indexOf('{')

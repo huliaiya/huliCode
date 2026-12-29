@@ -457,7 +457,7 @@ fun SettingsScreen(
             onOpenBackgroundSheet = { if (!ui.appearanceBusy) ui.showBackgroundSheet = true },
             onOpenLanguageSheet = { if (!ui.appearanceBusy) ui.showLanguageSheet = true },
             onOpenManual = {
-                if (!ui.appearanceBusy) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(USER_GUIDE_DOCS_URL)))
+                if (!ui.appearanceBusy) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(USER_GUIDE_DOCS_URL))) }
             },
             onRerunOnboarding = { if (!ui.appearanceBusy) onRerunOnboarding() },
             pluginPages = pluginPages,

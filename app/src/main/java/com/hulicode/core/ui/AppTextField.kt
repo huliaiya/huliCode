@@ -11,12 +11,18 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.Radius
@@ -99,9 +105,25 @@ fun AppTextField(
     val actualLabel: (@Composable () -> Unit)? = labelComposable ?: label?.let { { Text(it) } }
     val actualPlaceholder: (@Composable () -> Unit)? = placeholderComposable ?: placeholder?.let { { Text(it) } }
 
+    // 自持 TextFieldValue 保住 IME 的 composing 区域：String 重载在外部状态回写时会重建
+    // 内部值并清掉 composition，输入法语音输入（靠 setComposingText 连续上屏）会被反复打断。
+    // 外部值只有在不是自己刚发出的回声、且当前不在 composing 时才同步进来（清空/程序改写仍生效）。
+    var fieldValue by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    var lastEmitted by remember { mutableStateOf(value) }
+    LaunchedEffect(value) {
+        if (value != lastEmitted && fieldValue.composition == null && fieldValue.text != value) {
+            fieldValue = TextFieldValue(value, TextRange(value.length))
+            lastEmitted = value
+        }
+    }
+
     OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
+        value = fieldValue,
+        onValueChange = { new ->
+            fieldValue = new
+            lastEmitted = new.text
+            onValueChange(new.text)
+        },
         modifier = modifier,
         enabled = enabled,
         readOnly = readOnly,

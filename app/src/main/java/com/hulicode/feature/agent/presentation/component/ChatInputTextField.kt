@@ -402,9 +402,26 @@ internal fun FullScreenInputDialog(
                     }
                 }
 
+                // 自持 TextFieldValue 保 composing，理由同 AppTextField：String 重载回写会打断语音输入。
+                var fieldValue by remember {
+                    mutableStateOf(TextFieldValue(value, TextRange(value.length)))
+                }
+                var lastEmitted by remember { mutableStateOf(value) }
+                LaunchedEffect(value) {
+                    if (value != lastEmitted && fieldValue.composition == null &&
+                        fieldValue.text != value
+                    ) {
+                        fieldValue = TextFieldValue(value, TextRange(value.length))
+                        lastEmitted = value
+                    }
+                }
                 TextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = fieldValue,
+                    onValueChange = { new ->
+                        fieldValue = new
+                        lastEmitted = new.text
+                        onValueChange(new.text)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)

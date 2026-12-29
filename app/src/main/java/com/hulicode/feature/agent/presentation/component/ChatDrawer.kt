@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -51,6 +52,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.SegmentedTabs
+import com.hulicode.core.ui.liquidGlassSurface
 import com.hulicode.core.ui.SelectionActionDangerButton
 import com.hulicode.core.ui.rememberImeBottomInset
 import com.hulicode.core.ui.rememberSaveableListSelectionState
@@ -236,7 +238,21 @@ fun ChatDrawerContent(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(settingsPageBackground())
+            .then(
+                // 侧栏整体液态玻璃：采样静态背景折射 + 磨砂 tint 保可读；
+                // 顶部会话/文件 SegmentedTabs 不动，保留现有好看效果。
+                if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+                    MaterialTheme.colorScheme.background.alpha < 1f
+                ) {
+                    Modifier.liquidGlassSurface(
+                        RectangleShape,
+                        tintAlpha = 0.42f + 0.3f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        strongRefraction = false
+                    )
+                } else {
+                    Modifier.background(settingsPageBackground())
+                }
+            )
             .windowInsetsPadding(
                 WindowInsets.systemBars.only(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Top

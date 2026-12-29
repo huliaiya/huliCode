@@ -7,7 +7,12 @@ import com.hulicode.feature.agent.presentation.component.PendingUploadAttachment
 import com.hulicode.feature.agent.presentation.component.toAgentAttachments
 import com.hulicode.feature.agent.presentation.component.toPendingAttachment
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,17 +93,36 @@ class ChatDraftStore @Inject constructor(
             if (id == null) flowOf(emptyList()) else _attachmentDrafts.map { it[id].orEmpty() }
         }
 
-    fun updateText(sessionId: String, text: String) {
-        val editor = draftPrefs.edit()
-        if (text.isEmpty()) {
-            _inputDrafts.value = _inputDrafts.value - sessionId
-            editor.remove(sessionId)
-        } else {
-            _inputDrafts.value = _inputDrafts.value + (sessionId to text)
-            encryptForPrefs(text)?.let { editor.putString(sessionId, it) }
-                ?: editor.remove(sessionId)
+    // 落盘防抖 + 后台加密：以前每敲一字就在主线程同步 Keystore 加密并写 prefs，
+    // 语音输入连续上屏时主线程被反复占用，IME composing 更新被拖住甚至打断。
+    // 内存流立即更新（界面不受影响），磁盘只写停顿后的最新一份。
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var persistJob: Job? = null
+
+    private fun schedulePersistText() {
+        persistJob?.cancel()
+        persistJob = persistScope.launch {
+            delay(400)
+            val snapshot = _inputDrafts.value
+            val editor = draftPrefs.edit()
+            // 以最新内存快照为准重写全部键：清空/删除的会话不会被旧任务复活。
+            draftPrefs.all.keys.forEach { key ->
+                if (key !in snapshot) editor.remove(key)
+            }
+            snapshot.forEach { (id, text) ->
+                encryptForPrefs(text)?.let { editor.putString(id, it) } ?: editor.remove(id)
+            }
+            editor.apply()
         }
-        editor.apply()
+    }
+
+    fun updateText(sessionId: String, text: String) {
+        _inputDrafts.value = if (text.isEmpty()) {
+            _inputDrafts.value - sessionId
+        } else {
+            _inputDrafts.value + (sessionId to text)
+        }
+        schedulePersistText()
     }
 
     /** 已有内容非空时用空行隔开再追加。 */
@@ -111,6 +135,7 @@ class ChatDraftStore @Inject constructor(
     fun clearText(sessionId: String) {
         _inputDrafts.value = _inputDrafts.value - sessionId
         draftPrefs.edit().remove(sessionId).apply()
+        schedulePersistText()
         updateAttachments(sessionId, emptyList())
     }
 
