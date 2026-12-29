@@ -381,6 +381,20 @@ fun RemoteServerScreen(
             pendingFtpPlaintext = uiState.pendingFtpPlaintext,
             onConfirmFtpPlaintext = { viewModel.confirmFtpPlaintext() },
             onRejectFtpPlaintext = { viewModel.rejectFtpPlaintext() },
+            ftpPlaintextConfirmed = connectionToEdit?.let { conn ->
+                conn.protocol == com.hulicode.feature.workspace.domain.model.RemoteProtocol.FTP &&
+                    uiState.ftpPlaintextConfirmations.any {
+                        it.host == conn.host.trim().lowercase()
+                            .removeSurrounding("[", "]").removeSuffix(".") &&
+                            it.port == conn.port &&
+                            it.username == conn.username.trim()
+                    }
+            } ?: false,
+            onRevokeFtpPlaintext = {
+                connectionToEdit?.let { conn ->
+                    viewModel.revokeFtpPlaintext(conn.host, conn.port, conn.username)
+                }
+            },
             onDismiss = {
                 viewModel.cancelPendingConnectionTest()
                 showAddConnectionDialog = false

@@ -2421,7 +2421,9 @@
     <string name="remote_connection_saved_sync_failed">连接已保存，但同步主机指纹失败：%1$s</string>
     <string name="remote_host_key_rejected">已拒绝主机指纹，连接已保存但未同步指纹</string>
     <string name="remote_ftp_plaintext_title">确认明文 FTP 连接？</string>
-    <string name="remote_ftp_plaintext_message">服务器 %1$s:%2$d 不支持 FTPS 加密。继续将以明文发送 FTP 口令与文件内容，局域网内其他设备可能窃听。确认后将记住该主机与端口。建议改用 SFTP 或为服务器启用 FTPS。</string>
+    <string name="remote_ftp_plaintext_message">服务器 %1$s:%2$d 不支持 FTPS 加密。继续将以明文发送账号 %3$s 的 FTP 口令与文件内容，局域网内其他设备可能窃听。确认后将记住该主机、端口与账号（可在连接编辑页撤销）。建议改用 SFTP 或为服务器启用 FTPS。</string>
+    <string name="remote_ftp_plaintext_revoke">撤销明文 FTP 确认</string>
+    <string name="remote_ftp_plaintext_confirmed_hint">该账号已确认可明文连接此服务器；撤销后再次连接需重新确认。</string>
     <string name="remote_ftp_plaintext_confirm">确认明文连接</string>
     <string name="remote_ftp_plaintext_rejected">已拒绝明文 FTP 连接，未发送口令</string>
     <string name="remote_key_passphrase">口令（可选）</string>

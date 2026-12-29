@@ -9,7 +9,6 @@ import com.hulicode.feature.workspace.domain.remote.BoundedDownloadOutputStream
 import com.hulicode.feature.workspace.domain.remote.SyncBudget
 import com.hulicode.feature.workspace.domain.remote.SyncLimitExceededException
 import com.hulicode.feature.workspace.domain.remote.SyncLimits
-import com.hulicode.feature.workspace.domain.remote.requireListingWithinCap
 import com.hulicode.feature.workspace.domain.remote.isSafeRemoteChildName
 import com.hulicode.feature.workspace.domain.remote.openLocalUpload
 import com.hulicode.feature.workspace.domain.remote.replaceDownloadedFile
@@ -21,7 +20,12 @@ import org.apache.commons.net.ftp.FTP
 import org.apache.commons.net.ftp.FTPClient
 import org.apache.commons.net.ftp.FTPSClient
 import org.apache.commons.net.util.TrustManagerUtils
+import org.apache.commons.net.ftp.FTPFile
+import org.apache.commons.net.ftp.FTPFileEntryParser
 import org.apache.commons.net.ftp.FTPReply
+import org.apache.commons.net.ftp.parser.DefaultFTPFileEntryParserFactory
+import org.apache.commons.net.ftp.parser.UnixFTPEntryParser
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
 import java.security.cert.CertificateException
@@ -42,11 +46,14 @@ class FtpsHostnameMismatchException(host: String, certNames: List<String>) :
  * 局域网 FTP 服务器不支持 FTPS、需明文降级但用户尚未确认。
  * UI 捕获后弹确认框，用户明确同意并持久化后才允许明文连接。
  */
-class FtpPlaintextConfirmationRequiredException(val host: String, val port: Int) :
-    IOException("服务器 $host:$port 不支持 FTPS 加密，明文 FTP 会把口令与文件内容裸奔在局域网上；请在连接配置页测试连通性并确认明文连接，或改用 SFTP/启用 FTPS")
+class FtpPlaintextConfirmationRequiredException(
+    val host: String,
+    val port: Int,
+    val username: String
+) : IOException("服务器 $host:$port 不支持 FTPS 加密，明文 FTP 会把账号 $username 的口令与文件内容裸奔在局域网上；请在连接配置页测试连通性并确认明文连接，或改用 SFTP/启用 FTPS")
 
 class FtpSyncClient(
-    /** 用户是否已明确确认对该 host:port 明文降级（见 [FtpPlaintextConfirmationStore]）。 */
+    /** 用户是否已明确确认对该 host:port+账号 明文降级（见 [FtpPlaintextConfirmationStore]）。 */
     private val allowPlaintextLan: Boolean = false
 ) : RemoteSyncClient {
 
@@ -157,9 +164,9 @@ class FtpSyncClient(
                 )
             }
             if (!allowPlaintextLan) {
-                throw FtpPlaintextConfirmationRequiredException(host, port)
+                throw FtpPlaintextConfirmationRequiredException(host, port, username)
             }
-            FileLogger.w(TAG, "FTP 服务器明确拒绝 FTPS，用户已确认局域网明文连接: $host:$port")
+            FileLogger.w(TAG, "FTP 服务器明确拒绝 FTPS，用户已确认局域网明文连接: $host:$port 账号 $username")
             FTPClient().also { plain ->
                 configureClient(plain)
                 plain.connect(host, port)
@@ -204,18 +211,64 @@ class FtpSyncClient(
     override suspend fun listFiles(remotePath: String): List<RemoteFileInfo> =
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                val files = ftpClient.listFiles(remotePath) ?: emptyArray()
-                requireListingWithinCap(files.size, remotePath)
-                files.map {
+                listCapped(remotePath).map {
                     RemoteFileInfo(
                         name = it.name,
                         isDirectory = it.isDirectory,
                         size = it.size,
-                        lastModified = it.timestamp.timeInMillis, isSymlink = it.isSymbolicLink
+                        lastModified = it.timestamp?.timeInMillis ?: 0L,
+                        isSymlink = it.isSymbolicLink
                     )
                 }
             }
         }
+
+    /**
+     * 流式目录列表：边读边计数，超过单目录上限立即中止（断开连接，
+     * 控制通道尚有未读完的 LIST 回复不可复用），不把整个列表先物化
+     * 再查上限。commons-net 的 initiateListParsing 默认会把全部原始行
+     * 读入内存，故经 [BoundedFtpListParser] 在 readNextEntry 阶段就
+     * 封顶行数/总字符数，解析出的条目再分页计数复核精确上限。
+     */
+    private fun listCapped(remotePath: String): List<FTPFile> {
+        val delegate = try {
+            DefaultFTPFileEntryParserFactory()
+                .createFileEntryParser(ftpClient.systemType)
+        } catch (e: Exception) {
+            throw IOException("无法确定 FTP 服务器系统类型以解析目录列表: ${e.message}", e)
+        }
+        BoundedFtpListParser.pending.set(
+            BoundedFtpListParser.Pending(
+                delegate, SyncLimits.MAX_ENTRIES_PER_DIR, remotePath
+            )
+        )
+        val engine = try {
+            ftpClient.initiateListParsing(
+                BoundedFtpListParser::class.java.name, remotePath
+            )
+        } catch (e: SyncLimitExceededException) {
+            // 超限中止时数据/控制通道回复未读完，连接不可复用。
+            runCatching { ftpClient.disconnect() }
+            isConnected = false
+            throw e
+        } finally {
+            BoundedFtpListParser.pending.remove()
+        }
+        val result = ArrayList<FTPFile>()
+        while (engine.hasNext()) {
+            for (file in engine.getNext(256)) {
+                if (file == null) continue
+                if (result.size >= SyncLimits.MAX_ENTRIES_PER_DIR) {
+                    throw SyncLimitExceededException(
+                        "远程目录条目数超过单目录上限 " +
+                            "${SyncLimits.MAX_ENTRIES_PER_DIR}，已中止: $remotePath"
+                    )
+                }
+                result += file
+            }
+        }
+        return result
+    }
 
     override suspend fun downloadFile(remotePath: String, localPath: String, maxBytes: Long): Long =
         withContext(Dispatchers.IO) {
@@ -303,8 +356,7 @@ class FtpSyncClient(
                 // 服务端返回 ../ 形态名称时拒绝，防越出挂载目录误删。
                 val budget = SyncBudget()
                 fun rmTree(path: String, depth: Int) {
-                    val children = ftpClient.listFiles(path) ?: emptyArray()
-                    requireListingWithinCap(children.size, path)
+                    val children = listCapped(path)
                     for (child in children) {
                         if (child.name == "." || child.name == "..") continue
                         if (!isSafeRemoteChildName(child.name)) {
@@ -328,8 +380,7 @@ class FtpSyncClient(
                 val parent = remotePath.substringBeforeLast('/', "")
                 val name = remotePath.substringAfterLast('/')
                 val siblings = try {
-                    ftpClient.listFiles(parent.ifBlank { "." })?.toList()
-                        ?.also { requireListingWithinCap(it.size, parent) }
+                    listCapped(parent.ifBlank { "." })
                 } catch (e: SyncLimitExceededException) {
                     throw e
                 } catch (e: Exception) {
@@ -522,3 +573,141 @@ private fun normalizeIp(ip: String): String? = runCatching {
     // 只对字面量解析，不触发 DNS：InetAddress 对 IP 字面量不查 DNS。
     if (!isIpLiteral(ip)) null else java.net.InetAddress.getByName(ip).hostAddress?.lowercase()
 }.getOrNull()
+
+/**
+ * 目录列表限流解析器：包装系统类型自动探测出的真实解析器，在
+ * commons-net 读取原始列表行阶段（readNextEntry）就边读边计数，
+ * 行数/单行长度/总字符数超限立即抛 [SyncLimitExceededException]
+ * 中止读取，不让恶意服务器用无界列表行耗尽内存。
+ *
+ * commons-net 只能按类名反射实例化解析器（initiateListParsing 的
+ * parserKey），故本类必须 public 且有 public 无参构造，真实解析器
+ * 与上限经 [pending] 在同一线程同步传入（initiateListParsing 在
+ * 调用线程内同步读完列表，调用方持有连接互斥锁）。R8 keep 规则
+ * 见 app/proguard-rules.pro，改类名/包名须同步更新。
+ */
+class BoundedFtpListParser : FTPFileEntryParser {
+
+    class Pending(
+        val delegate: FTPFileEntryParser,
+        val maxEntries: Int,
+        val path: String
+    )
+
+    companion object {
+        internal val pending = ThreadLocal<Pending>()
+        /** 原始行数在条目上限之外的余量（total 行、表头、. / .. 等）。 */
+        private const val RAW_LINE_SLACK = 256
+        private const val MAX_LINE_CHARS = 8192
+        private const val MAX_CHARS_PER_ENTRY = 1024L
+    }
+
+    private val delegate: FTPFileEntryParser
+    private val maxRawLines: Int
+    private val maxTotalChars: Long
+    private val path: String
+    private var rawLines = 0
+    private var totalChars = 0L
+    private var wrappedFor: BufferedReader? = null
+    private var wrapped: BufferedReader? = null
+
+    init {
+        val p = pending.get()
+        delegate = p?.delegate ?: UnixFTPEntryParser()
+        val maxEntries = p?.maxEntries ?: SyncLimits.MAX_ENTRIES_PER_DIR
+        maxRawLines = maxEntries + RAW_LINE_SLACK
+        maxTotalChars = (maxEntries + RAW_LINE_SLACK) * MAX_CHARS_PER_ENTRY
+        path = p?.path ?: ""
+    }
+
+    override fun parseFTPEntry(listEntry: String?): FTPFile? =
+        delegate.parseFTPEntry(listEntry)
+
+    override fun preParse(original: MutableList<String>?) {
+        delegate.preParse(original)
+    }
+
+    override fun readNextEntry(reader: BufferedReader?): String? {
+        val source = reader ?: return null
+        // 同一 reader 复用同一包装，避免重复包装丢弃已缓冲字符。
+        val bounded = if (wrappedFor === source) {
+            wrapped!!
+        } else {
+            BoundedLineReader(source).also {
+                wrappedFor = source
+                wrapped = it
+            }
+        }
+        val entry = delegate.readNextEntry(bounded)
+        if (entry != null && ++rawLines > maxRawLines) {
+            throw SyncLimitExceededException(
+                "远程目录条目数超过单目录上限，已中止读取列表: $path"
+            )
+        }
+        return entry
+    }
+
+    /**
+     * 逐行限长读取：单行与总字符数封顶，超限抛错中止。readLine
+     * 自行逐字组装（底层 reader 自带缓冲），不让无换行的超长行
+     * 先整行物化进内存才发现超限。
+     */
+    private inner class BoundedLineReader(
+        private val source: BufferedReader
+    ) : BufferedReader(source) {
+        // read/readLine 都直达 source 并计数，避免混用时 BufferedReader
+        // 内部缓冲与直读 source 之间丢字/乱序。
+        override fun read(): Int {
+            val c = source.read()
+            if (c >= 0 && ++totalChars > maxTotalChars) {
+                throw SyncLimitExceededException(
+                    "远程目录列表字节数超过上限，已中止读取列表: $path"
+                )
+            }
+            return c
+        }
+
+        override fun read(cbuf: CharArray, off: Int, len: Int): Int {
+            val n = source.read(cbuf, off, len)
+            if (n > 0) {
+                totalChars += n
+                if (totalChars > maxTotalChars) {
+                    throw SyncLimitExceededException(
+                        "远程目录列表字节数超过上限，已中止读取列表: $path"
+                    )
+                }
+            }
+            return n
+        }
+
+        override fun readLine(): String? {
+            val sb = StringBuilder()
+            while (true) {
+                val c = source.read()
+                if (c < 0) {
+                    return if (sb.isEmpty()) null else finish(sb)
+                }
+                if (++totalChars > maxTotalChars) {
+                    throw SyncLimitExceededException(
+                        "远程目录列表字节数超过上限，已中止读取列表: $path"
+                    )
+                }
+                when (c.toChar()) {
+                    '\n' -> return finish(sb)
+                    '\r' -> Unit // 与 BufferedReader 一致吞掉行尾 CR
+                    else -> {
+                        sb.append(c.toChar())
+                        if (sb.length > MAX_LINE_CHARS) {
+                            throw SyncLimitExceededException(
+                                "远程目录列表单行超过 $MAX_LINE_CHARS 字符上限，" +
+                                    "已中止读取列表: $path"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun finish(sb: StringBuilder): String = sb.toString()
+    }
+}

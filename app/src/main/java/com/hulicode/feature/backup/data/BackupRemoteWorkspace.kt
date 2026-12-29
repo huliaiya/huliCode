@@ -9,7 +9,10 @@ import com.hulicode.feature.backup.domain.ConflictPolicy
 import com.hulicode.feature.backup.domain.RestoreStats
 import net.schmizz.sshj.sftp.FileAttributes
 import net.schmizz.sshj.sftp.FileMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.schmizz.sshj.sftp.OpenMode
+import net.schmizz.sshj.sftp.RemoteResourceFilter
 import net.schmizz.sshj.sftp.RenameFlags
 import net.schmizz.sshj.sftp.Response.StatusCode
 import net.schmizz.sshj.sftp.SFTPClient
@@ -24,6 +27,7 @@ import java.io.FileOutputStream
 import java.util.Date
 import java.util.EnumSet
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /**
  * SSH 远程工作区的备份导出/还原（跨环境恢复核心）。
@@ -47,7 +51,9 @@ internal data class RemoteWorkspaceFile(
 
 internal data class RemoteWorkspaceListing(
     val files: List<RemoteWorkspaceFile>,
-    val emptyDirs: List<List<String>>
+    val emptyDirs: List<List<String>>,
+    /** 跳过项回执（hardlink/.git/config 超限/检测失败），进 exportWarnings。 */
+    val warnings: List<String> = emptyList()
 )
 
 private fun sftpLstat(client: SFTPClient, path: String): FileAttributes? = try {
@@ -74,6 +80,10 @@ internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
     require(root.startsWith("/")) { "远程工作区路径不是绝对路径：${workspace.name}" }
     val customIgnores = syncSettingsRepository.ignoredPatterns.value
         .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    // SFTP 属性没有链接数，hardlink（可指向工作区外私有文件）只能
+    // 经远程 find -links 检测；检测失败不静默放行，记入 warnings。
+    val (hardlinkPaths, hardlinkWarning) =
+        findRemoteHardlinks(connection, root, workspace.name)
     return connection.withSftpChannel { client ->
         val rootAttrs = sftpLstat(client, root)
         check(rootAttrs?.type == FileMode.Type.DIRECTORY) {
@@ -82,6 +92,8 @@ internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
         val gitignorePatterns = readRemoteGitignore(client, root)
         val files = mutableListOf<RemoteWorkspaceFile>()
         val emptyDirs = mutableListOf<List<String>>()
+        val warnings = mutableListOf<String>()
+        hardlinkWarning?.let { warnings += it }
         var totalBytes = 0L
         var dirCount = 0
 
@@ -100,7 +112,18 @@ internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
                         "（条目 ${BackupSecurity.MAX_ENTRY_COUNT}），已取消导出"
                 )
             }
-            val entries = client.ls(dirPath)
+            // 边扫边计数封顶：单目录条目超过备份条目上限即中止，
+            // 不把整个目录先物化再查（批次粒度残留见 SftpSyncClient）。
+            var listed = 0
+            val entries = client.ls(dirPath, RemoteResourceFilter {
+                if (++listed > BackupSecurity.MAX_ENTRY_COUNT) {
+                    throw IllegalStateException(
+                        "远程工作区 ${workspace.name} 单目录条目数超过备份上限" +
+                            "（条目 ${BackupSecurity.MAX_ENTRY_COUNT}），已取消导出"
+                    )
+                }
+                true
+            })
             var visibleChildren = 0
             for (info in entries) {
                 val name = info.name
@@ -127,6 +150,22 @@ internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
                     }
                     FileMode.Type.REGULAR -> {
                         visibleChildren++
+                        if (parts in hardlinkPaths) {
+                            warnings += "跳过文件 " +
+                                BackupSecurity.redactIncidentalSecrets(
+                                    "${workspace.name}/${parts.joinToString("/")}"
+                                ) + "：hardlink"
+                            continue
+                        }
+                        if (BackupSecurity.isGitConfigPath(parts) &&
+                            attrs.size > 1024L * 1024
+                        ) {
+                            warnings += "跳过文件 " +
+                                BackupSecurity.redactIncidentalSecrets(
+                                    "${workspace.name}/${parts.joinToString("/")}"
+                                ) + "：.git/config 超过 1MiB 上限"
+                            continue
+                        }
                         totalBytes += attrs.size.coerceAtLeast(0)
                         if (files.size + 1 > BackupSecurity.MAX_ENTRY_COUNT ||
                             totalBytes > BackupSecurity.MAX_TOTAL_BYTES
@@ -157,7 +196,7 @@ internal suspend fun BackupManagerImpl.listRemoteWorkspaceFiles(
             }
         }
         walk(root, emptyList())
-        RemoteWorkspaceListing(files, emptyDirs)
+        RemoteWorkspaceListing(files, emptyDirs, warnings)
     }
 }
 
@@ -194,6 +233,121 @@ private fun readRemoteFileCapped(
     return out.toByteArray()
 }
 
+/**
+ * 经远程 exec `find -links +1` 检测工作区内 hardlink 相对路径集合。
+ * SFTP 属性无链接数，这是唯一能识别「指向工作区外私有文件的硬链接」
+ * 的办法。输出限量、超时封顶；exec 不可用/失败/超时返回空集合 +
+ * 警告回执（不静默假装检测过），调用方记入 exportWarnings。
+ * 检测与后续打开之间仍有竞态窗口，打开后校验（见
+ * [verifyRemoteFileUnchanged]）收窄但不完全消除。
+ */
+private suspend fun findRemoteHardlinks(
+    connection: com.hulicode.feature.execution.domain.RemoteSshConnection,
+    root: String,
+    workspaceName: String
+): Pair<Set<List<String>>, String?> = withContext(Dispatchers.IO) {
+    val quoted = "'" + root.replace("'", "'\\''") + "'"
+    val session = try {
+        connection.startExecSession("find -- $quoted -type f -links +1 -print0")
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        return@withContext emptySet<List<String>>() to
+            "远程工作区 $workspaceName hardlink 检测不可用（exec 失败：" +
+            "${e.message}），hardlink 文件可能随备份带出"
+    }
+    try {
+        val stdout = ByteArrayOutputStream()
+        var overflow = false
+        val stdoutReader = Thread {
+            runCatching {
+                session.inputStream.use { input ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        if (stdout.size() + n > 32 * 1024 * 1024) {
+                            overflow = true
+                            break
+                        }
+                        stdout.write(buffer, 0, n)
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        val stderrReader = Thread {
+            runCatching {
+                session.errorStream.use { input ->
+                    val buffer = ByteArray(8 * 1024)
+                    while (input.read(buffer) >= 0) Unit
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        runCatching { session.join(60_000, TimeUnit.MILLISECONDS) }
+        val finished = !session.isOpen
+        stdoutReader.join(2_000)
+        stderrReader.join(2_000)
+        if (!finished || overflow) {
+            return@withContext emptySet<List<String>>() to
+                "远程工作区 $workspaceName hardlink 检测" +
+                (if (overflow) "输出超过上限" else "超时") +
+                "，hardlink 文件可能随备份带出"
+        }
+        val prefix = root.trimEnd('/') + "/"
+        val paths = stdout.toByteArray().toString(Charsets.UTF_8)
+            .split('\u0000')
+            .filter { it.startsWith(prefix) }
+            .map { it.removePrefix(prefix).split('/') }
+            .filter { parts ->
+                parts.isNotEmpty() &&
+                    parts.none { it.isBlank() || it == "." || it == ".." }
+            }
+            .toSet()
+        val exit = session.exitStatus
+        val warning = if (exit != null && exit != 0) {
+            "远程工作区 $workspaceName hardlink 检测不完整" +
+                "（find 退出码 $exit，部分目录可能无权限）"
+        } else {
+            null
+        }
+        paths to warning
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        emptySet<List<String>>() to
+            "远程工作区 $workspaceName hardlink 检测失败（${e.message}），" +
+            "hardlink 文件可能随备份带出"
+    } finally {
+        runCatching { session.close() }
+    }
+}
+
+/**
+ * 打开远程文件前/后校验未被替换（TOCTOU 收窄）：遍历时记录的
+ * size/mtime 与打开前 lstat、打开后 fstat（fetchAttributes）、
+ * 打开后复查 lstat 必须一致且始终是普通文件（非符号链接）。
+ * 不一致抛错取消整个导出，不把被换入的内容静默写进备份。
+ */
+private fun verifyRemoteFileUnchanged(
+    client: SFTPClient,
+    file: RemoteWorkspaceFile,
+    entryName: String,
+    openedAttrs: FileAttributes? = null
+) {
+    val lstat = sftpLstat(client, file.remotePath)
+    val mismatch = lstat == null ||
+        lstat.type != FileMode.Type.REGULAR ||
+        lstat.size != file.size ||
+        (file.mtimeSec > 0 && lstat.mtime != file.mtimeSec) ||
+        (openedAttrs != null &&
+            (openedAttrs.type != FileMode.Type.REGULAR ||
+                openedAttrs.size != file.size ||
+                (file.mtimeSec > 0 && openedAttrs.mtime != file.mtimeSec)))
+    if (mismatch) {
+        throw IllegalStateException(
+            "远程文件在备份期间被替换或修改，已取消导出：$entryName"
+        )
+    }
+}
+
 /** 明文导出预检：远程工作区是否含秘密文件/内容。 */
 internal suspend fun BackupManagerImpl.remoteWorkspaceSecretsPresent(
     workspace: Workspace,
@@ -208,6 +362,11 @@ internal suspend fun BackupManagerImpl.remoteWorkspaceSecretsPresent(
     return connection.withSftpChannel { client ->
         for (file in listing.files) {
             if (BackupSecurity.isGitConfigPath(file.parts)) continue
+            // 预检打开前复查不是符号链接/已被替换，fail-closed。
+            val attrs = sftpLstat(client, file.remotePath)
+            if (attrs == null || attrs.type != FileMode.Type.REGULAR ||
+                attrs.size != file.size
+            ) return@withSftpChannel true
             val scanner = PlaintextSecretScanner()
             client.open(file.remotePath, EnumSet.of(OpenMode.READ)).use { remote ->
                 val buffer = ByteArray(64 * 1024)
@@ -256,25 +415,39 @@ internal suspend fun BackupManagerImpl.writeRemoteWorkspaceEntries(
             val entryName =
                 "workspaces/${workspace.name}/${file.parts.joinToString("/")}"
             if (BackupSecurity.isGitConfigPath(file.parts)) {
+                verifyRemoteFileUnchanged(client, file, entryName)
                 val bytes = readRemoteFileCapped(client, file.remotePath, 1024L * 1024)
-                if (bytes != null) {
-                    val sanitized =
-                        BackupSecurity.sanitizeGitConfig(bytes.toString(Charsets.UTF_8))
-                    writeTarEntry(tar, entryName, sanitized.toByteArray(Charsets.UTF_8))
-                    written++
-                }
+                    ?: throw IllegalStateException(
+                        ".git/config 超过 1MiB 上限或不可读，已取消导出：$entryName"
+                    )
+                verifyRemoteFileUnchanged(client, file, entryName)
+                val sanitized =
+                    BackupSecurity.sanitizeGitConfig(bytes.toString(Charsets.UTF_8))
+                writeTarEntry(tar, entryName, sanitized.toByteArray(Charsets.UTF_8))
+                written++
                 onFileDone()
                 continue
             }
-            val entry = TarArchiveEntry(entryName).apply {
-                size = file.size
-                if (file.mtimeSec > 0) modTime = Date(file.mtimeSec * 1000L)
-                if (file.executable) mode = 0b111101101
-            }
-            tar.putArchiveEntry(entry)
+            // 打开前校验未被换成符号链接/其它文件，打开后再以
+            // fstat + 复查 lstat 收窄 TOCTOU；校验通过才写 tar 头。
+            verifyRemoteFileUnchanged(client, file, entryName)
             val scanner = if (plaintextExport) PlaintextSecretScanner() else null
             var remaining = file.size
             client.open(file.remotePath, EnumSet.of(OpenMode.READ)).use { remote ->
+                verifyRemoteFileUnchanged(
+                    client, file, entryName,
+                    openedAttrs = runCatching { remote.fetchAttributes() }
+                        .getOrNull()
+                        ?: throw IllegalStateException(
+                            "远程文件打开后校验失败，已取消导出：$entryName"
+                        )
+                )
+                val entry = TarArchiveEntry(entryName).apply {
+                    size = file.size
+                    if (file.mtimeSec > 0) modTime = Date(file.mtimeSec * 1000L)
+                    if (file.executable) mode = 0b111101101
+                }
+                tar.putArchiveEntry(entry)
                 val buffer = ByteArray(64 * 1024)
                 var offset = 0L
                 while (remaining > 0) {

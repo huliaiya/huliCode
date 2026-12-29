@@ -90,8 +90,18 @@ object SecureFileIo {
         return false
     }
 
-    /** [openNoFollow] 打开的普通文件流与其打开时刻的大小（fstat）。 */
-    class NoFollowFile(val stream: InputStream, val size: Long) : AutoCloseable {
+    /**
+     * [openNoFollow] 打开的普通文件流与打开时刻的 fstat 信息：
+     * [size] 大小、[linkCount] 硬链接数（-1 未知）、[executable]
+     * 是否带任一执行位。备份导出据此拒绝 hardlink（指向可信根外
+     * 私有文件的硬链接不跟随符号链接检查）并记录可执行位。
+     */
+    class NoFollowFile(
+        val stream: InputStream,
+        val size: Long,
+        val linkCount: Long = -1L,
+        val executable: Boolean = false
+    ) : AutoCloseable {
         override fun close() = stream.close()
     }
 
@@ -153,7 +163,14 @@ object SecureFileIo {
             }
             val stream = FileInputStream(dirFd)
             dirFd = null // 所有权移交 stream，关闭 stream 即关闭 fd。
-            return DirFdResult.Opened(NoFollowFile(stream, stat.st_size))
+            return DirFdResult.Opened(
+                NoFollowFile(
+                    stream,
+                    stat.st_size,
+                    linkCount = stat.st_nlink,
+                    executable = stat.st_mode and 0b001001001 != 0
+                )
+            )
         } catch (e: android.system.ErrnoException) {
             runCatching { dirFd?.let { android.system.Os.close(it) } }
             // ENOSYS：平台未实现 openat（部分测试环境），回退 NIO；
@@ -219,7 +236,25 @@ object SecureFileIo {
             runCatching { channel.close() }
             return null
         }
-        return NoFollowFile(java.nio.channels.Channels.newInputStream(channel), size)
+        val linkCount = runCatching {
+            (Files.getAttribute(
+                file.toPath(), "unix:nlink",
+                java.nio.file.LinkOption.NOFOLLOW_LINKS
+            ) as? Number)?.toLong()
+        }.getOrNull() ?: -1L
+        val executable = runCatching {
+            val perms = Files.getAttribute(
+                file.toPath(), "posix:permissions",
+                java.nio.file.LinkOption.NOFOLLOW_LINKS
+            ) as? Set<*>
+            perms?.any {
+                it.toString().endsWith("_EXECUTE")
+            } ?: file.canExecute()
+        }.getOrDefault(file.canExecute())
+        return NoFollowFile(
+            java.nio.channels.Channels.newInputStream(channel), size,
+            linkCount = linkCount, executable = executable
+        )
     }
 
     /**
@@ -228,7 +263,9 @@ object SecureFileIo {
      */
     fun readBytesNoFollow(base: File, file: File, maxBytes: Long): ByteArray? {
         val opened = openNoFollow(base, file) ?: return null
-        if (opened.size > maxBytes) {
+        // hardlink 指向可信根外私有文件时 NOFOLLOW 检查看不出来：
+        // 链接数 >1 一律拒绝（未知 -1 时不误伤，Android fstat 有真值）。
+        if (opened.linkCount > 1 || opened.size > maxBytes) {
             opened.close()
             return null
         }

@@ -199,6 +199,8 @@ fun AddRemoteConnectionDialog(
     pendingFtpPlaintext: PendingFtpPlaintextConfirmation? = null,
     onConfirmFtpPlaintext: () -> Unit = {},
     onRejectFtpPlaintext: () -> Unit = {},
+    ftpPlaintextConfirmed: Boolean = false,
+    onRevokeFtpPlaintext: () -> Unit = {},
     onDismiss: () -> Unit,
     onAdd: (String, String, String, String, RemoteAuth, RemoteProtocol, (Boolean, String?) -> Unit) -> Unit,
     onTestConnection: (String, String, String, RemoteAuth, RemoteProtocol, (Boolean, String) -> Unit) -> Unit
@@ -340,6 +342,21 @@ fun AddRemoteConnectionDialog(
                     SheetOutlinedTextField(value = username, onValueChange = { username = it }, label = { Text(stringResource(R.string.common_username)) }, modifier = Modifier.fillMaxWidth())
                     if (protocol == RemoteProtocol.FTP) {
                         Text(stringResource(R.string.ftp_plaintext_warning), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        if (initialConnection != null && ftpPlaintextConfirmed) {
+                            // 已保存的明文确认撤销入口：撤销后该账号
+                            // 再次明文连接需重新确认（口令不再裸奔）。
+                            OutlinedButton(
+                                onClick = onRevokeFtpPlaintext,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.remote_ftp_plaintext_revoke))
+                            }
+                            Text(
+                                stringResource(R.string.remote_ftp_plaintext_confirmed_hint),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
 
                     if (protocol != RemoteProtocol.FTP) {
@@ -549,7 +566,7 @@ fun AddRemoteConnectionDialog(
                         Text(
                             stringResource(
                                 R.string.remote_ftp_plaintext_message,
-                                pending.host, pending.port
+                                pending.host, pending.port, pending.username
                             )
                         )
                     },

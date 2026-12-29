@@ -138,3 +138,10 @@
 # MacroInfo.macro 保持 null，渲染时 Method.invoke NPE——release 包上所有带 \begin / 自定义宏的
 # 公式空白，debug 不混淆故正常。整包保留类名与方法名，避免再被 interface 去虚化等优化破坏。
 -keep class org.scilab.forge.jlatexmath.** { *; }
+
+# ---- FTP 目录列表限流解析器（commons-net 按类名反射实例化）----
+# FtpSyncClient.listCapped 以类名字符串传给 initiateListParsing，
+# 类名与无参构造被混淆/裁剪后 release 包目录列表即失效。
+-keep class com.hulicode.feature.workspace.domain.remote.ftp.BoundedFtpListParser {
+    public <init>();
+}

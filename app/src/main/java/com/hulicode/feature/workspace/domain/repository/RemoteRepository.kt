@@ -70,7 +70,7 @@ class RemoteRepository @Inject constructor(
     /** 每个挂载的同步指纹索引，用于跳过未变文件；落在 app 私有的 `hulicode/sync-index/` 下。 */
     private val syncIndexStore = SyncIndexStore(File(containerInstaller.hulicodeDir, "sync-index"))
     /**
-     * 局域网 FTP 明文降级的用户确认记录（按 host:port，带有效期可撤销）。
+     * 局域网 FTP 明文降级的用户确认记录（按 host:port+账号，带有效期可撤销）。
      * 真源在宿主私有目录 host-private（容器不可写）；旧版放在容器绑定
      * 目录 hulicode/ 下，容器内代码可预写 host:port 跳过确认，故旧文件
      * 一律不采信、不迁移，直接删除，用户需重新确认一次。
@@ -91,18 +91,23 @@ class RemoteRepository @Inject constructor(
             }
     )
 
-    private fun ftpClientFor(host: String, port: Int): FtpSyncClient =
-        FtpSyncClient(allowPlaintextLan = ftpPlaintextStore.isConfirmed(host, port))
+    private fun ftpClientFor(host: String, port: Int, username: String): FtpSyncClient =
+        FtpSyncClient(
+            allowPlaintextLan = ftpPlaintextStore.isConfirmed(host, port, username)
+        )
 
-    /** 保存用户对局域网 FTP 明文连接的明确确认（有效期内同 host:port 放行）。 */
-    fun confirmFtpPlaintext(host: String, port: Int) {
-        ftpPlaintextStore.confirm(host, port)
+    /** 保存用户对局域网 FTP 明文连接的明确确认（有效期内同 host:port+账号 放行）。 */
+    fun confirmFtpPlaintext(host: String, port: Int, username: String) {
+        ftpPlaintextStore.confirm(host, port, username)
     }
 
-    /** 撤销局域网 FTP 明文确认；之后同 host:port 需重新确认。 */
-    fun revokeFtpPlaintext(host: String, port: Int) {
-        ftpPlaintextStore.revoke(host, port)
+    /** 撤销局域网 FTP 明文确认；之后同 host:port+账号 需重新确认。 */
+    fun revokeFtpPlaintext(host: String, port: Int, username: String) {
+        ftpPlaintextStore.revoke(host, port, username)
     }
+
+    /** 未到期的 FTP 明文确认条目，供连接编辑页显示撤销入口。 */
+    fun ftpPlaintextConfirmations() = ftpPlaintextStore.confirmations()
 
     private val activeEngines = ConcurrentHashMap<String, SyncEngine>()
     private val connectionLock = Any()
@@ -205,12 +210,14 @@ class RemoteRepository @Inject constructor(
         val passphrase = if (auth is RemoteAuth.PrivateKey) auth.passphrase else null
         // 编辑（updateConnection 复用本方法）时保留原创建时间与排序位置，避免刷新列表顺序
         val existing = dao.getConnectionById(conn.id)
-        // FTP 连接改址/改端口/改协议时撤销旧明文确认，避免旧确认被新目标复用。
+        // FTP 连接改址/改端口/改账号/改协议时撤销旧明文确认，
+        // 避免旧确认被新目标/新账号复用。
         if (existing != null && existing.protocol == RemoteProtocol.FTP &&
             (existing.host != conn.host || existing.port != conn.port ||
+                existing.username != conn.username ||
                 conn.protocol != RemoteProtocol.FTP)
         ) {
-            ftpPlaintextStore.revoke(existing.host, existing.port)
+            ftpPlaintextStore.revoke(existing.host, existing.port, existing.username)
         }
         val entity = RemoteConnectionEntity(
             id = conn.id,
@@ -254,9 +261,9 @@ class RemoteRepository @Inject constructor(
             // 关联挂载在 DB 里会级联删除，但需先断开内存中的同步引擎；只断该连接下的挂载，
             // 不能遍历所有 activeEngines（那会连带断开其它连接，且在遍历时修改 map）。
             dao.getMountsByConnectionId(id).first().forEach { disconnectMount(it.id) }
-            // 删除 FTP 连接即撤销其明文确认（用户可撤销路径）。
+            // 删除 FTP 连接即撤销其明文确认（编辑页另有显式撤销入口）。
             if (entity.protocol == RemoteProtocol.FTP) {
-                ftpPlaintextStore.revoke(entity.host, entity.port)
+                ftpPlaintextStore.revoke(entity.host, entity.port, entity.username)
             }
             dao.deleteConnection(entity)
         }
@@ -319,7 +326,7 @@ class RemoteRepository @Inject constructor(
 
             val connectingClient = when (conn.protocol) {
                 RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
-                RemoteProtocol.FTP -> ftpClientFor(conn.host, conn.port)
+                RemoteProtocol.FTP -> ftpClientFor(conn.host, conn.port, conn.username)
             }
 
             client = connectingClient
@@ -486,7 +493,7 @@ class RemoteRepository @Inject constructor(
         try {
             val created = when (protocol) {
                 RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
-                RemoteProtocol.FTP -> ftpClientFor(host, port)
+                RemoteProtocol.FTP -> ftpClientFor(host, port, username)
             }
             client = created
             created.connect(host, port, username, auth)
@@ -515,7 +522,7 @@ class RemoteRepository @Inject constructor(
             
             val created = when (conn.protocol) {
                 RemoteProtocol.SSH, RemoteProtocol.SFTP -> SftpSyncClient(hostKeyVerifier, privateKeyStore)
-                RemoteProtocol.FTP -> ftpClientFor(conn.host, conn.port)
+                RemoteProtocol.FTP -> ftpClientFor(conn.host, conn.port, conn.username)
             }
             client = created
             val auth = resolveAuth(connEntity)

@@ -8,7 +8,6 @@ import com.hulicode.feature.workspace.domain.remote.RemoteSyncClient
 import com.hulicode.feature.workspace.domain.remote.SyncBudget
 import com.hulicode.feature.workspace.domain.remote.SyncLimitExceededException
 import com.hulicode.feature.workspace.domain.remote.SyncLimits
-import com.hulicode.feature.workspace.domain.remote.requireListingWithinCap
 import com.hulicode.feature.workspace.domain.remote.isSafeRemoteChildName
 import com.hulicode.feature.workspace.domain.remote.openLocalUpload
 import com.hulicode.feature.workspace.domain.remote.replaceDownloadedFile
@@ -21,6 +20,8 @@ import net.schmizz.sshj.userauth.method.AuthNone
 import net.schmizz.sshj.sftp.FileMode
 import net.schmizz.sshj.sftp.SFTPClient
 import net.schmizz.sshj.sftp.OpenMode
+import net.schmizz.sshj.sftp.RemoteResourceFilter
+import net.schmizz.sshj.sftp.RemoteResourceInfo
 import net.schmizz.sshj.sftp.SFTPException
 import net.schmizz.sshj.userauth.password.PasswordUtils
 import java.io.File
@@ -93,8 +94,7 @@ class SftpSyncClient(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val sftp = sftpClient ?: throw IllegalStateException("SFTP Client is not connected")
-                val entries = sftp.ls(remotePath)
-                requireListingWithinCap(entries.size, remotePath)
+                val entries = listCapped(sftp, remotePath)
                 entries.map {
                     RemoteFileInfo(
                         name = it.name,
@@ -105,6 +105,24 @@ class SftpSyncClient(
                 }
             }
         }
+
+    /**
+     * 流式目录列表：sshj 按 readdir 批次回调 filter，边扫边计数，
+     * 超过单目录上限立即抛错中止扫描，不把整个目录先物化再查上限
+     * （单批条目数由服务端决定，属协议批次粒度内的残留物化）。
+     */
+    private fun listCapped(sftp: SFTPClient, remotePath: String): List<RemoteResourceInfo> {
+        var count = 0
+        return sftp.ls(remotePath, RemoteResourceFilter {
+            if (++count > SyncLimits.MAX_ENTRIES_PER_DIR) {
+                throw SyncLimitExceededException(
+                    "远程目录条目数超过单目录上限 " +
+                        "${SyncLimits.MAX_ENTRIES_PER_DIR}，已中止: $remotePath"
+                )
+            }
+            true
+        })
+    }
 
     override suspend fun downloadFile(remotePath: String, localPath: String, maxBytes: Long): Long =
         withContext(Dispatchers.IO) {
@@ -192,8 +210,7 @@ class SftpSyncClient(
                     if (attrs.type == FileMode.Type.DIRECTORY) {
                         val budget = SyncBudget()
                         fun rmTree(path: String, depth: Int) {
-                            val children = sftp.ls(path)
-                            requireListingWithinCap(children.size, path)
+                            val children = listCapped(sftp, path)
                             for (child in children) {
                                 if (child.name == "." || child.name == "..") continue
                                 // 服务端返回的名称必须单段校验：含 ../ 或绝对

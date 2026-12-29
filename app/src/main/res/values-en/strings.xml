@@ -2422,7 +2422,9 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="remote_connection_saved_sync_failed">Connection saved, but host fingerprint sync failed: %1$s</string>
     <string name="remote_host_key_rejected">Host key rejected. Connection saved without syncing its fingerprint.</string>
     <string name="remote_ftp_plaintext_title">Allow plaintext FTP connection?</string>
-    <string name="remote_ftp_plaintext_message">Server %1$s:%2$d does not support FTPS encryption. Continuing sends your FTP password and file contents in plaintext, which other devices on the local network could intercept. This host and port will be remembered after confirmation. Consider SFTP or enabling FTPS on the server instead.</string>
+    <string name="remote_ftp_plaintext_message">Server %1$s:%2$d does not support FTPS encryption. Continuing sends the FTP password for account %3$s and file contents in plaintext, which other devices on the local network could intercept. This host, port and account will be remembered after confirmation (revocable in the connection editor). Consider SFTP or enabling FTPS on the server instead.</string>
+    <string name="remote_ftp_plaintext_revoke">Revoke plaintext FTP confirmation</string>
+    <string name="remote_ftp_plaintext_confirmed_hint">This account is confirmed for plaintext connections to this server; after revoking, connecting again requires a new confirmation.</string>
     <string name="remote_ftp_plaintext_confirm">Allow plaintext</string>
     <string name="remote_ftp_plaintext_rejected">Plaintext FTP connection rejected; password was not sent</string>
     <string name="remote_key_passphrase">Passphrase (optional)</string>

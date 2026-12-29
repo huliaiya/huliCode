@@ -15,6 +15,7 @@ import com.hulicode.feature.execution.domain.SshLoginKeyStore
 import com.hulicode.feature.execution.domain.SshPrivateKeyStore
 import com.hulicode.feature.workspace.domain.repository.RemoteRepository
 import com.hulicode.feature.workspace.domain.repository.HostKeyConfirmationRequiredException
+import com.hulicode.feature.workspace.domain.remote.ftp.FtpPlaintextConfirmation
 import com.hulicode.feature.workspace.domain.remote.ftp.FtpPlaintextConfirmationRequiredException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.hulicode.R
@@ -57,7 +58,8 @@ class RemoteServerViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(
         RemoteServerUiState(
             hostKeys = remoteSshConnection.savedHostKeys(),
-            loginKeys = emptyList()
+            loginKeys = emptyList(),
+            ftpPlaintextConfirmations = repository.ftpPlaintextConfirmations()
         )
     )
     val uiState: StateFlow<RemoteServerUiState> = _uiState.asStateFlow()
@@ -506,7 +508,9 @@ class RemoteServerViewModel @Inject constructor(
             // 用户明确确认后持久化并自动重试原请求，拒绝则不发送口令。
             pendingConnectionTest = PendingConnectionTest(host, port, username, auth, protocol, onResult)
             _uiState.value = _uiState.value.copy(
-                pendingFtpPlaintext = PendingFtpPlaintextConfirmation(host = e.host, port = e.port)
+                pendingFtpPlaintext = PendingFtpPlaintextConfirmation(
+                    host = e.host, port = e.port, username = e.username
+                )
             )
         } catch (e: HostKeyConfirmationRequiredException) {
             // 首次连接/指纹变化：进入确认状态，由连接配置弹窗展示指纹确认区；确认后自动重试原请求。
@@ -542,8 +546,11 @@ class RemoteServerViewModel @Inject constructor(
     /** 确认局域网 FTP 明文连接：持久化确认并自动重试刚才的测试请求。 */
     fun confirmFtpPlaintext() {
         val pending = _uiState.value.pendingFtpPlaintext ?: return
-        repository.confirmFtpPlaintext(pending.host, pending.port)
-        _uiState.value = _uiState.value.copy(pendingFtpPlaintext = null)
+        repository.confirmFtpPlaintext(pending.host, pending.port, pending.username)
+        _uiState.value = _uiState.value.copy(
+            pendingFtpPlaintext = null,
+            ftpPlaintextConfirmations = repository.ftpPlaintextConfirmations()
+        )
         val retry = pendingConnectionTest
         pendingConnectionTest = null
         if (retry != null) {
@@ -551,6 +558,14 @@ class RemoteServerViewModel @Inject constructor(
                 runConnectionTest(retry.host, retry.port, retry.username, retry.auth, retry.protocol, retry.onResult)
             }
         }
+    }
+
+    /** 撤销已保存的 FTP 明文确认（连接编辑页入口）；之后连接需重新确认。 */
+    fun revokeFtpPlaintext(host: String, port: Int, username: String) {
+        repository.revokeFtpPlaintext(host, port, username)
+        _uiState.value = _uiState.value.copy(
+            ftpPlaintextConfirmations = repository.ftpPlaintextConfirmations()
+        )
     }
 
     /** 拒绝明文连接：清除确认状态，不持久化，并结束等待中的回调（口令未发送）。 */
@@ -626,7 +641,8 @@ data class RemoteServerUiState(
     val hostKeys: Map<String, String> = emptyMap(),
     val loginKeys: List<SshLoginKey> = emptyList(),
     val pendingHostKey: PendingHostKeyConfirmation? = null,
-    val pendingFtpPlaintext: PendingFtpPlaintextConfirmation? = null
+    val pendingFtpPlaintext: PendingFtpPlaintextConfirmation? = null,
+    val ftpPlaintextConfirmations: List<FtpPlaintextConfirmation> = emptyList()
 )
 
 /** 待确认的主机密钥（首次连接或指纹变化），由连接配置弹窗展示。 */
@@ -641,7 +657,8 @@ data class PendingHostKeyConfirmation(
 /** 待确认的局域网 FTP 明文降级，由连接配置弹窗展示警告。 */
 data class PendingFtpPlaintextConfirmation(
     val host: String,
-    val port: Int
+    val port: Int,
+    val username: String
 )
 
 private data class PendingConnectionTest(

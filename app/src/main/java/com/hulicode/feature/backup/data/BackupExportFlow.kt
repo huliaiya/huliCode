@@ -965,6 +965,9 @@ internal suspend fun BackupManagerImpl.collectWorkspaceMetas(
             // SSH 工作区经 SFTP 遍历计数；连接不可用直接抛错，
             // 绝不像旧版那样静默导出 0 文件还不警告。
             val listing = listRemoteWorkspaceFiles(ws)
+            // 远程跳过项（hardlink/.git/config 超限/检测失败）进
+            // exportWarnings 回执，不静默丢文件。
+            warnings += listing.warnings
             if (listing.files.isNotEmpty()) {
                 result += WorkspaceBackupMeta(
                     ws.name, listing.files.size, ws.type.name, ws.path
@@ -975,20 +978,38 @@ internal suspend fun BackupManagerImpl.collectWorkspaceMetas(
         var count = 0
         val root = File(ws.path)
         walkWorkspaceFiles(ws) { file, parts ->
-            val readable = if (BackupSecurity.isGitConfigPath(parts)) {
-                com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
-                    root, file, 1024L * 1024
-                ) != null
+            // 预检与写入同口径：hardlink 拒绝、.git/config 超限
+            // 明确报因进 exportWarnings，不静默跳过。
+            val skipReason = if (BackupSecurity.isGitConfigPath(parts)) {
+                when {
+                    file.length() > 1024L * 1024 ->
+                        ".git/config 超过 1MiB 上限"
+                    com.hulicode.core.security.SecureFileIo.readBytesNoFollow(
+                        root, file, 1024L * 1024
+                    ) == null -> "不可读或为 hardlink"
+                    else -> null
+                }
             } else {
-                com.hulicode.core.security.SecureFileIo.openNoFollow(root, file)
-                    ?.also { it.close() } != null
+                val opened = com.hulicode.core.security.SecureFileIo
+                    .openNoFollow(root, file)
+                when {
+                    opened == null -> "不可读"
+                    opened.linkCount > 1 -> {
+                        opened.close()
+                        "hardlink（链接数 ${opened.linkCount}）"
+                    }
+                    else -> {
+                        opened.close()
+                        null
+                    }
+                }
             }
-            if (readable) {
+            if (skipReason == null) {
                 count++
             } else {
                 warnings += "跳过文件 ${BackupSecurity.redactIncidentalSecrets(
                     "${ws.name}/${parts.joinToString("/")}"
-                )}：不可读"
+                )}：$skipReason"
             }
         }
         if (count > 0) {
@@ -1052,6 +1073,12 @@ internal suspend fun BackupManagerImpl.writeWorkspaceEntries(
                     writeTarEntry(tar, entryName, sanitized.toByteArray(Charsets.UTF_8))
                     true
                 } else {
+                    // 超限/hardlink/不可读：预检已写入 exportWarnings
+                    // 回执，这里再记日志，不静默跳过。
+                    com.hulicode.core.util.FileLogger.w(
+                        BackupManagerImpl.TAG,
+                        "导出跳过 .git/config（超过 1MiB 上限、hardlink 或不可读）：$entryName"
+                    )
                     false
                 }
             } else {
@@ -1133,8 +1160,22 @@ internal fun BackupManagerImpl.writeTarFileEntry(
     plaintextExport: Boolean = false
 ): Boolean {
     val opened = com.hulicode.core.security.SecureFileIo.openNoFollow(root, file) ?: return false
+    // hardlink 可指向工作区外私有文件（符号链接检查看不出来）：
+    // 打开后按 fstat 链接数拒绝，预检阶段已写入 exportWarnings。
+    if (opened.linkCount > 1) {
+        opened.close()
+        com.hulicode.core.util.FileLogger.w(
+            BackupManagerImpl.TAG,
+            "导出跳过 hardlink 文件（链接数 ${opened.linkCount}）：$name"
+        )
+        return false
+    }
     opened.use { input ->
-        val entry = TarArchiveEntry(name).apply { size = opened.size; if (file.canExecute()) mode = 0b111101101 }
+        // 可执行位取打开时刻 fstat，不按路径 canExecute（TOCTOU）。
+        val entry = TarArchiveEntry(name).apply {
+            size = opened.size
+            if (opened.executable) mode = 0b111101101
+        }
         tar.putArchiveEntry(entry)
         // 明文导出对实际写入的字节流式复检：预检后文件被改入令牌
         // 也在此中止整个导出（临时文件删除，不落到用户输出）。

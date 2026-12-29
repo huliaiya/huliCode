@@ -1995,6 +1995,12 @@ internal suspend fun BackupManagerImpl.restoreWorkspaceEntry(
                 copyCapped(tar, out, BackupSecurity.MAX_TOTAL_BYTES)
             }
         }
+        // 恢复可执行位（导出时 tar mode 已记录 0755；旧包无执行位
+        // 则保持不可执行，与旧行为一致）。在 rename 前对 tmp 设置，
+        // 内容与权限原子落位；.git/config 永不带执行位。
+        val executable = !BackupSecurity.isGitConfigPath(relParts) &&
+            tarMode and 0b001001001 != 0
+        runCatching { tmp.setExecutable(executable, false) }
         try {
             java.nio.file.Files.move(
                 tmp.toPath(), target.toPath(),

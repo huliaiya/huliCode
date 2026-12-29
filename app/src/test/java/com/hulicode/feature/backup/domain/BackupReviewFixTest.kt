@@ -140,6 +140,51 @@ class BackupReviewFixTest {
     }
 
     @Test
+    fun extraSectionsIncidentalSecrets_redactedThenScanClean() {
+        val token = "sk-" + "c".repeat(32)
+        val dirty = meta().copy(
+            backupTargets = listOf(
+                BackupTargetDto(
+                    id = "t1",
+                    name = "nas $token",
+                    type = "WEBDAV",
+                    endpoint = "https://example.com/dav",
+                    basePath = "/backup/$token",
+                    username = "alice"
+                )
+            ),
+            imBridge = ImBridgeDto(
+                configJson = "{\"accounts\":[{\"id\":\"a1\"," +
+                    "\"externalId\":\"https://qyapi.example.com/send?key=webhook-secret-123\"," +
+                    "\"label\":\"bot $token\",\"botToken\":\"tok-456\"}]}",
+                bindingsJson = "{\"peer1\":{\"peerId\":\"peer1\"," +
+                    "\"title\":\"chat $token\"}}"
+            ),
+            sshLoginKeys = listOf(
+                SshLoginKeyDto(id = "k1", name = "key $token")
+            )
+        )
+        assertTrue(BackupSecurity.plaintextSecretsPresent(dirty))
+        val cleaned = BackupSecurity.redactConfigFilesForPlaintext(dirty)
+        assertFalse(BackupSecurity.plaintextSecretsPresent(cleaned))
+        val cleanedText = cleaned.backupTargets.toString() +
+            cleaned.imBridge.toString() + cleaned.sshLoginKeys.toString()
+        assertFalse(cleanedText.contains(token))
+        assertFalse(cleanedText.contains("webhook-secret-123"))
+        assertFalse(cleanedText.contains("tok-456"))
+        // 畸形 IM JSON fail-closed：扫描命中、脱敏丢弃。
+        val malformed = meta().copy(
+            imBridge = ImBridgeDto(configJson = "{not-json")
+        )
+        assertTrue(BackupSecurity.plaintextSecretsPresent(malformed))
+        assertEquals(
+            "",
+            BackupSecurity.redactConfigFilesForPlaintext(malformed)
+                .imBridge?.configJson
+        )
+    }
+
+    @Test
     fun profileEnvInheritance_requiresIdenticalProfile() {
         val existing = ContainerProfile(
             id = "p1",

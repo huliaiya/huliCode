@@ -615,8 +615,123 @@ object BackupSecurity {
             titleModel = incidental(meta.titleModel),
             imageGenProviderId = incidental(meta.imageGenProviderId),
             imageGenModel = incidental(meta.imageGenModel),
-            activeBackendId = meta.activeBackendId.redactedIncidental()
+            activeBackendId = meta.activeBackendId.redactedIncidental(),
+            // 新增段附带字段：备份目标名称/路径/账号/桶、SSH 索引、
+            // IM config/bindings 内嵌凭据（externalId 可能是带 key 的
+            // Webhook URL、label/title 可能粘贴令牌）一并脱敏/剥离。
+            backupTargets = meta.backupTargets.map {
+                it.copy(
+                    name = incidental(it.name),
+                    endpoint = incidental(it.endpoint),
+                    basePath = incidental(it.basePath),
+                    username = incidental(it.username),
+                    bucket = incidental(it.bucket),
+                    region = incidental(it.region)
+                )
+            },
+            imBridge = meta.imBridge?.copy(
+                configJson = stripImBridgeJsonSecrets(meta.imBridge.configJson),
+                bindingsJson = stripImBridgeJsonSecrets(meta.imBridge.bindingsJson)
+            ),
+            sshHostKeys = meta.sshHostKeys.entries.associate {
+                incidental(it.key) to incidental(it.value)
+            },
+            sshLoginKeys = meta.sshLoginKeys.map {
+                it.copy(
+                    id = incidental(it.id),
+                    name = incidental(it.name),
+                    fingerprint = it.fingerprint.redactedIncidental(),
+                    fileName = incidental(it.fileName)
+                )
+            },
+            autoBackup = meta.autoBackup?.copy(
+                frequency = incidental(meta.autoBackup.frequency)
+            ),
+            navBarStyle = meta.navBarStyle.redactedIncidental(),
+            extraGeneralSettings = meta.extraGeneralSettings?.copy(
+                runMessageDeliveryMode =
+                    meta.extraGeneralSettings.runMessageDeliveryMode.redactedIncidental()
+            ),
+            customFontName = meta.customFontName.redactedIncidental()
         )
+    }
+
+    /**
+     * IM 桥接 config/bindings JSON 的凭据剥离（明文/不含密钥导出）：
+     * 递归遍历，凭据类键名（token/secret/password/credential/webhook
+     * 等）的值清空，其余字符串做附带字段脱敏（URL 凭据剥离 + 明确
+     * 令牌形态掩码，如 externalId 里的企业微信 Webhook URL 的 key
+     * 查询参数）。解析失败 fail-closed 返回空串，绝不原样带出无法
+     * 审查的 JSON。secrets 段不在此处理（已知秘密字段由
+     * [plaintextSecretsPresent] 复扫拒绝）。
+     */
+    fun stripImBridgeJsonSecrets(raw: String): String {
+        if (raw.isBlank()) return raw
+        val parsed = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw)
+        }.getOrNull() ?: return ""
+        return stripJsonSecrets(parsed).toString()
+    }
+
+    /** IM JSON 是否仍带凭据（畸形 JSON 按带凭据论，fail-closed）。 */
+    internal fun imBridgeJsonSecretsPresent(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        val parsed = runCatching {
+            kotlinx.serialization.json.Json.parseToJsonElement(raw)
+        }.getOrNull() ?: return true
+        return stripJsonSecrets(parsed).toString() != parsed.toString()
+    }
+
+    private fun stripJsonSecrets(
+        element: kotlinx.serialization.json.JsonElement
+    ): kotlinx.serialization.json.JsonElement = when (element) {
+        is kotlinx.serialization.json.JsonObject ->
+            kotlinx.serialization.json.JsonObject(
+                element.entries.associate { (key, value) ->
+                    key to if (isImSecretKeyName(key)) {
+                        when (value) {
+                            is kotlinx.serialization.json.JsonArray ->
+                                kotlinx.serialization.json.JsonArray(emptyList())
+                            is kotlinx.serialization.json.JsonObject ->
+                                kotlinx.serialization.json.JsonObject(emptyMap())
+                            is kotlinx.serialization.json.JsonNull -> value
+                            else -> kotlinx.serialization.json.JsonPrimitive("")
+                        }
+                    } else {
+                        stripJsonSecrets(value)
+                    }
+                }
+            )
+        is kotlinx.serialization.json.JsonArray ->
+            kotlinx.serialization.json.JsonArray(element.map { stripJsonSecrets(it) })
+        is kotlinx.serialization.json.JsonPrimitive ->
+            if (element.isString) {
+                kotlinx.serialization.json.JsonPrimitive(
+                    redactIncidentalSecrets(element.content)
+                )
+            } else {
+                element
+            }
+        else -> element
+    }
+
+    /**
+     * IM JSON 凭据类键名（窄口径，避免误伤 sessionId/ownerId 等
+     * 标识字段）：归一化后等于/以 token、secret、password、
+     * credential 结尾，或含 apikey/accesskey/privatekey/webhook。
+     */
+    private fun isImSecretKeyName(rawKey: String): Boolean {
+        val key = rawKey.lowercase().filter { it.isLetterOrDigit() }
+        if (key.isEmpty()) return false
+        if (key in setOf(
+                "key", "keys", "auth", "authorization", "cookie",
+                "pwd", "passwd", "passphrase", "sessiontoken"
+            )
+        ) return true
+        return key.endsWith("token") || key.endsWith("secret") ||
+            key.endsWith("password") || key.endsWith("credential") ||
+            key.contains("apikey") || key.contains("accesskey") ||
+            key.contains("privatekey") || key.contains("webhook")
     }
 
     fun plaintextSecretsPresent(meta: BackupMetadata): Boolean {
@@ -661,6 +776,12 @@ object BackupSecurity {
             }
         ) return true
         if (meta.imBridge?.secrets?.values?.any { it.isNotBlank() } == true) return true
+        // IM config/bindings 内嵌凭据（Webhook URL 的 key、凭据类键值、
+        // label/title 里的令牌）同样算密钥；畸形 JSON fail-closed。
+        if (meta.imBridge != null &&
+            (imBridgeJsonSecretsPresent(meta.imBridge.configJson) ||
+                imBridgeJsonSecretsPresent(meta.imBridge.bindingsJson))
+        ) return true
         if (meta.sshLoginKeys.any { !it.passphrase.isNullOrBlank() }) return true
         if (!meta.autoBackup?.password.isNullOrBlank()) return true
         if (meta.mcpServers.any { mcpSecretsPresent(it) }) return true
@@ -728,6 +849,20 @@ object BackupSecurity {
             meta.promptFiles.forEach { add(it.path) }
             meta.agentDefinitions.forEach { add(it.path) }
             meta.memoryFiles.forEach { add(it.path) }
+            // 新增段附带字段与 redactConfigFilesForPlaintext 同口径复扫。
+            meta.backupTargets.forEach {
+                add(it.name); add(it.endpoint); add(it.basePath)
+                add(it.username); add(it.bucket); add(it.region)
+            }
+            meta.sshHostKeys.forEach { (key, value) -> add(key); add(value) }
+            meta.sshLoginKeys.forEach {
+                add(it.id); add(it.name); add(it.fileName)
+                it.fingerprint?.let(::add)
+            }
+            meta.autoBackup?.let { add(it.frequency) }
+            meta.navBarStyle?.let(::add)
+            meta.extraGeneralSettings?.runMessageDeliveryMode?.let(::add)
+            meta.customFontName?.let(::add)
         }
         if (incidentalFields.any { redactIncidentalSecrets(it) != it }) return true
         return false
