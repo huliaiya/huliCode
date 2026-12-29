@@ -580,8 +580,11 @@ fun AppNavigation(
     // 全局液态玻璃下再叠每卡折射采样，弹出/收起都卡。derivedStateOf
     // 仅在键盘显隐翻转时重组。
     val imeDensity = LocalDensity.current
-    val imeVisible by remember(imeDensity) {
-        derivedStateOf { WindowInsets.ime.getBottom(imeDensity) > 0 }
+    // WindowInsets.ime 是 @Composable getter，必须在组合上下文读取后
+    // 再捕获进 derivedStateOf，不能在 lambda 里直接读（编译错误）。
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(imeInsets, imeDensity) {
+        derivedStateOf { imeInsets.getBottom(imeDensity) > 0 }
     }
     var homeReselectSignal by remember { mutableStateOf(0) }
     var chatPickerReselectSignal by remember { mutableStateOf(0) }

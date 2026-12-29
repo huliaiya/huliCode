@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.heightIn
@@ -67,6 +68,7 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
  * @param tintAlpha 折射之上的提亮层不透明度，轨道类取低值、滑块取高值。
  * @param lensScale 折射强度倍率，滑块/水滴取 >1，容器取 1。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Modifier.liquidGlassSurface(
     shape: Shape,
@@ -86,10 +88,14 @@ fun Modifier.liquidGlassSurface(
     // （跳过 vibrancy/blur/lens，保留高光描边与略提 tint 保可读，不回
     // 毛玻璃白雾），动画结束自动恢复真折射。
     val imeDensity = LocalDensity.current
-    val imeAnimating by remember(imeDensity) {
+    // imeAnimationSource/Target 是 @Composable getter（且为实验 API），
+    // 必须在组合上下文读取后捕获进 derivedStateOf，不能在 lambda 里读。
+    val imeAnimationSourceInsets = WindowInsets.imeAnimationSource
+    val imeAnimationTargetInsets = WindowInsets.imeAnimationTarget
+    val imeAnimating by remember(imeAnimationSourceInsets, imeAnimationTargetInsets, imeDensity) {
         derivedStateOf {
-            WindowInsets.imeAnimationSource.getBottom(imeDensity) !=
-                WindowInsets.imeAnimationTarget.getBottom(imeDensity)
+            imeAnimationSourceInsets.getBottom(imeDensity) !=
+                imeAnimationTargetInsets.getBottom(imeDensity)
         }
     }
     val light = MaterialTheme.colorScheme.background.luminance() >= 0.5f
