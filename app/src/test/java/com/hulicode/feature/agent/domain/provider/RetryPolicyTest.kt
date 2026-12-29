@@ -712,6 +712,68 @@ class RetryPolicyTest {
         assertEquals(listOf(1 to 6, 2 to 6), displayed)
     }
 
+    @Test
+    fun stream_badResponseStatusCode504_retriesThenRecovers() = runTest {
+        // 线上形态 HTTP 504 openai_error/bad_response_status_code（外层直接
+        // 504、不包 400）：此前包装识别只认 400，上游码解析为未知，
+        // 网关判定/瘦身触发不了；现在外层 504 即上游码，按网关超时重试。
+        val error = HttpException(
+            Response.error<Any>(
+                504,
+                ("""{"error":{"message":"openai_error",""" +
+                    """"code":"bad_response_status_code"}}""").toResponseBody(null)
+            )
+        ).enrichWithHttpErrorBody()
+        assertEquals(504, error.badResponseUpstreamStatusCode())
+        assertTrue(error.isBadResponseStatusCodeError())
+        assertTrue(isGatewayTimeoutError(error))
+        assertTrue(isRetriableNetworkError(error))
+        assertEquals(RetryErrorKind.GATEWAY_TIMEOUT, error.toRetryErrorInfo().kind)
+        assertEquals(504, error.toRetryErrorInfo().statusCode)
+
+        var attempts = 0
+        streamWithStaircaseRetry(
+            maxRetries = 6,
+            backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+            attemptOnce = {
+                attempts++
+                if (attempts < 3) {
+                    throw HttpException(
+                        Response.error<Any>(
+                            504,
+                            ("""{"error":{"message":"openai_error",""" +
+                                """"code":"bad_response_status_code"}}""").toResponseBody(null)
+                        )
+                    ).enrichWithHttpErrorBody()
+                }
+            },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(3, attempts)
+    }
+
+    @Test
+    fun stream_gateway504AfterContent_resendsWithinPostContentLimit() = runTest {
+        // 思考/正文已流出一段后网关 504 掐断：此前结构化错误已吐字
+        // 一律不重发、整轮直接报错；现在按已吐字限次重发并恢复。
+        assertTrue(isPostContentResendable(httpError(504), recentlyBackgrounded = false))
+        assertTrue(isPostContentResendable(httpError(502), recentlyBackgrounded = false))
+        assertFalse(isPostContentResendable(httpError(500), recentlyBackgrounded = false))
+
+        var attempts = 0
+        streamWithStaircaseRetry(
+            maxRetries = 1000,
+            backoff = RetryBackoff(baseDelayMs = 0L, maxDelayMs = 0L),
+            attemptOnce = { onContent ->
+                attempts++
+                onContent()
+                if (attempts <= POST_CONTENT_RESEND_LIMIT) throw httpError(504)
+            },
+            jitterRandom = { 0.0 }
+        )
+        assertEquals(POST_CONTENT_RESEND_LIMIT + 1, attempts)
+    }
+
     /**
      * 模拟 LlmRequestPipeline 的跨阶段累计：两级瘦身各先原样重试阶段预算次、
      * 瘦身重发计入总次数，之后用剩余次数继续；总重试恰为用户设置值，

@@ -881,12 +881,18 @@ class LlmRequestPipeline @Inject constructor(
                 // 大上下文网关错误（502/504）：本阶段原样重发预算用满后逐级瘦身再发——
                 // 裁旧工具输出 -> 激进裁剪 -> 强制压缩，每级降思考档；三级用完后
                 // 以瘦身后的请求继续用用户总次数的剩余次数重试（见上方阶段预算设置）。
-                // 已吐字不重发（防重复内容/计费）；小上下文不瘦身、由重试层按用户次数
-                // 原样重试；用户总次数已用完（或填 0）时不再瘦身重发。
+                // 已吐字（思考/正文流出一段后网关才掐断）同样瘦身重发：下方
+                // Retrying 事件会清空累积器与已展示内容，不会重复正文，工具
+                // 本轮未执行也不会重复执行；此前已吐字直接抛错，504 看起来
+                // 完全不重试。小上下文不瘦身、由重试层按用户次数原样重试；
+                // 用户总次数已用完（或填 0）时不再瘦身重发。体量判定取原始
+                // 预测与本阶段实际发送体量的较大者，与阶段预算设置同口径，
+                // 避免两处口径不一致时阶段预算已抛错、这里却判不恢复。
                 if (gatewayError is CancellationException || !isGatewayTimeoutError(gatewayError) ||
-                    stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
                     retriesConsumed >= userMaxRetries ||
-                    !GatewayTimeoutRecovery.shouldRecover(predictedInput, gatewayRecoveriesUsed)
+                    !GatewayTimeoutRecovery.shouldRecover(
+                        maxOf(predictedInput, attemptPredicted), gatewayRecoveriesUsed
+                    )
                 ) {
                     throw gatewayError
                 }
@@ -945,8 +951,17 @@ class LlmRequestPipeline @Inject constructor(
                             // 只有本次重发的 attemptMessages 用瘦身结果。
                             transient = true
                         )
-                        if (!recovery.compacted) throw gatewayError
-                        attemptMessages = recovery.messages
+                        // 压缩压不动（已压过/摘要请求同样撞网关）不能就此放弃：
+                        // 此前直接抛错，用户剩余重试次数还没用完就整轮失败。
+                        // 改全量激进裁剪兜底（与 invalid params 分支同口径），
+                        // 瘦身后继续用剩余次数重试；只改副本不落库。
+                        attemptMessages = if (recovery.compacted) {
+                            recovery.messages
+                        } else {
+                            GatewayTimeoutRecovery.aggressiveTrim(
+                                attemptMessages, keepRecentMessages = 0
+                            ).first
+                        }
                         FileLogger.w(
                             TAG,
                             "大上下文网关压缩重试(3/${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +

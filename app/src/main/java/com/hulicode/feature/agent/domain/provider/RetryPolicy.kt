@@ -612,9 +612,12 @@ fun isRetriableNetworkError(t: Throwable): Boolean {
  *
  * 退后台放宽：系统收回链路/切换网络时断流形态更杂，泛化 IOException
  * 也可能是真断流；[recentlyBackgrounded]（当前在后台或刚回前台）时
- * 泛化 IOException 放行，保证退后台仍能恢复。结构化服务端错误
- * （HTTP 状态码 / 流内 error 事件）、非流式本地超时（可能已计费）、
- * 证书/本地策略拒绝在任何情况下都不重发。
+ * 泛化 IOException 放行，保证退后台仍能恢复。网关超时类结构化错误
+ * （502/504、bad_response_status_code 透传 5xx）例外放行：思考/正文
+ * 已流出一段后网关才掐断是 504 的常见形态，此前一律不重发、整轮直接
+ * 报错（用户报「504 不会重试」）；重发仍受已吐字单独限次与用户总次数
+ * 双重封顶。其余结构化服务端错误（HTTP 状态码 / 流内 error 事件）、
+ * 非流式本地超时（可能已计费）、证书/本地策略拒绝仍不重发。
  *
  * 重发前上层收到 Retrying 事件会清空已展示的正文/思考与累积器
  * （StreamAccumulator.reset / RunStreamState.onRetrying），工具调用在
@@ -624,6 +627,21 @@ internal fun isPostContentResendable(
     t: Throwable,
     recentlyBackgrounded: Boolean = NetworkStatus.wasRecentlyBackgrounded()
 ): Boolean {
+    // 网关超时（502/504）已吐字也重发：先扫硬否决（取消/本地超时/
+    // 本地策略/证书），无否决即放行，限次在调用方。
+    if (isGatewayTimeoutError(t)) {
+        var veto: Throwable? = t
+        var vetoDepth = 0
+        while (veto != null && vetoDepth < MAX_CAUSE_DEPTH) {
+            if (veto is CancellationException || veto is AmbiguousRequestTimeoutException ||
+                veto is LocalPolicyException ||
+                veto is java.security.cert.CertificateException
+            ) return false
+            veto = veto.cause
+            vetoDepth++
+        }
+        return true
+    }
     var cause: Throwable? = t
     var depth = 0
     var transportDisconnect = false
@@ -1079,6 +1097,10 @@ internal fun isGatewayTimeoutError(error: Throwable): Boolean {
     while (current != null && depth < MAX_CAUSE_DEPTH) {
         val hit = when (current) {
             is HttpException -> current.code() == 502 || current.code() == 504
+            // enrich 包装后的顶层是 EnrichedHttpException（cause 才是原
+            // HttpException）：cause 链被截断/换层时只看 HttpException 会漏判，
+            // 504 退避与大上下文瘦身都触发不了、表现为不重试。
+            is EnrichedHttpException -> current.statusCode == 502 || current.statusCode == 504
             is StreamApiException ->
                 current.code.normalizedStreamCode() in setOf("deadline_exceeded", "bad_gateway") ||
                     current.code.streamStatusCode() in setOf(502, 504)
@@ -1311,7 +1333,8 @@ suspend fun streamWithStaircaseRetry(
             // 收紧、退后台放宽）：链路被收回/切换时流常吐到一半才断，
             // 不重发整轮就直接中断；重发前 Retrying 事件会清空已展示
             // 正文/思考，不会重复展示，工具在本轮流结束前未执行。
-            // 结构化服务端错误已吐字仍不重发。已吐字重发单独限次并与
+            // 网关超时（502/504）已吐字也重发（见 isPostContentResendable），
+            // 其余结构化服务端错误已吐字仍不重发。已吐字重发单独限次并与
             // 用户次数取小（已生成部分可能已计费，防多次整请求重发重复计费）；
             // 用户填 0 即不重发、填 1000 已吐字也最多重发 POST_CONTENT_RESEND_LIMIT 次。
             if (receivedContent && !isPostContentResendable(e)) throw e

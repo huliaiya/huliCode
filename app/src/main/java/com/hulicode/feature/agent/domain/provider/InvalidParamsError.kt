@@ -102,10 +102,11 @@ fun Throwable.isRecoverableInvalidParamsError(): Boolean {
  *   先原样试阶段预算、仍失败再逐级瘦身，见 RetryPolicy 的网关口径）。
  *
  * 本函数只判最后一类。识别必须同时满足：命中 `bad_response_status_code`
- * （或文案形态 `bad response status code`）、外层状态确为 400（或流内同名
+ * （或文案形态 `bad response status code`）、外层状态确为 400 包装或
+ * 5xx 网关码（如线上 `HTTP 504: openai_error (code=bad_response_status_code)`，
+ * 外层 504 本身就是上游码，此前只认 400 包装会漏判成不重试；或流内同名
  * 错误码、无其它 4xx）、param 为空/缺失/纯数字；param 指出具体参数、
  * 或外层状态本身是 401/403/404/429 等另有专属处理的，一律不算。
- * 已吐字后仍不重发（结构化错误口径不变）。
  */
 fun Throwable.isBadResponseStatusCodeError(): Boolean {
     val upstream = badResponseUpstreamStatusCode()
@@ -139,10 +140,30 @@ fun Throwable.badResponseUpstreamStatusCode(): Int? {
     val upstreamCodes = (paramCodes + textualCodes).filter { it != 400 }.distinct()
     if (upstreamCodes.size > 1) return null
     upstreamCodes.firstOrNull()?.let { return it }
-    return paramCodes.firstOrNull() ?: textualCodes.firstOrNull()
+    paramCodes.firstOrNull()?.let { return it }
+    textualCodes.firstOrNull()?.let { return it }
+    // param/文案都没透传上游码时，外层 5xx 本身就是上游网关码
+    // （HTTP 504 + code=bad_response_status_code）：按该码分流，
+    // 否则上游码未知会被当普通错误、瘦身与网关退避都触发不了。
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < 6) {
+        val status = when (current) {
+            is EnrichedHttpException -> current.statusCode
+            is HttpException -> current.code()
+            is StreamApiException -> current.code.streamStatusCode()
+            else -> null
+        }
+        if (status != null && status >= 500) return status
+        current = current.cause
+        depth++
+    }
+    // 无结构化状态时认文案里明写的 HTTP 5xx（纯文本包装形态）。
+    return Regex("""\bhttp\s*(5\d\d)\b""").find(text)
+        ?.groupValues?.get(1)?.toIntOrNull()
 }
 
-/** 是否确为 bad_response_status_code 的 400 包装形态（不看上游码分流）。 */
+/** 是否确为 bad_response_status_code 包装形态（400 包装或 5xx 外层，不看上游码分流）。 */
 private fun Throwable.hasBadResponseWrapper(): Boolean {
     if (isConversationBlocked(this)) return false
     if (isContextOverflowError(this)) return false
@@ -179,10 +200,12 @@ private fun Throwable.hasBadResponseWrapper(): Boolean {
         "bad_response_status_code" in text ||
         "bad response status code" in text
     if (!codeHit) return false
-    val has400 = 400 in statuses ||
-        Regex("""\bhttp\s*400\b""").containsMatchIn(text) ||
+    // 外层 400 包装与外层 5xx 网关码同等成立：部分网关直接以
+    // HTTP 504 返回该 code，不再包一层 400。
+    val hasWrapperStatus = 400 in statuses || statuses.any { it >= 500 } ||
+        Regex("""\bhttp\s*(?:400|5\d\d)\b""").containsMatchIn(text) ||
         Regex("""bad response status code\s*\d{3}\b""").containsMatchIn(text)
-    if (!has400 && !streamCodeHit) return false
+    if (!hasWrapperStatus && !streamCodeHit) return false
     // param 指出具体参数即确定性参数错；纯数字是网关透传的上游状态码，放行。
     val paramValues = PARAM_VALUE_REGEX.findAll(text).map { match ->
         match.groupValues[1].trim().trim('"', '\'', ',', ')', ']', '}')
