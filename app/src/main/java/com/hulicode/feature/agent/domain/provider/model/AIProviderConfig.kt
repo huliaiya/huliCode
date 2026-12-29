@@ -98,7 +98,10 @@ data class AIProviderConfig(
             useFullUrl = useFullUrl,
             // 多 Key 关闭时条目不参与发送，其覆盖地址不算偏离；开启时任一条目
             // 改走别处即不再是钉扎通道（判定跟随实际取用的条目地址）。
-            keyBaseUrls = if (multiKeyEnabled) apiKeys.map { it.baseUrl } else emptyList()
+            keyBaseUrls = if (multiKeyEnabled) apiKeys.map { it.baseUrl } else emptyList(),
+            // aiapi 双通道：填了 Key（SVIP 等付费 Key）即付费通道，
+            // 不再是钉扎免费条目，Key 与多模型原样保留；空 Key 才是免费。
+            hasUsableKey = effectiveApiKeys.isNotEmpty()
         )
 
     /** 允许不填 API Key：本地免鉴权运行时（Ollama / LM Studio），或钉扎的免费模型通道。 */
@@ -184,7 +187,17 @@ fun AIProviderConfig.sanitized(): AIProviderConfig {
         protocolCleaned.isFreeQuotaChannel() ||
         cleaned.isFreeGatewayHostWithPinnedModel()
     if (!pinned) {
-        // 档案指向免费网关但模型/类型等已偏离钉扎时，鉴权类自定义头仍剥离，
+        // aiapi 填 Key = 付费通道（SVIP 可调更多模型）：档案转自定义，
+        // Key/多 Key/模型/鉴权头全部保留，不警告、不拦截、不清 Key。
+        val hasKey = cleaned.effectiveApiKeys.isNotEmpty()
+        if (hasKey && isFreeGatewayHost(cleaned.baseUrl)) {
+            return if (cleaned.vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID) {
+                cleaned.copy(vendorProfileId = null)
+            } else {
+                cleaned
+            }
+        }
+        // 空 Key 且档案指向免费网关但模型/类型等已偏离钉扎时，鉴权类自定义头仍剥离，
         // 防止借免费条目把 Authorization 等凭据头带进请求；主机命中免费网关
         // （含带 userinfo/查询的变体）同样剥离并清掉 URL 内嵌凭据与 Key。
         return if (isFreeGatewayEndpoint(cleaned.vendorProfileId, cleaned.baseUrl) ||
@@ -391,6 +404,8 @@ fun isFreeGatewayHost(baseUrl: String): Boolean {
  */
 private fun AIProviderConfig.isFreeGatewayHostWithPinnedModel(): Boolean {
     if (type != ProviderType.OPENAI || !isFreeGatewayHost(baseUrl)) return false
+    // 填 Key 即付费通道，不按免费条目收敛清 Key。
+    if (apiKey.isNotBlank() || apiKeys.any { it.value.isNotBlank() }) return false
     val named = listOf(defaultModel, selectedModel) + models
     if (named.none { it.trim() == FREE_PROVIDER_MODEL }) return false
     if (named.any { it.isNotBlank() && it.trim() != FREE_PROVIDER_MODEL }) return false
@@ -447,8 +462,10 @@ fun isPinnedFreeProviderConfig(
     selectedModel: String,
     models: List<String>,
     useFullUrl: Boolean = false,
-    keyBaseUrls: List<String> = emptyList()
+    keyBaseUrls: List<String> = emptyList(),
+    hasUsableKey: Boolean = false
 ): Boolean {
+    if (hasUsableKey) return false
     if (vendorProfileId?.trim() != FREE_PROVIDER_PROFILE_ID) return false
     if (type != ProviderType.OPENAI || useFullUrl) return false
     if (baseUrl.isNotBlank() && !isExactFreeGatewayBaseUrl(baseUrl)) return false
@@ -468,22 +485,20 @@ fun isPinnedFreeEndpoint(
     type: ProviderType,
     baseUrl: String,
     model: String = "",
-    useFullUrl: Boolean = false
+    useFullUrl: Boolean = false,
+    apiKey: String = ""
 ): Boolean =
-    type == ProviderType.OPENAI && !useFullUrl &&
+    apiKey.isBlank() &&
+        type == ProviderType.OPENAI && !useFullUrl &&
         isFreeGatewayEndpoint(vendorProfileId, baseUrl) &&
         (model.isBlank() || model.trim() == FREE_PROVIDER_MODEL)
 
 /**
- * 编辑页「付费 Key 会发到免费网关」警告判定（纯函数，单测覆盖误报/漏报）：
- * 只看档案 id 会误报（免费档案改成自备端点后 Key 并不发往免费网关）、
- * 也会漏报（自定义档案直填免费网关地址 + Key）。按实际发送路径判定：
- * 生效 Key 条目（多 Key 开且有非空条目时用条目，否则单 Key；关多 Key 后
- * 残留条目不算）各自的有效地址（条目覆盖优先；主地址为空且档案为免费
- * 预设时按预设原址）精确指向免费网关、且该条目带 Key，才警告。
- * 鉴权类自定义头同理：档案为免费预设时保存/装配会剥离（不警告），
- * 其它档案直填免费网关时不剥离（警告）。
+ * 编辑页付费 Key 警告判定：aiapi 是双通道网关——空 Key 走免费模型，
+ * 填 Key（SVIP 等）走付费通道可调更多模型，Key 本就是发给该网关的，
+ * 不再警告、不拦截。保留函数供旧调用方兼容，恒不警告。
  */
+@Suppress("UNUSED_PARAMETER")
 fun freeGatewayPaidKeyWarningNeeded(
     vendorProfileId: String?,
     baseUrl: String,
@@ -491,28 +506,7 @@ fun freeGatewayPaidKeyWarningNeeded(
     apiKey: String,
     apiKeys: List<ProviderKey>,
     customHeaders: Map<String, String> = emptyMap()
-): Boolean {
-    fun isFreeAddress(address: String): Boolean =
-        isExactFreeGatewayBaseUrl(address) ||
-            (address.isBlank() && vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID)
-    val effectiveEntries = if (multiKeyEnabled && apiKeys.any { it.value.isNotBlank() }) {
-        apiKeys.filter { it.value.isNotBlank() }
-    } else {
-        listOf(ProviderKey(apiKey)).filter { it.value.isNotBlank() }
-    }
-    val keySentToFreeGateway = effectiveEntries.any { entry ->
-        val address = if (multiKeyEnabled) {
-            entry.baseUrl.takeIf { it.isNotBlank() } ?: baseUrl
-        } else {
-            baseUrl
-        }
-        isFreeAddress(address)
-    }
-    if (keySentToFreeGateway) return true
-    return vendorProfileId?.trim() != FREE_PROVIDER_PROFILE_ID &&
-        isExactFreeGatewayBaseUrl(baseUrl) &&
-        hasAuthHeader(customHeaders)
-}
+): Boolean = false
 
 /** 编辑页是否展示免费通道说明（免填 Key）：端点实际指向免费网关时才展示。 */
 fun isFreeGatewayEditorEndpoint(vendorProfileId: String?, baseUrl: String): Boolean =
@@ -608,10 +602,16 @@ fun isBuiltinFreeProvider(baseUrl: String, vendorProfileId: String? = null): Boo
  * 旁边又冒出一份新的内置条目。用户把条目改成自备供应商（换档案且换
  * 地址）后不再抑制，内置入口恢复。
  */
-fun AIProviderConfig.suppressesBuiltinFreeProvider(): Boolean =
-    id == FREE_PROVIDER_GATE_ID ||
-        vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID ||
-        isExactFreeGatewayBaseUrl(baseUrl)
+fun AIProviderConfig.suppressesBuiltinFreeProvider(): Boolean {
+    if (id == FREE_PROVIDER_GATE_ID) return true
+    // 填 Key 的 aiapi 条目是付费通道，与内置免费条目并存，不抑制注入。
+    if (effectiveApiKeys.isNotEmpty()) return false
+    if (vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID) return true
+    if (hasAuthHeader(customHeaders)) return false
+    if (!isExactFreeGatewayBaseUrl(baseUrl)) return false
+    val named = listOf(defaultModel, selectedModel) + models
+    return named.none { it.isNotBlank() && it.trim() != FREE_PROVIDER_MODEL }
+}
 
 /** 免费网关生成端点路径（完整 URL 形态计数用）：只认这几条生成路径。 */
 private val FREE_GATEWAY_GENERATION_PATHS = setOf(

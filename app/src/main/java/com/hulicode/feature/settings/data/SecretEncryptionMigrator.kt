@@ -6,6 +6,7 @@ import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
@@ -87,12 +88,15 @@ class SecretEncryptionMigrator @Inject constructor(
             )
             // 免费条目物理清理：免费主机 +（免费档案或模型锁定）却驻留
             // Key/多 Key/脚本参数/面板脚本时一并清，不只靠读侧 sanitized 遮蔽。
+            // aiapi 填 Key 是付费通道（SVIP 多模型），不清理；只清内置免费条目
+            // 与空 Key 免费条目上驻留的脚本/鉴权头等附带字段。
             val freeWithSecrets = isFreeGatewayHost(p.baseUrl) &&
                 (p.defaultModel.trim() == FREE_PROVIDER_MODEL ||
                     p.selectedModel.trim() == FREE_PROVIDER_MODEL) &&
-                (p.apiKey.isNotBlank() || p.apiKeys.isNotBlank() ||
-                    p.scriptParams.isNotBlank() || p.dashboardScriptPath.isNotBlank() ||
-                    hasAuth || p.baseUrl != FREE_PROVIDER_BASE_URL)
+                (p.id == FREE_PROVIDER_GATE_ID ||
+                    (p.apiKey.isBlank() && p.apiKeys.isBlank() &&
+                        (p.scriptParams.isNotBlank() || p.dashboardScriptPath.isNotBlank() ||
+                            hasAuth || p.baseUrl != FREE_PROVIDER_BASE_URL)))
             if (legacy || freeWithSecrets) {
                 p.copy(
                     name = "免费模型",

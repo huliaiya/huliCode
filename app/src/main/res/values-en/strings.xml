@@ -2285,8 +2285,9 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_section_options">Options</string>    <string name="provider_show_api_key">Show API Key</string>
     <string name="provider_hide_api_key">Hide API Key</string>
     <string name="provider_api_key">API Key</string>
-    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (up to 1,000 requests per day is a hard limit enforced by the app — once used up, requests are blocked and not sent — resetting at midnight Asia/Shanghai; server rate limits may still trigger earlier; concurrency is capped at 2, excess requests queue). Do not enter a paid API key here: the free channel does not need one, and anything entered is sent to the free gateway.</string>
-    <string name="provider_free_paid_key_warning">Warning: you are entering an API key on the free-model entry. The free channel works without a key; a paid key entered here will be sent to the free gateway (aiapi.huliaiya.icu). Clear it, or put it on your own provider entry instead.</string>
+    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (up to 1,000 requests per day is a hard limit enforced by the app, resetting at midnight Asia/Shanghai; server rate limits may trigger earlier; concurrency is capped at 2). You can also enter a paid key (e.g. SVIP) to use the paid channel with more models.</string>
+    <string name="provider_free_paid_key_warning">Key entered: the paid channel will be used for more models; clear the key to use the free model.</string>
+    <string name="provider_paid_key_gateway_hint">Key entered: the paid channel will be used, with more models and without the free model daily limit or concurrency cap; clear the key to use the free model.</string>
     <string name="provider_base_url">Base URL</string>
     <string name="provider_api_key_required">Please enter an API Key first</string>
     <string name="provider_fetch_missing_fields">Response is missing the list field</string>

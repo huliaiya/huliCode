@@ -18,6 +18,7 @@ import com.hulicode.feature.backup.domain.TodoItemDto
 import com.hulicode.feature.settings.data.local.entity.AIProviderEntity
 import com.hulicode.feature.agent.domain.provider.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_GATE_ID
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MODEL
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
@@ -139,11 +140,14 @@ private fun isFreeBackupEntry(
     vendorProfileId: String?,
     baseUrl: String,
     defaultModel: String,
-    selectedModel: String
-): Boolean = isFreeGatewayHost(baseUrl) &&
-    (vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID ||
-        defaultModel.trim() == FREE_PROVIDER_MODEL ||
-        selectedModel.trim() == FREE_PROVIDER_MODEL)
+    selectedModel: String,
+    hasUsableKey: Boolean = false,
+    id: String = ""
+): Boolean = id == FREE_PROVIDER_GATE_ID ||
+    (!hasUsableKey && isFreeGatewayHost(baseUrl) &&
+        (vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID ||
+            defaultModel.trim() == FREE_PROVIDER_MODEL ||
+            selectedModel.trim() == FREE_PROVIDER_MODEL))
 
 /**
  * 实体侧鉴权头判定：能解出并解析时只认鉴权类头（非鉴权头如 User-Agent
@@ -204,7 +208,7 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
         )
     }
     val withSecrets = includeSecrets
-    val freeEndpoint = isFreeBackupEntry(vendorProfileId, baseUrl, defaultModel, selectedModel)
+    val freeEndpoint = isFreeBackupEntry(vendorProfileId, baseUrl, defaultModel, selectedModel, hasUsableKey = apiKey.isNotBlank() || apiKeys.isNotBlank(), id = id)
     // 免费通道（含无档案副本）导出时并发压到上限、协议开关清掉，
     // 备份文件里不留可绕过并发 2 的原始值。
     val freeChannel = freeEndpoint || isFreeConcurrencyChannelFields(
@@ -317,7 +321,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
             vendorProfileId = FREE_PROVIDER_PROFILE_ID
         )
     }
-    val freeEndpoint = isFreeBackupEntry(vendorProfileId, baseUrl, defaultModel, selectedModel)
+    val freeEndpoint = isFreeBackupEntry(vendorProfileId, baseUrl, defaultModel, selectedModel, hasUsableKey = apiKey.isNotBlank() || !apiKeys.isNullOrBlank(), id = id)
     // 保留本地 Key 的前提：端点同源且类型不变。恶意备份只改 baseUrl（不带 Key）
     // 时若仍保留本地 Key，下一次请求就会把 Key 发到第三方——此时宁可清空 Key。
     val sameEndpoint = existing != null && existing.type == type &&

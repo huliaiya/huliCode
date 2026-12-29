@@ -189,6 +189,50 @@ class AIProviderConfigSanitizeTest {
     }
 
     @Test
+    fun aiapiWithPaidKey_paidChannelKeepsKeyAndModels() {
+        // aiapi 填 SVIP 等付费 Key：走付费通道多模型，不清 Key、不警告、
+        // 不占免费并发 gate、不抑制内置免费条目。
+        val paid = freeConfig().copy(
+            name = "小狐狸API",
+            apiKey = "sk-paid",
+            models = listOf(FREE_PROVIDER_MODEL, "other-model"),
+            selectedModel = "other-model",
+            defaultModel = "other-model",
+            maxConcurrentRequests = 0
+        ).sanitized()
+        assertEquals("sk-paid", paid.apiKey)
+        assertEquals(listOf(FREE_PROVIDER_MODEL, "other-model"), paid.models)
+        assertEquals(null, paid.vendorProfileId)
+        assertFalse(paid.isPinnedFreeProvider)
+        assertFalse(paid.isFreeQuotaChannel())
+        assertEquals(paid.id, paid.concurrencyGateId())
+        assertEquals(0, paid.effectiveMaxConcurrentRequests())
+        assertFalse(paid.suppressesBuiltinFreeProvider())
+        assertFalse(
+            freeGatewayPaidKeyWarningNeeded(
+                vendorProfileId = paid.vendorProfileId,
+                baseUrl = paid.baseUrl,
+                multiKeyEnabled = false,
+                apiKey = paid.apiKey,
+                apiKeys = emptyList()
+            )
+        )
+        // 自定义档案直填 aiapi + Key 同样保留。
+        val custom = paid.copy(vendorProfileId = null).sanitized()
+        assertEquals("sk-paid", custom.apiKey)
+        assertEquals("other-model", custom.selectedModel)
+    }
+
+    @Test
+    fun aiapiEmptyKey_stillFreeChannel() {
+        val free = freeConfig().sanitized()
+        assertTrue(free.isPinnedFreeProvider)
+        assertEquals("", free.apiKey)
+        assertEquals(FREE_PROVIDER_GATE_ID, free.concurrencyGateId())
+        assertTrue(free.suppressesBuiltinFreeProvider())
+    }
+
+    @Test
     fun pinnedFreeProvider_protocolSwitchesCleared() {
         val free = freeConfig().copy(
             useFullUrl = true, useResponseApi = true, useResponseWebSocket = true,

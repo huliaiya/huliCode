@@ -15,7 +15,6 @@ import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCUR
 import com.hulicode.feature.agent.domain.provider.model.LEGACY_HULI_GATEWAY_PROVIDER_ID
 import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
 import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
-import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.suppressesBuiltinFreeProvider
 import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
@@ -287,9 +286,9 @@ class AIProviderRepositoryImpl @Inject constructor(
             // 直写 Key 不得绕过清洗给免费/存量条目塞回令牌（内置免费条目
             // 物化后同样不落 Key）。
             val current = aiProviderDao.getProviderById(id)
+            // aiapi 自定义条目填 Key 是付费通道，允许直写；只拦旧网关与内置免费条目。
             val blocked = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID ||
-                id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID ||
-                (current != null && isFreeGatewayHost(current.baseUrl))
+                id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID
             if (materializeBuiltinIfNeeded(id)) {
                 aiProviderDao.setProviderApiKey(
                     id,
@@ -392,7 +391,8 @@ class AIProviderRepositoryImpl @Inject constructor(
         // 清洗后为空的秘密列不得被「不可读密文保留」写回复活：免费/存量条目
         // 的 apiKey/apiKeys/请求头/脚本参数已被 sanitized 清掉，库里残留的
         // 不可读密文（旧令牌）若保留，下次密钥恢复/导出又会冒出来。
-        val cleanedFree = isPinnedFreeProvider || isFreeGatewayHost(baseUrl)
+        // 只有真免费条目（空 Key 钉扎）才清秘密列；aiapi 填 Key 的付费条目照常落库。
+        val cleanedFree = isPinnedFreeProvider
         val legacyId = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID
         return AIProviderEntity(
             id = id,

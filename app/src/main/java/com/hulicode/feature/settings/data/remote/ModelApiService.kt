@@ -10,7 +10,7 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.data.provider.FREE_MODEL_RATE_LIMIT_MESSAGE
 import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
-import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEndpoint
+import com.hulicode.feature.agent.domain.provider.model.hasAuthHeader
 import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.isLegacyHuliGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.isKeylessLocalProvider
@@ -118,7 +118,7 @@ class ModelApiService @Inject constructor(
         var capturedHeaders: Map<String, String> = emptyMap()
         runCatching {
             // 空 Key 只放行本地运行时与钉扎免费通道（档案+精确同源+模型锁定）。
-            val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl)
+            val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl, apiKey)
             if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
                 error(context.getString(R.string.provider_api_key_required))
             }
@@ -126,10 +126,11 @@ class ModelApiService @Inject constructor(
             check(!isLegacyHuliGatewayHost(baseUrl)) { "该供应商地址已停用" }
             // 免费网关主机（含 userinfo/查询变体）不带 Key、不带鉴权头，
             // 地址收敛到预设原址，URL 内嵌令牌不随请求出去。
-            val freeHost = isFreeGatewayHost(baseUrl)
+            // aiapi 双通道：空 Key 才按免费通道收敛地址/剥鉴权头；
+            // 填 Key（SVIP）走付费通道，Key 与鉴权头原样发送、可调更多模型。
+            val freeHost = isFreeGatewayHost(baseUrl) && apiKey.isBlank() && !hasAuthHeader(customHeaders)
             @Suppress("NAME_SHADOWING") val baseUrl = if (freeHost) FREE_PROVIDER_BASE_URL else baseUrl
-            @Suppress("NAME_SHADOWING") val apiKey = if (freeHost) "" else apiKey
-            val effectiveHeaders = if (freeHost || isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
+            val effectiveHeaders = if (freeHost || pinnedFree) {
                 stripAuthHeaders(customHeaders)
             } else {
                 customHeaders
@@ -283,15 +284,16 @@ class ModelApiService @Inject constructor(
         var capturedHeaders: Map<String, String> = emptyMap()
         var capturedBody = ""
         try {
-            val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl)
+            val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl, apiKey)
             if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
                 error(context.getString(R.string.provider_api_key_required))
             }
             check(!isLegacyHuliGatewayHost(baseUrl)) { "该供应商地址已停用" }
-            val freeHost = isFreeGatewayHost(baseUrl)
+            // aiapi 双通道：空 Key 才按免费通道收敛地址/剥鉴权头；
+            // 填 Key（SVIP）走付费通道，Key 与鉴权头原样发送、可调更多模型。
+            val freeHost = isFreeGatewayHost(baseUrl) && apiKey.isBlank() && !hasAuthHeader(customHeaders)
             @Suppress("NAME_SHADOWING") val baseUrl = if (freeHost) FREE_PROVIDER_BASE_URL else baseUrl
-            @Suppress("NAME_SHADOWING") val apiKey = if (freeHost) "" else apiKey
-            val effectiveHeaders = if (freeHost || isFreeGatewayEndpoint(vendorProfileId, baseUrl)) {
+            val effectiveHeaders = if (freeHost || pinnedFree) {
                 stripAuthHeaders(customHeaders)
             } else {
                 customHeaders

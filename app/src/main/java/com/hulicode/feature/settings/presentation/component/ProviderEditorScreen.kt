@@ -91,7 +91,6 @@ import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfiles
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.core.net.ProxyConfig
-import com.hulicode.feature.agent.domain.provider.model.freeGatewayPaidKeyWarningNeeded
 import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayEditorEndpoint
 import com.hulicode.feature.agent.domain.provider.model.mergeModelMetadata
 import com.hulicode.feature.agent.domain.provider.model.modelMetadataKey
@@ -398,40 +397,22 @@ fun ProviderEditorScreen(
                             value = editorState.baseUrl,
                             onValueChange = { editorState.baseUrl = it }
                         )
-                        // 按实际发送路径判定：免费档案改自备端点不误报，
-                        // 自定义档案直填免费网关 + Key 不漏报（见纯函数）。
+                        // aiapi 双通道：空 Key 走免费模型，填 Key（SVIP 等）
+                        // 走付费通道可调更多模型，不警告、不拦截。
                         if (isFreeGatewayEditorEndpoint(
                                 editorState.vendorProfileId, editorState.baseUrl
-                            ) || freeGatewayPaidKeyWarningNeeded(
-                                vendorProfileId = editorState.vendorProfileId,
-                                baseUrl = editorState.baseUrl,
-                                multiKeyEnabled = editorState.multiKeyEnabled,
-                                apiKey = editorState.apiKey,
-                                apiKeys = editorState.apiKeys.toList(),
-                                customHeaders = editorState.customHeaders
-                                    .filter { it.first.isNotBlank() }.toMap()
                             )
                         ) {
-                            val hasEnteredKey = freeGatewayPaidKeyWarningNeeded(
-                                vendorProfileId = editorState.vendorProfileId,
-                                baseUrl = editorState.baseUrl,
-                                multiKeyEnabled = editorState.multiKeyEnabled,
-                                apiKey = editorState.apiKey,
-                                apiKeys = editorState.apiKeys.toList(),
-                                customHeaders = editorState.customHeaders
-                                    .filter { it.first.isNotBlank() }.toMap()
-                            )
+                            val hasEnteredKey = editorState.apiKey.isNotBlank() ||
+                                (editorState.multiKeyEnabled &&
+                                    editorState.apiKeys.any { it.value.isNotBlank() })
                             Text(
                                 text = stringResource(
-                                    if (hasEnteredKey) R.string.provider_free_paid_key_warning
+                                    if (hasEnteredKey) R.string.provider_paid_key_gateway_hint
                                     else R.string.provider_free_no_key_needed
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (hasEnteredKey) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
                             )
                         }
