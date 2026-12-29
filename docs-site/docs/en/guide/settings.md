@@ -1,6 +1,6 @@
 # Settings Overview
 
-Can't find a switch? Start here: the Settings home is arranged in six groups, and the tables below map every entry to its documentation. You can also use the **search box** at the top of the Settings home to search section names and individual options (e.g. "super island", "fluid cloud", "send while running", "push", "proxy", "container") — tapping a result jumps to that page and highlights the row; settings pages contributed by plugins appear in search too.
+Can't find a switch? Start here: the Settings home is arranged in six groups, and the tables below map every entry to its documentation. The top of Settings home is the **search box** directly (the "Sign-in account / Not yet available" card is gone, and searching for it no longer shows a placeholder); use it to search section names and individual options (e.g. "super island", "fluid cloud", "send while running", "push", "proxy", "container") — tapping a result jumps to that page and highlights the row; settings pages contributed by plugins appear in search too.
 
 ## General
 
@@ -43,7 +43,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | Entry | What it controls | Docs |
 | --- | --- | --- |
 | Tool Authorization | Authorization rules, disabling safety interception, per-tool switches (tool management) | [Tool Authorization](/en/guide/permissions), [Tool Catalog](/en/guide/tools) |
-| App Permissions | Install unknown apps, storage, battery optimization, autostart, overlay, Shizuku, accessibility, Root | [App Permissions](/en/guide/app-permissions) |
+| App Permissions | Install unknown apps, storage, battery optimization, autostart, overlay, Shizuku, accessibility (with auto-recovery), wireless-debug self-connect, Root | [App Permissions](/en/guide/app-permissions) |
 | Background Running | Keepalive, keep screen on, completion / live / approval notifications | [Background Running](/en/guide/background-run) |
 | Push Notifications | WeCom, DingTalk, Feishu, Webhook and SMTP email push | [Push Notifications](/en/guide/push-notifications) |
 
@@ -79,6 +79,6 @@ All configurable options can be read and written by the AI through the built-in 
 
 ## Overview notes
 
-- The free model needs no sign-up or sign-in and there is no account quota; the sign-in entry currently shows "Not yet available" (see [Free Vendors](/en/guide/free-providers)).
+- The free model needs no sign-up or sign-in and there is no account quota; Settings home has no sign-in card, and entering a paid (e.g. SVIP) key on the same gateway uses the paid channel with more models (see [Free Vendors](/en/guide/free-providers)).
 - Appearance includes navigation bar style (Default / iOS Liquid Glass / MIUI); Preferences include Goal Pro, run/token budgets, SFTP channel limit, InstaBox keepalive, sidebar defaults, sendFile limit, auto-remove invalid models, etc.
 - Settings search covers all sections, groups and in-page options (including provider/model names, backup export categories such as appearance assets/model parameters, and sheet items such as terminal cursor style and background opacity), supports multi-word and full-width input plus pinyin/initials for Chinese section names (e.g. chaojidao or cjd for Super Island) and option values (e.g. socks5, beta), ranks results by relevance without truncating the list; editor settings are still opened from inside the code editor.

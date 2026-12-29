@@ -14,6 +14,7 @@
 - **1.13.0**：[会话目标](/guide/goal)、[GitHub 快速登录](/guide/git#凭据与署名)、[聊天中的任务折叠](/guide/chat#查看执行过程与改动)。
 - **1.14.0**：[插件](/guide/plugins)（预览）和[聊天右侧消息导航条](/guide/chat#右侧消息导航条)。
 - **1.21.2 - 1.21.8**：[AI 群聊](/guide/group-chat)与消息桥接群聊、群公告/群文件与指挥官监督、[软件控制技能](/guide/skills#内置软件控制技能)、[消息推送](/guide/push-notifications)，以及[网络代理](/guide/proxy#github-下载加速镜像)里的 GitHub 自动测速镜像。
+- **1.22.3 预发布**：[免费模型与 SVIP 双通道](/guide/free-providers)、[无障碍自动恢复与无线调试自连](/guide/app-permissions)、[远程 SSH 凭证自动注入与局域网 MCP 直连](/guide/remote-ssh)、长对话历史上滑补载与抽屉键盘固定（见[聊天界面](/guide/chat)）、液态玻璃/MIUI 线条透字修复（见[外观与语言](/guide/appearance)）、设置首页去掉登录卡片。
 - **1.22.2**：[深度思考设置与辅助判定](/guide/general#深度思考设置与防循环)（检测默认关闭）、[目标 Pro 模式](/guide/goal#pro-模式)、[工具管理](/guide/permissions)、[技能标签注入](/guide/skills#技能标签注入)、[Git 按会话绑定仓库与多平台凭证](/guide/git)、运行中发送默认排队、[凭证入口与一键授权](/guide/git#凭据与署名)、[备份勾选凭证](/guide/backup)、[超级岛入口与小狐狸悬浮窗](/guide/super-island)、[项目级 MCP 信任](/guide/mcp)。
 :::
 

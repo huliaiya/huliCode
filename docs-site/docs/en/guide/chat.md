@@ -34,7 +34,9 @@ If the AI asks a question above the input box, pick an option or fill in "Other"
 ::: details Copying messages, rollback and long replies
 Next to messages you sent you can copy, roll back, or open more actions. If you dislike a change, go back via [Checkpoints and Undo](/en/guide/checkpoint). AI reply actions only appear under the last reply of the latest normally-finished round.
 
-Tool and thinking cards can be expanded or collapsed any time; manual choices are kept. When thinking or a reply gets very long, streaming refresh automatically slows its cadence to keep the input box and keyboard smooth; nothing is lost and the full text shows when it finishes. In old conversations, scrolling to the top loads earlier history.
+Tool and thinking cards can be expanded or collapsed any time; manual choices are kept. When thinking or a reply gets very long, streaming refresh automatically slows its cadence to keep the input box and keyboard smooth; nothing is lost and the full text shows when it finishes.
+
+**Browsing history**: keep scrolling up in a long conversation; reaching the top automatically loads earlier records (up to 900 messages loaded at once; for even longer sessions, combine with the right-edge message navigator). Load-more requests queue and retry instead of getting stuck at the top. If collapsed content does not fill a screen, pages auto-load until it scrolls. Scrolling up during streaming never yanks you back to the bottom; follow resumes only once you return to the very bottom (same in group chat). In the left session drawer, opening the keyboard for search no longer lifts the bottom "AI Group Chat / Browser / Settings" menu — it stays fixed at the screen bottom and the list height is unchanged.
 :::
 
 ### Usage and Duration Under Replies
