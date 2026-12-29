@@ -80,7 +80,8 @@ class TerminalKeepaliveService : Service() {
         serviceScope.launch {
             while (true) {
                 kotlinx.coroutines.delay(HEARTBEAT_INTERVAL_MS)
-                if (!sessionOwners.isEmpty) ensureForeground()
+                // 轻量 owner（无障碍）不持锁，无需心跳续期。
+                if (sessionOwners.snapshot().any { it !in LIGHTWEIGHT_OWNERS }) ensureForeground()
             }
         }
         // 进程被系统回收后 START_STICKY 重建：persistent 是内存态会丢失。
@@ -146,7 +147,11 @@ class TerminalKeepaliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (taskRemoved || isTaskRemovedSuppressed(this)) {
+        // 无障碍保活例外：用户已在系统设置开启无障碍并要求退后台不被关，
+        // 划掉任务的抑制不得挡它（否则小米等厂商划掉即杀进程并关无障碍开关）。
+        val isAccessibilityAction = intent?.getStringExtra(EXTRA_OWNER) == OWNER_ACCESSIBILITY &&
+            (intent?.action == ACTION_START_SESSION || intent?.action == ACTION_STOP_SESSION)
+        if ((taskRemoved || isTaskRemovedSuppressed(this)) && !isAccessibilityAction) {
             // 划掉任务后任何拉起（看门狗 startSession、START_STICKY 重建、
             // Worker/初始化恢复）一律拒绝且不粘性重启，用户前台打开 app 后才恢复。
             stopForegroundAndSelf()
@@ -220,11 +225,13 @@ class TerminalKeepaliveService : Service() {
      * ForegroundServiceDidNotStartInTimeException 直接杀进程；所以尚未进前台时失败必须立刻停掉服务。
      */
     private fun ensureForeground() {
+        // 轻量 owner（无障碍）不算后台会话，通知文案不报会话数。
+        val activeCount = sessionOwners.snapshot().count { it !in LIGHTWEIGHT_OWNERS }
         val text = when {
-            sessionCount > 0 && persistent ->
-                getString(R.string.notification_keepalive_persistent_sessions, sessionCount)
-            sessionCount > 0 ->
-                getString(R.string.notification_keepalive_running_sessions, sessionCount)
+            activeCount > 0 && persistent ->
+                getString(R.string.notification_keepalive_persistent_sessions, activeCount)
+            activeCount > 0 ->
+                getString(R.string.notification_keepalive_running_sessions, activeCount)
             else -> getString(R.string.notification_keepalive_enabled)
         }
         val openAppIntent = PendingIntent.getActivity(
@@ -311,7 +318,9 @@ class TerminalKeepaliveService : Service() {
      * 的原有 release 路径保留兜底。
      */
     private fun syncLocks() {
-        if (!sessionOwners.isEmpty) {
+        // 轻量 owner（无障碍保活）只借前台服务防厂商杀进程/关开关，
+        // 不持 Wi-Fi/CPU 锁，避免无障碍开着就 24 小时不休眠耗电。
+        if (sessionOwners.snapshot().any { it !in LIGHTWEIGHT_OWNERS }) {
             acquireWifiLocks()
             acquireWakeLock()
         } else {
@@ -385,6 +394,9 @@ class TerminalKeepaliveService : Service() {
         private const val OWNER_LEGACY = "legacy"
         const val OWNER_TERMINAL = "terminal-background"
         const val OWNER_SSH = "ssh"
+        /** 无障碍保活 owner：轻量档，只保前台服务不持双锁，划掉任务不撤。 */
+        const val OWNER_ACCESSIBILITY = "accessibility"
+        private val LIGHTWEIGHT_OWNERS = setOf(OWNER_ACCESSIBILITY)
 
         @Volatile
         private var startRequested = false
@@ -448,8 +460,9 @@ class TerminalKeepaliveService : Service() {
          * 同一 owner 的 start/stop 须用单调递增的 generation，stop 大于其 start。
          */
         fun startSession(context: Context, owner: String, generation: Long? = null): Boolean {
-            // 划掉抑制期看门狗不得拉回服务（agent 侧 RunKeepalive 同样经此入口被挡）。
-            if (isTaskRemovedSuppressed(context)) return false
+            // 划掉抑制期看门狗不得拉回服务（agent 侧 RunKeepalive 同样经此入口被挡）；
+            // 无障碍保活例外，见 onStartCommand。
+            if (owner != OWNER_ACCESSIBILITY && isTaskRemovedSuppressed(context)) return false
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_START_SESSION
                 putExtra(EXTRA_OWNER, owner)

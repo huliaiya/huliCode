@@ -222,6 +222,10 @@ internal fun AppPermissionsSection(
                             R.string.settings_permission_accessibility_dropped_desc
                         accessibilityStatus.state == AccessibilityState.ENABLED_NOT_CONNECTED ->
                             R.string.settings_permission_accessibility_rebinding_desc
+                        accessibilityStatus.state == AccessibilityState.CONNECTED && !batteryExempt ->
+                            // 已连接保活中但电池优化未豁免：厂商清理仍可能
+                            // 杀进程关开关，明确引导补齐这一步。
+                            R.string.settings_permission_accessibility_keepalive_desc
                         accessibilityStatus.state == AccessibilityState.CONNECTED ->
                             R.string.settings_permission_accessibility_connected_desc
                         else -> R.string.settings_permission_accessibility_desc

@@ -48,7 +48,11 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // 节流心跳：校准连接状态并补登保活 owner，防前台服务被厂商
+        // 回收后无障碍裸奔、退后台被清理关开关。
+        manager.onServiceEvent()
+    }
 
     override fun onInterrupt() = Unit
 

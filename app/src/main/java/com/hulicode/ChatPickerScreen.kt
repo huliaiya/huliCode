@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +42,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.ContentWidth
+import com.hulicode.core.ui.GlobalPrimaryButton
 import com.hulicode.core.ui.globalCardCornerDp
 import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.settingsPageBackground
@@ -141,7 +141,7 @@ internal fun ChatPickerScreen(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                Button(onClick = onNewSession) {
+                GlobalPrimaryButton(onClick = onNewSession) {
                     Icon(
                         FeatherIcons.Plus,
                         contentDescription = null,

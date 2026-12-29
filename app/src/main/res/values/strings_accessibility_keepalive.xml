@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_permission_accessibility_keepalive_desc">已连接并保活中。还差一步防掉线：点上方「忽略电池优化」设为无限制，并开启自启动，退后台/划掉任务时系统更不易关掉无障碍</string>
+</resources>

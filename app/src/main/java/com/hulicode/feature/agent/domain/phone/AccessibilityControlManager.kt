@@ -14,11 +14,13 @@ import android.view.accessibility.AccessibilityManager
 import androidx.core.app.NotificationCompat
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.asStateFlow
 
 /** 无障碍节点选择条件；至少提供一项匹配条件。 */
@@ -47,6 +49,13 @@ data class PhoneUiSelector(
  * - 开关已开但实例未连接（进程被杀、刚开机）时不误报未授权：系统会自动重绑服务，
  *   等待即可，无需用户重新授权。
  * 应用无法自行开启无障碍（系统强制用户手动授权），这里只检测与引导，不绕过系统授权。
+ *
+ * 保活（退后台/划掉任务不被关）：服务连接（或开关已开待重绑）期间向
+ * [TerminalKeepaliveService] 登记轻量 owner，借前台服务防厂商清理杀进程
+ * ——小米/HyperOS 等划掉任务会杀进程并顺手关掉无障碍开关，这是「关闭
+ * 软件退后台后无障碍被关闭」的主因。轻量 owner 不持 Wi-Fi/CPU 锁，
+ * 不额外耗电；开关被关/服务断开时摘除。工具调用时开关已开但实例未
+ * 连接（系统重绑中）先等待重绑再执行，不再直接报不可用。
  */
 @Singleton
 class AccessibilityControlManager @Inject constructor(
@@ -64,6 +73,9 @@ class AccessibilityControlManager @Inject constructor(
     @Volatile
     private var service: PhoneControlAccessibilityService? = null
 
+    @Volatile
+    private var lastEventRefreshAtMs: Long = 0L
+
     private val stateChangeListener = AccessibilityManager.AccessibilityStateChangeListener {
         refresh()
     }
@@ -78,6 +90,11 @@ class AccessibilityControlManager @Inject constructor(
 
     fun attach(service: PhoneControlAccessibilityService) {
         this.service = service
+        // 连接即登记保活 owner：退后台/划掉任务时前台服务保留，
+        // 厂商清理不易杀进程关开关。
+        TerminalKeepaliveService.startSession(
+            context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
+        )
         prefs.edit()
             .putBoolean(KEY_WAS_ENABLED, true)
             .putLong(KEY_LAST_CONNECTED_AT, System.currentTimeMillis())
@@ -88,6 +105,11 @@ class AccessibilityControlManager @Inject constructor(
 
     fun detach(service: PhoneControlAccessibilityService) {
         if (this.service === service) this.service = null
+        // 断开多为开关被关/系统解绑：摘除保活 owner，不再占前台通知。
+        // 若开关仍开（重绑中），refresh 会重新登记。
+        TerminalKeepaliveService.stopSession(
+            context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
+        )
         FileLogger.w(TAG, "无障碍服务已断开（开关状态以系统设置为准）")
         refresh()
     }
@@ -114,6 +136,14 @@ class AccessibilityControlManager @Inject constructor(
             lastConnectedAtMs = prefs.getLong(KEY_LAST_CONNECTED_AT, 0L)
         )
         _enabled.value = state != AccessibilityState.DISABLED
+        if (state != AccessibilityState.DISABLED) {
+            // 开关已开（含待重绑）就保活：进程活着系统重绑才快，
+            // 退后台也不易被厂商清理。后台启动前台服务被拒时静默，
+            // 下次前台/连接时再登记。
+            TerminalKeepaliveService.startSession(
+                context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
+            )
+        }
         if (dropped) maybeNotifyDropped()
     }
 
@@ -184,10 +214,25 @@ class AccessibilityControlManager @Inject constructor(
         }
     }
 
-    private fun requireService(): PhoneControlAccessibilityService {
+    /**
+     * 取已连接服务；开关已开但实例未连接（进程被杀后系统重绑中、刚开机）
+     * 时等待重绑最多 [REBIND_WAIT_MS] 再判定。此前直接抛「重连中」，
+     * 正是「开启了有时候用不了」：开关开着、等几秒就能用却被报失败。
+     */
+    private suspend fun requireService(): PhoneControlAccessibilityService {
         service?.let { return it }
         refresh()
-        return service ?: throw IllegalStateException(
+        if (_status.value.state == AccessibilityState.ENABLED_NOT_CONNECTED) {
+            val deadline = System.currentTimeMillis() + REBIND_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                delay(REBIND_POLL_MS)
+                service?.let { return it }
+                refresh()
+                if (_status.value.state == AccessibilityState.DISABLED) break
+            }
+            service?.let { return it }
+        }
+        throw IllegalStateException(
             context.getString(
                 if (_status.value.state == AccessibilityState.ENABLED_NOT_CONNECTED) {
                     R.string.tool_phone_control_rebinding
@@ -196,6 +241,14 @@ class AccessibilityControlManager @Inject constructor(
                 }
             )
         )
+    }
+
+    /** 无障碍事件心跳（节流）：状态/保活登记定期校准，防前台服务被厂商回收后无人补登。 */
+    fun onServiceEvent() {
+        val now = System.currentTimeMillis()
+        if (now - lastEventRefreshAtMs < EVENT_REFRESH_INTERVAL_MS) return
+        lastEventRefreshAtMs = now
+        refresh()
     }
 
     suspend fun dumpUi(maxNodes: Int): String = requireService().dumpUi(maxNodes)
@@ -221,6 +274,9 @@ class AccessibilityControlManager @Inject constructor(
         const val KEY_WAS_ENABLED = "was_enabled"
         const val KEY_LAST_CONNECTED_AT = "last_connected_at"
         const val KEY_LAST_DROP_PROMPT_AT = "last_drop_prompt_at"
+        const val REBIND_WAIT_MS = 8_000L
+        const val REBIND_POLL_MS = 300L
+        const val EVENT_REFRESH_INTERVAL_MS = 30_000L
         const val CHANNEL_ID = "accessibility_drop"
         const val NOTIFICATION_ID = 0xACCE55
     }

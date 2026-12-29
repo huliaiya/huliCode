@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_permission_accessibility_keepalive_desc">Connected and kept alive. One more step against dropouts: set Battery optimization above to unrestricted and enable autostart, so the system is less likely to turn accessibility off when the app leaves the foreground</string>
+</resources>

@@ -2,12 +2,22 @@ package com.hulicode.core.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,12 +66,14 @@ fun Modifier.liquidGlassSurface(
     tintAlpha: Float = 0.25f,
     lensScale: Float = 1f,
     alphaScale: Float = 1f,
-    strongRefraction: Boolean = true
+    strongRefraction: Boolean = true,
+    tintColor: Color? = null
 ): Modifier {
     val backdrop = LocalGlassBackdrop.current
     val light = MaterialTheme.colorScheme.background.luminance() >= 0.5f
-    val tint = if (light) Color.White.copy(alpha = tintAlpha * alphaScale)
-    else Color.Black.copy(alpha = tintAlpha * alphaScale)
+    val tint = tintColor?.copy(alpha = tintAlpha * alphaScale)
+        ?: if (light) Color.White.copy(alpha = tintAlpha * alphaScale)
+        else Color.Black.copy(alpha = tintAlpha * alphaScale)
     // alphaScale 是导航透明度：必须作用于整个折射面，只乘 tint 时采样层仍不透明、滑块像没用。
     val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.25f, 1f) } else Modifier
     // Kyant lens 只支持 CornerBasedShape，非此类 shape 传入会在绘制期抛
@@ -103,7 +115,7 @@ fun Modifier.liquidGlassSurface(
         // 此前深色只给白 15% 左右，下层文字直接透上来。
         clip(shape)
             .background(
-                MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+                (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
                     alpha = ((tintAlpha + 0.62f) * alphaScale).coerceIn(0.25f, 0.96f)
                 )
             )
@@ -147,3 +159,55 @@ fun Modifier.globalCardSurface(shape: Shape, defaultColor: Color): Modifier {
 @Composable
 fun globalCardCornerDp(defaultDp: Float): Float =
     if (com.hulicode.core.theme.LocalMiuiGlobal.current) 16f else defaultDp
+
+/**
+ * 全局主按钮：页面级主操作（新建对话等）统一走这里，不要再裸用 Material3
+ * Button——裸 Button 恒 primary 实心蓝，开全局液态玻璃时整页玻璃唯独它
+ * 一块实心蓝（rc.12 对话页右上角「新建对话」）。
+ * - 全局液态玻璃：采样背景真折射 + 高光，primary 低透明 tint 提亮，
+ *   文字用 onSurface（玻璃面明暗随背景，onPrimary 白字在浅色玻璃上看不清）；
+ * - 全局 MIUI：照 compose-miuix-ui/miuix Button——primary 实心面、白字、
+ *   16dp 圆角（miuix ButtonDefaults.CornerRadius），不用胶囊；
+ * - 两者都关：原 Material 主按钮观感（primary 实心胶囊 + onPrimary）。
+ * 两开关互斥，异常双开时 MIUI 优先，与卡片/导航口径一致。
+ */
+@Composable
+fun GlobalPrimaryButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit
+) {
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
+    val shape = if (miui) RoundedCornerShape(16.dp) else RoundedCornerShape(50)
+    val primary = MaterialTheme.colorScheme.primary
+    val surface = when {
+        miui -> Modifier.clip(shape).background(primary)
+        glass -> Modifier.liquidGlassSurface(
+            shape,
+            tintAlpha = 0.30f,
+            strongRefraction = true,
+            tintColor = primary
+        )
+        else -> Modifier.clip(shape).background(primary)
+    }
+    val contentColor = if (!miui && glass) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        MaterialTheme.colorScheme.onPrimary
+    }
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+        Row(
+            modifier = modifier
+                .then(surface)
+                .alpha(if (enabled) 1f else 0.5f)
+                .clickable(enabled = enabled, onClick = onClick)
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+    }
+}
