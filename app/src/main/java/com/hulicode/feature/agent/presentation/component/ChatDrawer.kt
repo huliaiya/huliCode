@@ -52,6 +52,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.SegmentedTabs
 import com.hulicode.core.ui.drawerContainerColor
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.liquidGlassSurface
 import com.hulicode.core.ui.SelectionActionDangerButton
 import com.hulicode.core.ui.rememberImeBottomInset
@@ -249,10 +250,15 @@ fun ChatDrawerContent(
                 ) {
                     // 抽屉直角轮廓用 0 圆角 RoundedCornerShape：RectangleShape
                     // 不是 CornerBasedShape，传给 Kyant lens 会崩（rc.9 真机）。
+                    // 高不透明主题磨砂 tint + 折射：此前白 tint 0.30~0.55
+                    // 叠半透明容器是半透明白雾，下层对话文字透上来重叠；
+                    // 容器已抬 0.94（drawerContainerColor），面层再用主题
+                    // surfaceContainerHigh 高 tint 保不透字、边缘仍折射。
                     Modifier.liquidGlassSurface(
                         RoundedCornerShape(0.dp),
-                        tintAlpha = 0.30f + 0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
-                        strongRefraction = false
+                        tintAlpha = 0.55f + 0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        strongRefraction = false,
+                        tintColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     )
                 } else {
                     Modifier.background(settingsPageBackground())
@@ -292,9 +298,12 @@ fun ChatDrawerContent(
                     Surface(
                         onClick = onOpenWorkspaceSelector,
                         shape = RoundedCornerShape(Radius.mdLarge),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = Color.Transparent,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(40.dp)
+                        modifier = Modifier.size(40.dp).globalCardSurface(
+                            RoundedCornerShape(Radius.mdLarge),
+                            MaterialTheme.colorScheme.surfaceVariant
+                        )
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -308,9 +317,13 @@ fun ChatDrawerContent(
                 Surface(
                     onClick = { onWorkspaceDialog(WorkspaceSidebarDialog.Add) },
                     shape = RoundedCornerShape(Radius.mdLarge),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(40.dp)
+                    modifier = Modifier.size(40.dp).globalCardSurface(
+                        RoundedCornerShape(Radius.mdLarge),
+                        MaterialTheme.colorScheme.primaryContainer,
+                        tintColor = MaterialTheme.colorScheme.primary
+                    )
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(FeatherIcons.Plus, stringResource(R.string.workspace_add), modifier = Modifier.size(20.dp))

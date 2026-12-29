@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.feature.agent.domain.model.ChatSession
 import compose.icons.FeatherIcons
 
@@ -62,7 +63,16 @@ fun ChatSessionRow(
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(if (pinned) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            .then(
+                // 置顶会话卡接入 globalCardSurface：全局液态玻璃折射 +
+                // primary tint（不再浅蓝实心），全局 MIUI 中性灰面，
+                // 都关时原 primaryContainer。非置顶行保持透明。
+                if (pinned) Modifier.globalCardSurface(
+                    RoundedCornerShape(10.dp),
+                    MaterialTheme.colorScheme.primaryContainer,
+                    tintColor = MaterialTheme.colorScheme.primary
+                ) else Modifier
+            )
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick

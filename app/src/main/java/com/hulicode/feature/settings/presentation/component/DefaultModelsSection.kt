@@ -438,7 +438,10 @@ internal fun ModelSelectionSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         sheetGesturesEnabled = true,
-        containerColor = settingsPageBackground()
+        containerColor = settingsPageBackground(),
+        // 对话内切换模型弹层跟随全局材质：液态玻璃磨砂+高光描边 /
+        // 全局 MIUI miuix 面，不再恒实心页面底色。
+        globalMaterialSheet = true
     ) {
         Column(
             modifier = Modifier
@@ -476,7 +479,7 @@ internal fun ModelSelectionSheet(
             )
 
             if (activeProviders.isEmpty()) {
-                SettingsGroup {
+                SettingsGroup(frostedOverlay = true) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -538,7 +541,7 @@ internal fun ModelSelectionSheet(
                             )
                             is ModelSheetEntry.Model -> {
                                 val testKey = modelMetadataKey(entry.provider.id, entry.model)
-                                LazyGroupItem {
+                                LazyGroupItem(frostedOverlay = true) {
                                     ModelSelectionRow(
                                         model = entry.model,
                                         selected = entry.provider.id == currentProviderId && entry.model == currentModel,
@@ -658,11 +661,13 @@ private fun ModelTag(
     isHighlight: Boolean = false,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
-    val backgroundColor = if (isHighlight) {
+    val glassGlobal = com.hulicode.core.theme.LocalLiquidGlassGlobal.current &&
+        !com.hulicode.core.theme.LocalMiuiGlobal.current
+    val backgroundColor = (if (isHighlight) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.surfaceVariant
-    }
+    }).let { if (glassGlobal) it.copy(alpha = 0.55f) else it }
     val textColor = if (isHighlight) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {

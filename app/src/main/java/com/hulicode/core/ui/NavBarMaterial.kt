@@ -190,7 +190,9 @@ fun drawerContainerColor(): Color {
     }
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
         MaterialTheme.colorScheme.background.alpha < 1f
-    return MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (glass) 0.78f else 1f)
+    // 0.78 时下层对话文字透过抽屉与会话列表重叠（真机截图）；抬到与
+    // 弹出菜单玻璃一致的 0.94 高不透明磨砂，折射只在抽屉面层做。
+    return MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (glass) 0.94f else 1f)
 }
 
 /** 弹层（Dialog/BottomSheet/默认菜单）兜底面色：永远不透明，不透字。 */

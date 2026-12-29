@@ -67,7 +67,10 @@ fun Modifier.liquidGlassSurface(
     lensScale: Float = 1f,
     alphaScale: Float = 1f,
     strongRefraction: Boolean = true,
-    tintColor: Color? = null
+    tintColor: Color? = null,
+    // 弹层内磨砂档：容器本身已高不透明（0.94）兜底不透字，卡面可更透
+    // 露出弹层磨砂底 + 高光描边，而不是 0.68~0.88 的近实心白面。
+    frostedOverlay: Boolean = false
 ): Modifier {
     val backdrop = LocalGlassBackdrop.current
     val light = MaterialTheme.colorScheme.background.luminance() >= 0.5f
@@ -116,7 +119,8 @@ fun Modifier.liquidGlassSurface(
         clip(shape)
             .background(
                 (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
-                    alpha = ((tintAlpha + 0.62f) * alphaScale).coerceIn(0.25f, 0.96f)
+                    alpha = ((tintAlpha + if (frostedOverlay) 0.34f else 0.62f) * alphaScale)
+                        .coerceIn(0.25f, 0.96f)
                 )
             )
             .border(1.dp, navBarGlassBorderBrush(light), shape)
@@ -134,7 +138,12 @@ fun Modifier.liquidGlassSurface(
  * 两开关互斥（仓库层保证），异常双开时 MIUI 优先，与主题层一致。
  */
 @Composable
-fun Modifier.globalCardSurface(shape: Shape, defaultColor: Color): Modifier {
+fun Modifier.globalCardSurface(
+    shape: Shape,
+    defaultColor: Color,
+    tintColor: Color? = null,
+    frostedOverlay: Boolean = false
+): Modifier {
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
     return when {
@@ -145,11 +154,18 @@ fun Modifier.globalCardSurface(shape: Shape, defaultColor: Color): Modifier {
             ambientColor = Color.Black.copy(alpha = 0.05f),
             spotColor = Color.Black.copy(alpha = 0.05f)
         ).clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f))
+            // 带 tint 的卡（置顶会话等）在 MIUI 下用中性灰 secondaryContainer
+            // 区分，不叠主题色微染，照 miuix 选中 pill 口径。
+            .background(
+                (if (tintColor != null) MaterialTheme.colorScheme.secondaryContainer
+                else MaterialTheme.colorScheme.surfaceContainer).copy(alpha = 1f)
+            )
         glass -> liquidGlassSurface(
             shape,
             tintAlpha = 0.06f + 0.20f * com.hulicode.core.theme.LocalCardAlpha.current,
-            strongRefraction = false
+            strongRefraction = false,
+            tintColor = tintColor,
+            frostedOverlay = frostedOverlay
         )
         else -> clip(shape).background(defaultColor)
     }

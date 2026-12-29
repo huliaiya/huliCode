@@ -121,6 +121,7 @@ internal fun SettingsGroupHeader(text: String) {
 @Composable
 internal fun SettingsGroup(
     modifier: Modifier = Modifier,
+    frostedOverlay: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val corner = globalCardCornerDp(com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
@@ -131,7 +132,8 @@ internal fun SettingsGroup(
             // 全局液态玻璃真折射低 tint / 全局 MIUI 微染柔影，见 globalCardSurface；
             // 此前 tint 默认 0.70 且无 lens，设置卡是白毛玻璃。
             if (globalMaterial) Modifier.globalCardSurface(
-                RoundedCornerShape(corner), MaterialTheme.semanticColors.cardSurface
+                RoundedCornerShape(corner), MaterialTheme.semanticColors.cardSurface,
+                frostedOverlay = frostedOverlay
             ) else Modifier
         ),
         shape = RoundedCornerShape(corner),
@@ -152,6 +154,7 @@ internal fun SettingsGroup(
 @Composable
 internal fun LazyGroupItem(
     modifier: Modifier = Modifier,
+    frostedOverlay: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val corner = RoundedCornerShape(
@@ -160,7 +163,10 @@ internal fun LazyGroupItem(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .globalCardSurface(corner, MaterialTheme.semanticColors.cardSurface)
+            .globalCardSurface(
+                corner, MaterialTheme.semanticColors.cardSurface,
+                frostedOverlay = frostedOverlay
+            )
     ) {
         content()
     }
@@ -279,10 +285,18 @@ internal fun ModelSearchField(
     iconKey: String? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    // 全局液态玻璃/全局 MIUI 时搜索框走 globalCardSurface（弹层内磨砂档，
+    // 页面内真折射 / miuix 纯色面），不再恒浅灰实心胶囊。
+    val globalMaterial = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+        com.hulicode.core.theme.LocalMiuiGlobal.current
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().then(
+            if (globalMaterial) Modifier.globalCardSurface(
+                RoundedCornerShape(50), containerColor, frostedOverlay = true
+            ) else Modifier
+        ),
         shape = RoundedCornerShape(50),
-        color = containerColor
+        color = if (globalMaterial) Color.Transparent else containerColor
     ) {
         Row(
             // 行高固定：尾部控件（清除按钮的 IconButton 自带 48dp 最小触摸目标）比正文行高更高，

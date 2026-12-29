@@ -1,5 +1,6 @@
 package com.hulicode.core.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -97,8 +99,22 @@ fun AdaptiveModalBottomSheet(
     sheetGesturesEnabled: Boolean = true,
     dialogMaxWidth: Dp = 560.dp,
     alwaysBottom: Boolean = false,
+    // 全局材质弹层（模型选择等）：全局液态玻璃时容器走与弹出菜单玻璃
+    // 一致的高不透明主题磨砂面（0.94）+ 高光描边——独立窗口跨窗口
+    // 采样主窗口 Backdrop 不可靠，不冒充真折射，下层文字不透上来；
+    // 全局 MIUI 时 miuix surfaceContainer 纯色面。都关时原样。
+    globalMaterialSheet: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val miuiGlobal = com.hulicode.core.theme.LocalMiuiGlobal.current
+    val glassGlobal = com.hulicode.core.theme.LocalLiquidGlassGlobal.current &&
+        !miuiGlobal
+    val effectiveContainerColor = when {
+        !globalMaterialSheet -> containerColor
+        miuiGlobal -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
+        glassGlobal -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+        else -> containerColor
+    }
     if (alwaysBottom || isCompactWidth()) {
         val flingFix = rememberSheetFlingFix(sheetState)
         ModalBottomSheet(
@@ -106,7 +122,9 @@ fun AdaptiveModalBottomSheet(
             modifier = modifier,
             sheetState = sheetState,
             shape = shape,
-            containerColor = containerColor.copy(alpha = maxOf(containerColor.alpha, 0.96f)),
+            containerColor = effectiveContainerColor.copy(
+                alpha = maxOf(effectiveContainerColor.alpha, if (globalMaterialSheet && glassGlobal) 0.94f else 0.96f)
+            ),
             contentColor = contentColor,
             tonalElevation = tonalElevation,
             scrimColor = scrimColor,
@@ -121,6 +139,15 @@ fun AdaptiveModalBottomSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (globalMaterialSheet && glassGlobal) Modifier.border(
+                                1.dp,
+                                navBarGlassBorderBrush(
+                                    MaterialTheme.colorScheme.background.luminance() >= 0.5f
+                                ),
+                                shape
+                            ) else Modifier
+                        )
                         .nestedScroll(flingFix)
                 ) {
                     content()
@@ -142,7 +169,9 @@ fun AdaptiveModalBottomSheet(
                 shape = RoundedCornerShape(
                     maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
                 ),
-                color = containerColor.copy(alpha = maxOf(containerColor.alpha, 0.96f)),
+                color = effectiveContainerColor.copy(
+                    alpha = maxOf(effectiveContainerColor.alpha, if (globalMaterialSheet && glassGlobal) 0.94f else 0.96f)
+                ),
                 contentColor = contentColor,
                 tonalElevation = tonalElevation
             ) {
