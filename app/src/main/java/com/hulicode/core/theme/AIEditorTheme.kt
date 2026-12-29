@@ -232,13 +232,14 @@ fun AIEditorTheme(
     // RGB 保留，luminance 深浅判定不受 alpha 影响。
     // 互斥兜底：存储层已保证二选一，主题包等异常双开时 MIUI 优先，玻璃不生效。
     val effectiveGlass = liquidGlassGlobal && !miuiGlobal
-    val pageTransparent = effectiveGlass || hasCustomBackground
+    // MIUI 纯色面不吃自定义背景透明与卡片透明度，否则白卡透字、边缘成线。
+    val pageTransparent = !miuiGlobal && (effectiveGlass || hasCustomBackground)
     val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent, miuiGlobal, darkTheme) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
         // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
         // 乘算而非取更透一档：此前 min(滑块,0.35) 让卡片几乎全透且滑块大半程无效。
         // 默认滑块 0% 透明时玻璃卡约 0.68 磨砂可读，拉到 70% 透明时约 0.20。
-        val a = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f
+        val a = if (miuiGlobal) 1f else if (effectiveGlass) maxOf(cardAlpha.coerceIn(0.3f, 1f) * 0.68f, 0.86f) else cardAlpha.coerceIn(0.3f, 1f)
         if (miuiGlobal) {
             // 全局 MIUI 照 compose-miuix-ui/miuix 的 light/darkColorScheme 中性面：
             // 浅色页面灰底 #F7F7F7（miuix surface）+ 白卡（surfaceContainer），
@@ -274,7 +275,7 @@ fun AIEditorTheme(
     // surfaceContainerHigh + DRAWER_GLASS_ALPHA（玻璃档）/1（其余档），
     // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
-    val cardA = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f
+    val cardA = if (miuiGlobal) 1f else if (effectiveGlass) maxOf(cardAlpha.coerceIn(0.3f, 1f) * 0.68f, 0.86f) else cardAlpha.coerceIn(0.3f, 1f)
     val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA, miuiGlobal, darkTheme) {
         val baseScheme = if (miuiGlobal) {
             // miuix light/darkColorScheme 原色值（Colors.kt）：primary 浅 #3482FF /
@@ -324,15 +325,12 @@ fun AIEditorTheme(
                 baseScheme.background.copy(alpha = 0f)
             } else baseScheme.background,
             surface = baseScheme.surface.copy(
-                alpha = if (effectiveGlass) 0.92f else baseScheme.surface.alpha
+                alpha = if (effectiveGlass) 0.97f else 1f
             ),
             surfaceVariant = baseScheme.surfaceVariant.copy(alpha = cardA),
-            surfaceContainerLowest = baseScheme.surfaceContainerLowest.copy(
-                alpha = maxOf(cardA, 0.94f)
-            ),
-            surfaceContainerLow = baseScheme.surfaceContainerLow.copy(
-                alpha = maxOf(cardA, 0.94f)
-            ),
+            // BottomSheet/Dialog/菜单容器全不透明，0.94 仍透下层文字与边框线。
+            surfaceContainerLowest = baseScheme.surfaceContainerLowest.copy(alpha = 1f),
+            surfaceContainerLow = baseScheme.surfaceContainerLow.copy(alpha = 1f),
             surfaceContainer = baseScheme.surfaceContainer.copy(alpha = 1f),
             surfaceContainerHigh = baseScheme.surfaceContainerHigh.copy(alpha = 1f),
             surfaceContainerHighest = baseScheme.surfaceContainerHighest.copy(alpha = 1f)

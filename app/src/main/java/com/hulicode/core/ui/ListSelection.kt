@@ -233,8 +233,8 @@ fun FloatingSelectionBar(
         val shape = RoundedCornerShape(Radius.lg)
         // 材质跟随导航栏风格：液态玻璃半透明白雾面（与 FloatingTabBar 同参数），
         // MIUI 卡片面 + 主题色浅边框，默认保持卡片面 + subtle 边框。
-        val barStyle = LocalFloatingTabBarStyle.current
-        val barColor = navBarContainerColor(barStyle, MaterialTheme.semanticColors.cardSurface)
+        val barStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
+        val barColor = navBarContainerColor(barStyle, MaterialTheme.semanticColors.cardSurface.copy(alpha = 1f))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -245,9 +245,17 @@ fun FloatingSelectionBar(
                     ambientColor = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.36f),
                     spotColor = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.50f)
                 )
-                .clip(shape)
-                .background(barColor)
-                .navBarBorder(barStyle, shape)
+                .then(
+                    if (barStyle == FloatingTabBarStyle.LIQUID_GLASS) {
+                        Modifier.liquidGlassSurface(
+                            shape, tintAlpha = 0.30f, strongRefraction = false,
+                            highlightAlphaScale = 0.6f
+                        )
+                    } else {
+                        Modifier.clip(shape).background(barColor)
+                            .navBarBorder(barStyle, shape)
+                    }
+                )
                 .padding(horizontal = Spacing.md, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
@@ -293,7 +301,7 @@ fun SelectionActionButton(
     icon: ImageVector? = null
 ) {
     val shape = RoundedCornerShape(Radius.sm)
-    val barStyle = LocalFloatingTabBarStyle.current
+    val barStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     val bgAlpha = if (enabled) 1f else 0.5f
     val contentColor = if (enabled) tint else tint.copy(alpha = 0.45f)
     Surface(
@@ -307,18 +315,15 @@ fun SelectionActionButton(
                 .let { it.copy(alpha = it.alpha * bgAlpha) }
         },
         contentColor = contentColor,
-        border = BorderStroke(
-            1.dp,
-            when (barStyle) {
-                FloatingTabBarStyle.LIQUID_GLASS -> navBarGlassBorderBrush(navBarIsLight())
-                FloatingTabBarStyle.MIUI -> androidx.compose.ui.graphics.SolidColor(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f * bgAlpha)
+        // 外框已有一层边缘，内按钮只在默认档弱描边；玻璃/MIUI 靠 tint/明度差，避免双框。
+        border = if (barStyle == FloatingTabBarStyle.DEFAULT) {
+            BorderStroke(
+                0.5.dp,
+                androidx.compose.ui.graphics.SolidColor(
+                    MaterialTheme.semanticColors.subtleBorder.copy(alpha = 0.6f * bgAlpha)
                 )
-                FloatingTabBarStyle.DEFAULT -> androidx.compose.ui.graphics.SolidColor(
-                    MaterialTheme.semanticColors.subtleBorder.copy(alpha = bgAlpha)
-                )
-            }
-        ),
+            )
+        } else null,
         modifier = modifier.height(36.dp)
     ) {
         Row(

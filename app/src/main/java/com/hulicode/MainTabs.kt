@@ -177,7 +177,7 @@ private fun FloatingCapsuleBottomBar(
                 .width(floatingNavBarWidth(maxWidth))
                 .height(62.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.3f))
                 .shadow(
-                    elevation = 14.dp,
+                    elevation = if (miui) 6.dp else 14.dp,
                     shape = RoundedCornerShape(50),
                     ambientColor = Color.Black.copy(alpha = 0.18f),
                     spotColor = Color.Black.copy(alpha = 0.18f)
@@ -191,9 +191,8 @@ private fun FloatingCapsuleBottomBar(
                     )
                 )
                 .border(
-                    width = if (miui) 1.dp else 0.5.dp,
-                    color = if (miui) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    width = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (miui) 0.55f else 0.6f),
                     shape = RoundedCornerShape(50)
                 )
                 .padding(4.dp)
@@ -211,7 +210,7 @@ private fun FloatingCapsuleBottomBar(
                 val pillColor by animateColorAsState(
                     targetValue = when {
                         !selected -> Color.Transparent
-                        miui -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                        miui -> MaterialTheme.colorScheme.secondaryContainer
                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                     },
                     label = "capsule-tab-pill"

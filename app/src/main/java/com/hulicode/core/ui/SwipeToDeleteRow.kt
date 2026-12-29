@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -85,7 +84,8 @@ fun SwipeToDeleteRow(
     selectable: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val rowBackground = MaterialTheme.semanticColors.cardSurface
+    // 左滑前景必须不透明：语义卡面在玻璃下 alpha 低，未滑开会透出底层红钮。
+    val rowBackground = MaterialTheme.semanticColors.cardSurface.copy(alpha = 1f)
 
     // 多选模式：行首勾选框 + 整行可点即勾选，滑动手势与红色删除按钮整体不参与组合。
     if (selectionMode) {
@@ -128,7 +128,6 @@ fun SwipeToDeleteRow(
     val coroutineScope = rememberCoroutineScope()
     // 不可删除时按钮呈灰色，与可删状态区分
     val buttonBg = if (deleteEnabled) Color(0xFFEF4444) else Color(0xFF9CA3AF)
-    val buttonBorder = if (deleteEnabled) Color(0xFFF87171) else Color(0xFFD1D5DB)
 
     Box(modifier = modifier.fillMaxWidth()) {
         // 底层删除按钮：宽度固定，露出程度/缩放/透明度全部在 graphicsLayer 里按动画值现算。
@@ -152,7 +151,6 @@ fun SwipeToDeleteRow(
                     }
                     .clip(RoundedCornerShape(10.dp))
                     .background(buttonBg)
-                    .border(1.dp, buttonBorder, RoundedCornerShape(10.dp))
                     .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(enabled = deleteEnabled) {
                         coroutineScope.launch {

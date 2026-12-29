@@ -117,7 +117,7 @@ fun SegmentedTabs(
             .then(
                 if (liquid) Modifier.liquidGlassSurface(
                     trackShape, tintAlpha = 0.18f, alphaScale = navAlpha,
-                    strongRefraction = false
+                    strongRefraction = false, highlightAlphaScale = 0.6f
                 )
                 else Modifier.clip(trackShape).background(trackColor)
                     .navBarBorder(style, trackShape)
@@ -158,7 +158,7 @@ fun SegmentedTabs(
                         if (liquid) {
                             Modifier.liquidGlassSurface(
                                 thumbShape, tintAlpha = 0.38f, lensScale = 1.4f,
-                                alphaScale = navAlpha
+                                alphaScale = navAlpha, highlightAlphaScale = 0.55f
                             )
                         } else {
                             Modifier.clip(thumbShape).background(thumbColor)

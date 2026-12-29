@@ -288,10 +288,14 @@ internal fun SettingsRow(
 /** 分组内行间分隔线：左右两端均缩进对齐行内容，末行不显示。 */
 @Composable
 internal fun SettingsDivider() {
+    // 玻璃卡上分隔线只做弱提示，实线会与卡片高光叠成横线；MIUI 保留 miuix 分隔线。
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
     HorizontalDivider(
         modifier = Modifier.padding(horizontal = Spacing.lg),
         thickness = 0.5.dp,
-        color = MaterialTheme.semanticColors.subtleBorder
+        color = MaterialTheme.semanticColors.subtleBorder.copy(
+            alpha = if (glass) 0.40f else 0.75f
+        )
     )
 }
 

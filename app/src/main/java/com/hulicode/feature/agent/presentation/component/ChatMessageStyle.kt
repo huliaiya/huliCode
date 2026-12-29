@@ -95,16 +95,16 @@ internal fun chatUserBubbleTextColor(): Color = MaterialTheme.colorScheme.onPrim
 
 /** 1px 细线：扁平风格里唯一的分组手段。 */
 @Composable
-internal fun chatHairlineColor(): Color = MaterialTheme.colorScheme.outlineVariant
+internal fun chatHairlineColor(): Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
 /** 弱面板底色（工具结果、代码区底）：浅色下接近 `#F9FAFB`。 */
 @Composable
 internal fun chatMutedSurfaceColor(): Color =
-    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = maxOf(MaterialTheme.colorScheme.surfaceVariant.alpha * 0.82f, 0.78f))
 
 /** 内容卡底色（差异/代码卡）：浅色下是白底 + 细线，深色下降一档成为「纸面」。 */
 @Composable
-internal fun chatCardSurfaceColor(): Color = MaterialTheme.colorScheme.surface
+internal fun chatCardSurfaceColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.96f))
 
 /** 横向 1px 细线，占满可用宽度。 */
 @Composable

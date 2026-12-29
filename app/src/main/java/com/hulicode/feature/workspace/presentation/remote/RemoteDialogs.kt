@@ -410,7 +410,6 @@ fun AddRemoteConnectionDialog(
                                 AppExposedDropdownMenu(
                                     expanded = keyExpanded,
                                     onDismissRequest = { keyExpanded = false },
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.surface)
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.remote_key_manual_input)) },
@@ -663,7 +662,6 @@ fun AddRemoteMountDialog(
                         AppExposedDropdownMenu(
                             expanded = connExpanded,
                             onDismissRequest = { connExpanded = false },
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surface)
                         ) {
                             connections.forEach { conn ->
                                 DropdownMenuItem(
@@ -709,7 +707,6 @@ fun AddRemoteMountDialog(
                         AppExposedDropdownMenu(
                             expanded = wsExpanded,
                             onDismissRequest = { wsExpanded = false },
-                            modifier = Modifier.background(MaterialTheme.colorScheme.surface)
                         ) {
                             workspaces.forEach { ws ->
                                 DropdownMenuItem(

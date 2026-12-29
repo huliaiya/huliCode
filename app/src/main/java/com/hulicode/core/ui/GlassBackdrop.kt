@@ -30,7 +30,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -82,7 +81,8 @@ fun Modifier.liquidGlassSurface(
     tintColor: Color? = null,
     // 弹层内磨砂档：容器本身已高不透明（0.94）兜底不透字，卡面可更透
     // 露出弹层磨砂底 + 高光描边，而不是 0.68~0.88 的近实心白面。
-    frostedOverlay: Boolean = false
+    frostedOverlay: Boolean = false,
+    highlightAlphaScale: Float = 1f
 ): Modifier {
     val backdrop = LocalGlassBackdrop.current
     // 键盘弹出/收起动画期间逐帧位移：每张玻璃卡都重跑 blur+lens 着色器
@@ -106,7 +106,8 @@ fun Modifier.liquidGlassSurface(
         ?: if (light) Color.White.copy(alpha = tintAlpha * alphaScale)
         else Color.Black.copy(alpha = tintAlpha * alphaScale)
     // alphaScale 是导航透明度：必须作用于整个折射面，只乘 tint 时采样层仍不透明、滑块像没用。
-    val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.25f, 1f) } else Modifier
+    // graphicsLayer 会连内容一起淡，钳下限保图标/文字可读。
+    val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.65f, 1f) } else Modifier
     // Kyant lens 只支持 CornerBasedShape，非此类 shape 传入会在绘制期抛
     // UnsupportedOperationException（rc.9 抽屉 RectangleShape 真机崩溃）。
     // RectangleShape 归一为 0 圆角（轮廓不变、保留 lens）；其他非
@@ -138,12 +139,16 @@ fun Modifier.liquidGlassSurface(
                 }
             },
             highlight = {
-                if (strongRefraction) Highlight.Default
-                else Highlight.Default.copy(alpha = if (imeAnimating) 0.55f else 0.85f)
+                // 高光只做边缘反光，不再与描边/InnerShadow 三层叠成双框线。
+                val base = if (strongRefraction) 0.85f else if (imeAnimating) 0.40f else 0.55f
+                Highlight.Default.copy(alpha = base * highlightAlphaScale)
             },
-            shadow = { Shadow(alpha = if (imeAnimating) 0.05f else if (strongRefraction) 0.35f else 0.10f) },
+            shadow = { Shadow(alpha = if (imeAnimating) 0.04f else if (strongRefraction) 0.28f else 0.06f) },
             innerShadow = {
-                InnerShadow(radius = if (strongRefraction) 6.dp else 4.dp, alpha = if (strongRefraction) 0.25f else 0.12f)
+                InnerShadow(
+                    radius = if (strongRefraction) 5.dp else 3.dp,
+                    alpha = (if (strongRefraction) 0.18f else 0.07f) * highlightAlphaScale
+                )
             },
             onDrawSurface = { drawRect(if (imeAnimating) tint.copy(alpha = (tint.alpha + 0.08f).coerceAtMost(0.6f)) else tint) }
         ))
@@ -153,11 +158,13 @@ fun Modifier.liquidGlassSurface(
         clip(shape)
             .background(
                 (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
-                    alpha = ((tintAlpha + if (frostedOverlay) 0.62f else 0.62f) * alphaScale)
-                        .coerceIn(0.25f, 0.96f)
+                    // 无 Backdrop 多在弹层/菜单/抽屉：下层是对话文字，
+                    // 0.68~0.88 会透字并露出下层边框成横线，兜底近不透明。
+                    alpha = ((0.88f + tintAlpha * 0.30f) * alphaScale)
+                        .coerceIn(0.88f, 0.98f)
                 )
             )
-            .border(1.dp, navBarGlassBorderBrush(light), shape)
+            .border(0.75.dp, navBarGlassBorderBrush(light), shape)
     }
 }
 
@@ -181,13 +188,9 @@ fun Modifier.globalCardSurface(
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
     return when {
-        miui -> shadow(
-            // miuix Card 无外阴影；只留 1dp 极淡影在自定义背景图上分层。
-            elevation = 1.dp,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = 0.05f),
-            spotColor = Color.Black.copy(alpha = 0.05f)
-        ).clip(shape)
+        // miuix Card 无外阴影无描边，靠明度差分层；阴影轮廓在
+        // 自定义背景/灰底上会成一圈线。
+        miui -> clip(shape)
             // 带 tint 的卡（置顶会话等）在 MIUI 下用中性灰 secondaryContainer
             // 区分，不叠主题色微染，照 miuix 选中 pill 口径。
             .background(

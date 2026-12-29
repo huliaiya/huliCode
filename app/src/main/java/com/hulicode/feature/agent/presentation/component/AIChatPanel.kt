@@ -334,7 +334,7 @@ fun AIChatPanel(
                             // 自定义背景/全局玻璃时消息区加磨砂底保可读，间隙仍露背景、不整页白雾。
                             if (MaterialTheme.colorScheme.background.alpha < 1f) {
                                 Modifier.background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.52f)
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
                                 )
                             } else Modifier
                         )

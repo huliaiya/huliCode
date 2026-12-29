@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.dp
  * tint（0.55~0.80）保可读；MIUI/默认档为 1 全不透明。各处注释只引用
  * 本常量名，不再各写一份数字/口径，避免注释与实现矛盾。
  */
-const val DRAWER_GLASS_ALPHA: Float = 0.94f
+const val DRAWER_GLASS_ALPHA: Float = 0.98f
 
 @Composable
 fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() >= 0.5f
@@ -66,8 +66,8 @@ fun navBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Color
     val base = when (effectiveStyle) {
         FloatingTabBarStyle.LIQUID_GLASS ->
             // 只做低透明提亮，背景图要透出来；0.55 白雾会整块发白。
-            if (light) Color.White.copy(alpha = 0.28f)
-            else Color.Black.copy(alpha = 0.32f)
+            if (light) Color.White.copy(alpha = 0.55f)
+            else Color.Black.copy(alpha = 0.60f)
         // miuix NavigationBar 容器色 = surfaceContainer（浅色白 / 深色 #242424）。
         FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer
         FloatingTabBarStyle.DEFAULT -> defaultColor
@@ -108,15 +108,15 @@ fun navBarSelectedContentColor(): Color =
 fun navBarGlassBorderBrush(light: Boolean): Brush = Brush.verticalGradient(
     if (light) {
         listOf(
-            Color.White.copy(alpha = 0.85f),
-            Color.White.copy(alpha = 0.25f),
-            Color.Black.copy(alpha = 0.10f)
+            Color.White.copy(alpha = 0.55f),
+            Color.White.copy(alpha = 0.16f),
+            Color.Black.copy(alpha = 0.05f)
         )
     } else {
         listOf(
-            Color.White.copy(alpha = 0.38f),
-            Color.White.copy(alpha = 0.10f),
-            Color.Black.copy(alpha = 0.35f)
+            Color.White.copy(alpha = 0.28f),
+            Color.White.copy(alpha = 0.07f),
+            Color.Black.copy(alpha = 0.20f)
         )
     }
 )
@@ -130,13 +130,9 @@ fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
     val light = navBarIsLight()
     val effectiveStyle = effectiveNavBarStyle(style)
     return when (effectiveStyle) {
-        FloatingTabBarStyle.LIQUID_GLASS -> border(1.dp, navBarGlassBorderBrush(light), shape)
-        // miuix 分隔线 dividerLine（浅 #E0E0E0 / 深 #393939），非主题色描边。
-        FloatingTabBarStyle.MIUI -> border(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant,
-            shape
-        )
+        FloatingTabBarStyle.LIQUID_GLASS -> border(0.75.dp, navBarGlassBorderBrush(light), shape)
+        // miuix 导航/分段容器无描边，靠明度差分层；描边会成一圈线。
+        FloatingTabBarStyle.MIUI -> this
         FloatingTabBarStyle.DEFAULT -> border(
             0.5.dp,
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -148,9 +144,8 @@ fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
 /** 选中 pill 描边：仅液态玻璃加高光描边，其余风格无描边。 */
 @Composable
 fun Modifier.navBarPillBorder(style: FloatingTabBarStyle, shape: Shape, selected: Boolean): Modifier {
-    if (!selected || (style != FloatingTabBarStyle.LIQUID_GLASS &&
-            !com.hulicode.core.theme.LocalLiquidGlassGlobal.current)) return this
-    return border(1.dp, navBarGlassBorderBrush(navBarIsLight()), shape)
+    if (!selected || effectiveNavBarStyle(style) != FloatingTabBarStyle.LIQUID_GLASS) return this
+    return border(0.75.dp, navBarGlassBorderBrush(navBarIsLight()), shape)
 }
 
 private fun Color.compositeOver(background: Color): Color {
@@ -176,11 +171,12 @@ fun navBarBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Co
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
     val base = when (effectiveNavBarStyle(style)) {
         FloatingTabBarStyle.LIQUID_GLASS ->
-            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (light) 0.90f else 0.92f)
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f)
         FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
         FloatingTabBarStyle.DEFAULT -> defaultColor.copy(alpha = maxOf(defaultColor.alpha, 0.94f))
     }
-    return if (navAlpha >= 1f) base else base.copy(alpha = base.alpha * navAlpha)
+    // 整宽栏下是代码/网页文字，导航透明度不连带压到透字。
+    return base.copy(alpha = maxOf(base.alpha * navAlpha, 0.88f))
 }
 
 /** 顶栏容器色：跟随三风格（全局液态玻璃强制玻璃档），整宽栏高不透明口径。 */

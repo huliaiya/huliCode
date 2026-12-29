@@ -305,6 +305,8 @@ fun EndModalDrawer(
                             tintAlpha = 0.55f +
                                 0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
                             strongRefraction = false,
+                            // 直角贴屏抽屉高光会画整圈框线，只留弱反光。
+                            highlightAlphaScale = 0.25f,
                             tintColor = MaterialTheme.colorScheme.surfaceContainerHigh
                         )
                     } else {

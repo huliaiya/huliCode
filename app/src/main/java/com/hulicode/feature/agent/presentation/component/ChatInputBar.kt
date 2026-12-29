@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.rememberImeBottomInset
 import com.hulicode.feature.agent.domain.command.SlashCommand
 import com.hulicode.feature.agent.domain.model.AgentMode
@@ -207,7 +208,7 @@ internal fun ChatInputBar(
         val imeInset = rememberImeBottomInset()
         // 滚动弱化：内容区（slash 菜单/排队面板/数据面板/输入框本体）整体淡出到 40%，蒙版渐变保持不透明。
         val contentAlpha by animateFloatAsState(
-            targetValue = if (isScrolling) 0.4f else 1f,
+            targetValue = if (isScrolling) 0.72f else 1f,
             animationSpec = tween(200),
             label = "inputbar-content-alpha"
         )
@@ -231,7 +232,7 @@ internal fun ChatInputBar(
                         Brush.verticalGradient(
                             listOf(
                                 MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
                             ),
                             startY = 0f,
                             endY = maskGradientEndY
@@ -261,12 +262,9 @@ internal fun ChatInputBar(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(Radius.lg))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.98f))
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(Radius.lg)
+                        .globalCardSurface(
+                            RoundedCornerShape(Radius.lg),
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
                         )
                         .padding(horizontal = Spacing.sm, vertical = Spacing.xs)
                 ) {

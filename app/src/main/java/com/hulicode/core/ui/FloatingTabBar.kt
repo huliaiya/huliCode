@@ -153,10 +153,10 @@ private fun StyledFloatingTabBar(
                 .shadow(
                     // miuix NavigationBarDefaults.ShadowElevation=1dp；14dp 浓影是
                     // 悬浮胶囊凭印象加的，MIUI 档收回 1dp 淡影。
-                    elevation = if (miui) 1.dp else 14.dp,
+                    elevation = if (miui) 1.dp else 6.dp,
                     shape = RoundedCornerShape(50),
-                    ambientColor = Color.Black.copy(alpha = if (miui) 0.08f else 0.18f),
-                    spotColor = Color.Black.copy(alpha = if (miui) 0.08f else 0.18f)
+                    ambientColor = Color.Black.copy(alpha = if (miui) 0.08f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (miui) 0.08f else 0.10f)
                 )
                 .clip(RoundedCornerShape(50))
                 .background(navBarContainerColor(style, MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)))
@@ -291,7 +291,7 @@ fun FloatingTabBar(
     }
 
     val contentAlpha by animateFloatAsState(
-        targetValue = if (isScrolling) 0.35f else 1f,
+        targetValue = if (isScrolling) 0.72f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "tabbar-content-alpha"
     )
@@ -340,7 +340,7 @@ fun FloatingTabBar(
                 .width(floatingSubTabBarWidth(maxWidth, items.size))
                 .height(capsuleHeight)
                 .graphicsLayer { alpha = contentAlpha }
-                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false)
+                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false, highlightAlphaScale = 0.6f)
                 .padding(4.dp)
                 // 长按拖动走 Initial pass 共享手势（subNavLongPressDrag）：
                 // 此前 detectDragGesturesAfterLongPress 挂容器 Main pass，
@@ -427,7 +427,8 @@ fun FloatingTabBar(
                             RoundedCornerShape(Radius.pill),
                             tintAlpha = 0.38f,
                             lensScale = 1.4f,
-                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current
+                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current,
+                            highlightAlphaScale = 0.6f
                         )
                 )
             }
@@ -541,7 +542,7 @@ fun FloatingTabBar(
         return
     }
     val contentAlpha by animateFloatAsState(
-        targetValue = if (isScrolling) 0.35f else 1f,
+        targetValue = if (isScrolling) 0.72f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "tabbar-content-alpha"
     )
@@ -592,7 +593,7 @@ fun FloatingTabBar(
                 .width(floatingSubTabBarWidth(maxWidth, items.size))
                 .height(capsuleHeight)
                 .graphicsLayer { alpha = contentAlpha }
-                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false)
+                .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false, highlightAlphaScale = 0.6f)
                 .padding(4.dp)
                 // 同 Pager 版：Initial pass 共享长按拖动手势，子项
                 // clickable 吞不掉，水滴跟手、拖过最近项即切换。
@@ -650,7 +651,8 @@ fun FloatingTabBar(
                             RoundedCornerShape(Radius.pill),
                             tintAlpha = 0.38f,
                             lensScale = 1.4f,
-                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current
+                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current,
+                            highlightAlphaScale = 0.6f
                         )
                 )
             }

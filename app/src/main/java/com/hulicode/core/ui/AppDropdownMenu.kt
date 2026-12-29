@@ -21,7 +21,7 @@ import com.hulicode.core.theme.PopupMenuMaterial
  *
  * - 玻璃（默认）：半透明毛玻璃面 + 1dp 渐变高光描边 + 大圆角。
  *   菜单在独立 Popup 窗口，跨窗口采样主窗口 Backdrop 做真折射/模糊
- *   不可靠（坐标与生命周期），所以用高不透明度（0.94）主题磨砂面：
+ *   不可靠（坐标与生命周期），所以用全不透明主题磨砂面：
  *   下层文字不会透上来与菜单文字重叠（0.88 纯白面在对话顶栏菜单
  *   截图里仍透字，且不跟主题色；全局玻璃曾把 surfaceContainer
  *   压到 0.5 更甚）。
@@ -35,7 +35,8 @@ fun AppDropdownMenu(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    if (LocalPopupMenuMaterial.current == PopupMenuMaterial.GLASS) {
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+    if (!miui && LocalPopupMenuMaterial.current == PopupMenuMaterial.GLASS) {
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
@@ -43,8 +44,8 @@ fun AppDropdownMenu(
             shape = RoundedCornerShape(16.dp),
             containerColor = popupMenuGlassColor(),
             tonalElevation = 0.dp,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, navBarGlassBorderBrush(popupMenuIsLight())),
+            shadowElevation = 4.dp,
+            border = BorderStroke(0.75.dp, navBarGlassBorderBrush(popupMenuIsLight())),
             content = content
         )
     } else {
@@ -68,7 +69,8 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    if (LocalPopupMenuMaterial.current == PopupMenuMaterial.GLASS) {
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+    if (!miui && LocalPopupMenuMaterial.current == PopupMenuMaterial.GLASS) {
         ExposedDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
@@ -76,8 +78,8 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
             shape = RoundedCornerShape(16.dp),
             containerColor = popupMenuGlassColor(),
             tonalElevation = 0.dp,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, navBarGlassBorderBrush(popupMenuIsLight())),
+            shadowElevation = 4.dp,
+            border = BorderStroke(0.75.dp, navBarGlassBorderBrush(popupMenuIsLight())),
             content = content
         )
     } else {
@@ -97,10 +99,10 @@ private fun popupMenuIsLight(): Boolean =
     MaterialTheme.colorScheme.background.luminance() >= 0.5f
 
 /**
- * 玻璃菜单面色：跟主题色的 surfaceContainerHigh 磨砂面，不透明度 0.94。
+ * 玻璃菜单面色：跟主题色的 surfaceContainerHigh 磨砂面，全不透明。
  * 不再用纯白（不跟主题色、0.88 仍透下层对话文字）；alpha 强制抬回，
  * 不吃全局液态玻璃对容器色的任何压低。
  */
 @Composable
 private fun popupMenuGlassColor(): Color =
-    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)

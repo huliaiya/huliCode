@@ -123,7 +123,7 @@ fun AdaptiveModalBottomSheet(
     val compactSheet = alwaysBottom || isCompactWidth()
     val glassBorderModifier = if (globalMaterialSheet && glassGlobal) {
         Modifier.border(
-            1.dp,
+            0.75.dp,
             navBarGlassBorderBrush(
                 MaterialTheme.colorScheme.background.luminance() >= 0.5f
             ),
@@ -145,7 +145,7 @@ fun AdaptiveModalBottomSheet(
                 alpha = maxOf(effectiveContainerColor.alpha, 1f)
             ),
             contentColor = contentColor,
-            tonalElevation = tonalElevation,
+            tonalElevation = 0.dp,
             scrimColor = scrimColor,
             dragHandle = dragHandle,
             contentWindowInsets = contentWindowInsets,

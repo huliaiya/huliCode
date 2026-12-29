@@ -731,7 +731,7 @@ private fun GroupChatConversation(
                 // 此前群聊消息直接压背景图、长回复看不清。
                 if (MaterialTheme.colorScheme.background.alpha < 1f) {
                     Modifier.background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.52f)
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
                     )
                 } else Modifier
             )
@@ -944,7 +944,8 @@ private fun GroupChatMessageRow(
                     Box(
                         modifier = Modifier.globalCardSurface(
                             RoundedCornerShape(globalCardCornerDp(14f).dp),
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.primaryContainer,
+                            tintColor = MaterialTheme.colorScheme.primary
                         )
                     ) {
                         Text(

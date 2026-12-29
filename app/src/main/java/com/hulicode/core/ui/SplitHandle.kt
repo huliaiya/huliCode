@@ -66,7 +66,7 @@ fun VerticalSplitHandle(
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(3.dp)
+                    .width(1.dp)
                     .background(MaterialTheme.colorScheme.primary)
             )
         }

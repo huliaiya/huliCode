@@ -112,7 +112,7 @@ fun AppSwitch(
             modifier = Modifier
                 .offset(x = thumbOffset)
                 .size(20.dp)
-                .shadow(elevation = 2.dp, shape = CircleShape)
+                .shadow(elevation = if (miui) 1.dp else 2.dp, shape = CircleShape)
                 .background(thumbColor, CircleShape)
         )
     }

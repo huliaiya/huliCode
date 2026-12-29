@@ -40,12 +40,36 @@ fun appTextFieldColors(
     focusedContainerColor: Color = if (isLight) MaterialTheme.semanticColors.cardSurface
     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
 ): TextFieldColors {
+    // 全局玻璃/MIUI 下输入框在玻璃卡/白卡内：实心容器 + 实线描边会成框中框。
+    // MIUI 照 miuix 填充式输入（muted 面无描边）；玻璃用半透明面 + 弱描边。
+    // 弹窗透明容器口径（dialogTextFieldColors）保持不变。
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
+    val transparentContainer = unfocusedContainerColor.alpha == 0f
+    val effectiveUnfocusedContainer = when {
+        transparentContainer -> unfocusedContainerColor
+        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
+        glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+        else -> unfocusedContainerColor
+    }
+    val effectiveFocusedContainer = when {
+        transparentContainer -> focusedContainerColor
+        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
+        glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        else -> focusedContainerColor
+    }
     return OutlinedTextFieldDefaults.colors(
-        unfocusedBorderColor = if (isLight) MaterialTheme.colorScheme.outlineVariant
-        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        focusedBorderColor = MaterialTheme.colorScheme.primary,
-        unfocusedContainerColor = unfocusedContainerColor,
-        focusedContainerColor = focusedContainerColor,
+        unfocusedBorderColor = when {
+            miui -> Color.Transparent
+            glass -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            isLight -> MaterialTheme.colorScheme.outlineVariant
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        },
+        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(
+            alpha = if (miui) 0.55f else 1f
+        ),
+        unfocusedContainerColor = effectiveUnfocusedContainer,
+        focusedContainerColor = effectiveFocusedContainer,
         focusedLabelColor = MaterialTheme.colorScheme.primary,
         unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
         cursorColor = MaterialTheme.colorScheme.primary,
@@ -55,9 +79,9 @@ fun appTextFieldColors(
         unfocusedTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
         // 禁用态沿用未聚焦时的底色：M3 默认把 disabled 容器色置为透明，enabled 一变背景就在有色与透明之间跳一下，
         // 看着就是输入框在闪。禁用语义交给较浅的边框与文字表达。
-        disabledContainerColor = unfocusedContainerColor,
-        disabledBorderColor = if (isLight) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+        disabledContainerColor = effectiveUnfocusedContainer,
+        disabledBorderColor = if (miui) Color.Transparent
+        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (glass) 0.20f else 0.4f)
     )
 }
 
