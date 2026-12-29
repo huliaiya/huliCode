@@ -692,8 +692,9 @@ private fun GroupChatConversation(
     var pointerDown by remember(group.id) { mutableStateOf(false) }
     fun isAtBottom(): Boolean {
         val layout = listState.layoutInfo
-        val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return true
-        if (!listState.canScrollForward) return true
+        val lastVisible = layout.visibleItemsInfo.lastOrNull() ?: return false
+        // 与主对话一致：不拿 canScrollForward == false 当到底，布局残留帧会误判
+        // 恢复跟随、把翻看历史的用户拽回底部。只认最后一项停在视口底内。
         return lastVisible.index >= layout.totalItemsCount - 1 &&
             lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 2
     }

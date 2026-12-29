@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.presentation.component
 
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
@@ -12,6 +13,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -32,8 +34,13 @@ import com.hulicode.feature.agent.presentation.StreamingAssistantMessage
 import com.hulicode.feature.agent.presentation.component.chatitem.ChatItemHost
 import com.hulicode.feature.agent.presentation.component.chatitem.RenderChatItem
 import com.hulicode.feature.agent.presentation.hasVisibleContent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -107,6 +114,41 @@ private class AsyncChatItems(
     val messages: List<AgentUIMessage>,
     val items: List<ChatRenderItem>,
 )
+
+/**
+ * 后台重建渲染项的串行合并器：正在构建时只记下最新一份待建任务，当前构建**不取消**，
+ * 建完再建最新一份。此前用 LaunchedEffect(key) 驱动，每次消息列表变化（落库、用量更新、
+ * 补载历史）都会取消上一次构建；长会话构建耗时超过两次列表变化的间隔时，构建永远在
+ * 赋值前被取消，列表冻结在旧版——补载进来的历史永远不出现在列表里，用户滑到顶再也
+ * 上不去，看起来像滚动锁死。构建抛异常时保留上一版并等下一次变化重试，不崩进程。
+ */
+private class AsyncChatItemsBuilder {
+    private var job: Job? = null
+    private var pending: (suspend () -> AsyncChatItems)? = null
+
+    fun request(
+        scope: CoroutineScope,
+        task: suspend () -> AsyncChatItems,
+        onBuilt: (AsyncChatItems) -> Unit,
+    ) {
+        pending = task
+        if (job?.isActive == true) return
+        job = scope.launch {
+            while (true) {
+                val next = pending ?: break
+                pending = null
+                val built = try {
+                    withContext(Dispatchers.Default) { next() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                if (built != null) onBuilt(built)
+            }
+        }
+    }
+}
 
 /** 聊天列表当次组合需要的渲染项与派生元数据。 */
 internal class ChatRenderItemsState(
@@ -199,11 +241,17 @@ internal fun rememberChatRenderItems(
     }
     val useAsyncItems = messages.size > ASYNC_CHAT_ITEMS_THRESHOLD
     var asyncItems by remember { mutableStateOf<AsyncChatItems?>(null) }
+    val asyncBuilder = remember { AsyncChatItemsBuilder() }
+    val asyncScope = rememberCoroutineScope()
     LaunchedEffect(chatItemsKey, useAsyncItems) {
         if (!useAsyncItems) return@LaunchedEffect
         val sessionId = currentSessionId
-        val built = withContext(Dispatchers.Default) { buildItems() }
-        asyncItems = AsyncChatItems(sessionId, messages, built)
+        val snapshot = messages
+        val build = buildItems
+        asyncBuilder.request(asyncScope, { AsyncChatItems(sessionId, snapshot, build()) }) { built ->
+            // 只接受当前会话的构建结果：切会话后旧会话的迟到结果不能盖掉新会话列表。
+            if (built.sessionId == currentSessionId) asyncItems = built
+        }
     }
     val readyAsyncItems = asyncItems?.takeIf { useAsyncItems && it.sessionId == currentSessionId }
     val chatItems = readyAsyncItems?.items ?: remember(chatItemsKey) { buildItems() }
@@ -461,23 +509,62 @@ internal fun ChatLoadMoreEffect(
         // 若打开对话就自动续载，会一页页级联加载到上限（整页重查+重转换），
         // 是打开长对话卡死/闪退的主因。手势武装一次、补一页后解除，
         // 用户再滑一次再补下一页。
-        var armedByGesture = false
-        snapshotFlow {
-            val ms = latestMessagesState.value
-            Triple(
-                listState.firstVisibleItemIndex <= 3 && ms.hasMore && !ms.isLoadingMore,
-                listState.isScrollInProgress,
-                ms.limit
-            )
-        }
-            .distinctUntilChanged()
-            .collect { (shouldLoad, scrolling, _) ->
-                if (scrolling) armedByGesture = true
-                if (shouldLoad && armedByGesture) {
-                    armedByGesture = false
-                    viewModel.loadMoreMessages()
+        //
+        // 武装不能被一次无效调用消耗掉：loadMore 在上一页还没落稳时会被协调器
+        // 守卫挡下（isLoadingMore 此前恒为 false，UI 无从得知），旧实现武装随即
+        // 解除、之后状态变化也不再触发，用户滑到顶就再也上不去。故武装一直
+        // 保持到分页上限真的抬升为止，期间每 600ms 重试一次（协调器内部去重）。
+        // 武装信号也不能只认 isScrollInProgress：快速 fling 可能在两帧之间完成、
+        // 顶到边界后的拖拽不一定置位，DragInteraction.Start 更可靠，两者都认。
+        var armedLimit: Int? = null
+        launch {
+            listState.interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    armedLimit = latestMessagesState.value.limit
                 }
             }
+        }
+        launch {
+            snapshotFlow {
+                Triple(
+                    listState.firstVisibleItemIndex <= 3,
+                    listState.isScrollInProgress,
+                    latestMessagesState.value.limit
+                )
+            }
+                .distinctUntilChanged()
+                .collect { (_, scrolling, limit) ->
+                    if (scrolling && armedLimit == null) armedLimit = limit
+                    if (armedLimit != null && limit > (armedLimit ?: limit)) armedLimit = null
+                }
+        }
+        // 补载驱动循环：武装且停在顶部附近时补载，直到上限抬升（解除武装）。
+        // 同一上限只先调一次、3 秒没抬升才重试：查询慢时反复调用会让协调器
+        // 排队多补一页；调用被守卫吞掉时 3 秒后重试又能自愈，不会永久卡住。
+        // 内容不满一屏（折叠后可见项太少、列表根本滚不动）时用户无从武装，
+        // 此时自动补页直到列表可滚或补完为止。
+        var lastCalledLimit = -1
+        var lastCalledAtMs = 0L
+        while (true) {
+            delay(300)
+            val ms = latestMessagesState.value
+            if (!ms.hasMore || ms.isLoadingMore) continue
+            if (listState.firstVisibleItemIndex > 3) continue
+            val armed = armedLimit
+            if (armed != null && ms.limit > armed) {
+                armedLimit = null
+                continue
+            }
+            val layout = listState.layoutInfo
+            val contentFitsScreen = layout.totalItemsCount > 0 &&
+                !listState.canScrollBackward && !listState.canScrollForward
+            if (armed == null && !contentFitsScreen) continue
+            val now = System.currentTimeMillis()
+            if (ms.limit == lastCalledLimit && now - lastCalledAtMs < 3_000) continue
+            lastCalledLimit = ms.limit
+            lastCalledAtMs = now
+            viewModel.loadMoreMessages()
+        }
     }
 }
 

@@ -56,9 +56,14 @@ class ChatHistoryCoordinator @Inject constructor(
      * 分页上限的天花板：整页消息（含正文 / 思考 / 工具参数）会常驻内存，每次表变更还要整页重查，
      * 上限不封顶时一次跳转到早期消息就能把几千条读进堆里。到达上限后不再补载，待定位消息找不到就放弃。
      */
-    // 450 条已覆盖绝大多数回看需求；1500 条全字段消息常驻可达数十 MB，打开长对话易 OOM。
-    private val maxMessageLimit = 450
+    // 上限太低时长会话滑到顶就是一堵硬墙、更早的历史永远看不到（导航条跳转同样被截断）。
+    // 900 条配合分页查询的列截断与后台渲染项重建，常驻内存仍可控；再高则整页重查与
+    // 重转换的卡顿和 OOM 风险一起上来。
+    private val maxMessageLimit = 900
     private val loadedMessageLimits = mutableMapOf<String, Int>()
+
+    /** 上一页还没落稳时收到的补载请求：落稳后自动补上，不能直接丢弃让用户卡在顶部。 */
+    private val pendingLoadMore = mutableSetOf<String>()
 
     /** 聊天记录搜索：命中条数上限、输入防抖、片段上下文宽度、定位时预留的分页余量。 */
     private val chatSearchLimit = 50
@@ -116,7 +121,14 @@ class ChatHistoryCoordinator @Inject constructor(
                     FileLogger.e(TAG, "读取会话消息失败，已降级为空列表", e)
                     emit(ChatMessagesState(sessionId = id, messages = emptyList(), loaded = true, hasMore = false, limit = limit))
                 }.flowOn(Dispatchers.Default)
-                    .onEach { loadedMessageLimits[id] = limit }
+                    .onEach {
+                        loadedMessageLimits[id] = limit
+                        // 补载请求在上一页落稳前到达时先排队，落稳后自动抬升一页，
+                        // 否则这次手势被守卫吞掉、用户停在顶部再也触发不了下一页。
+                        if (pendingLoadMore.remove(id)) {
+                            raiseLimitByPage(id)
+                        }
+                    }
             }
         }
 
@@ -194,12 +206,21 @@ class ChatHistoryCoordinator @Inject constructor(
         _pendingScrollMessage.value = null
     }
 
-    /** 为当前会话补载更早的消息；已在上限、尚未加载完或仍在补载中时不处理。 */
+    /** 为当前会话补载更早的消息；已在上限时不处理，上一页未落稳时排队等落稳后自动补。 */
     fun loadMore(sessionId: String, current: ChatMessagesState) {
         if (current.sessionId != sessionId || !current.loaded || !current.hasMore) return
         val currentLimit = _messageLimit.value[sessionId] ?: defaultLimit
         if (currentLimit >= maxMessageLimit) return
-        if (loadedMessageLimits[sessionId] != currentLimit) return
+        if (loadedMessageLimits[sessionId] != currentLimit) {
+            pendingLoadMore += sessionId
+            return
+        }
+        raiseLimitByPage(sessionId)
+    }
+
+    private fun raiseLimitByPage(sessionId: String) {
+        val currentLimit = _messageLimit.value[sessionId] ?: defaultLimit
+        if (currentLimit >= maxMessageLimit) return
         // 按当前上限的一定比例递增：一轮长过程折叠后可见项很少，定步长 30 条要连续补载很多次才能翻过它。
         // 单次步长封顶 90：每次补载都要重查、重转换并重建列表，步长随上限无界增长会让单次卡顿越来越长。
         _messageLimit.value = _messageLimit.value +

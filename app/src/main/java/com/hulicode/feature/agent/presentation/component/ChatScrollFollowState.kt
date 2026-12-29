@@ -109,7 +109,10 @@ internal class ChatScrollFollowState(
         val layout = listState.layoutInfo
         val lastVisible = layout.visibleItemsInfo.lastOrNull()
             ?: return@derivedStateOf false
-        if (!listState.canScrollForward) return@derivedStateOf true
+        // 不能拿 canScrollForward == false 当到底：布局残留/内容高度变化的帧里它会
+        // 在用户翻看历史时短暂为 false，随即误判到底、恢复跟随并把视口拽回底部，
+        // 用户怎么上滑都被拉回。只认最后一项真的停在安全区内；内容不满屏时
+        // 最后一项底部本就在安全区上方，同样判到底。
         val lastIndex = layout.totalItemsCount - 1
         val safeBottom = layout.viewportEndOffset - reservePx.value
         lastVisible.index >= lastIndex &&
@@ -174,7 +177,11 @@ internal class ChatScrollFollowState(
                 val lost = lastVisible == null || lastVisible.index < lastIndex
                 val pushedDown = lastVisible != null &&
                     lastVisible.offset + lastVisible.size > safeBottom + AUTO_SCROLL_TOLERANCE_PX
-                if (lost || pushedDown) {
+                // 执行前再核一遍手势状态：入口判定与真正滚动之间用户可能刚落指，
+                // 程序滚动会抢占并取消这次拖拽，用户上滑被拽回底部。
+                if ((lost || pushedDown) && followBottom && !pointerDown &&
+                    !userScrollGesture && !nestedFling && !listState.isScrollInProgress
+                ) {
                     try {
                         listState.scrollToItem(lastIndex, Int.MAX_VALUE)
                     } catch (e: CancellationException) {
@@ -256,8 +263,23 @@ internal fun ChatScrollFollowEffect(
     LaunchedEffect(state.pointerDown, state.userScrollGesture, state.nestedFling, listState.isScrollInProgress) {
         if (!state.pointerDown && !state.nestedFling && !listState.isScrollInProgress) {
             delay(150)
-            state.userScrollGesture = false
-            state.followBottom = state.isAtBottom.value
+            // 等待期间用户可能又落指/开始滚动（状态变化会重启本 effect 取消 delay，
+            // 这里再核一遍兜底），此时绝不能按旧位置恢复跟随把视口拽走。
+            if (!state.pointerDown && !state.nestedFling && !listState.isScrollInProgress) {
+                state.userScrollGesture = false
+                state.followBottom = state.isAtBottom.value
+            }
+        }
+    }
+
+    // nestedFling 卡死自愈：fling 被子级消费/取消时 onPostFling 可能不回调，
+    // nestedFling 恒 true 会让手势收尾与校准永久停摆。空闲超过 800ms 就复位。
+    LaunchedEffect(state.nestedFling, state.pointerDown, listState.isScrollInProgress) {
+        if (state.nestedFling && !state.pointerDown && !listState.isScrollInProgress) {
+            delay(800)
+            if (!state.pointerDown && !listState.isScrollInProgress) {
+                state.nestedFling = false
+            }
         }
     }
 
