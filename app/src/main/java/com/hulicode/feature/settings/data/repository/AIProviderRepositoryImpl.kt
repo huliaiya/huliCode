@@ -9,6 +9,8 @@ import com.hulicode.feature.agent.domain.provider.ProviderRequestConcurrencyLimi
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
+import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
+import com.hulicode.feature.agent.domain.provider.model.isBuiltinFreeProvider
 import com.hulicode.feature.agent.domain.provider.model.sanitized
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.settings.data.local.dao.AIProviderDao
@@ -85,13 +87,42 @@ class AIProviderRepositoryImpl @Inject constructor(
 
     override fun getAllProviders(): Flow<List<AIProviderConfig>> {
         return aiProviderDao.getAllProviders().map { entities ->
-            entities.map { it.toDomainModel() }
+            withBuiltinFreeProvider(entities.map { it.toDomainModel() })
         }.flowOn(Dispatchers.IO)
     }
 
     override suspend fun getProviderById(id: String): AIProviderConfig? = withContext(Dispatchers.IO) {
         aiProviderDao.getProviderById(id)?.toDomainModel()
+            ?: builtinFreeProvider().takeIf { it.id == id }
     }
+
+    /**
+     * 内置免费模型开箱预置：不用用户自己添加供应商、不用填 Key，模型选择里直接可见。
+     * 数据库里没有免费供应商（按 id / 厂商档案 / 网关主机识别）时在列表最前注入一份
+     * 内置配置；用户在设置里编辑保存后以数据库那份为准，不再注入、不重复。
+     * 删掉数据库那份后内置份会回来——它就是常驻的免费入口。
+     */
+    private fun withBuiltinFreeProvider(providers: List<AIProviderConfig>): List<AIProviderConfig> {
+        val hasFree = providers.any {
+            it.id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID ||
+                isBuiltinFreeProvider(baseUrl = it.baseUrl, vendorProfileId = it.vendorProfileId)
+        }
+        return if (hasFree) providers else listOf(builtinFreeProvider()) + providers
+    }
+
+    private fun builtinFreeProvider(): AIProviderConfig = AIProviderConfig(
+        id = FreeModelDailyQuota.BUILTIN_PROVIDER_ID,
+        name = "免费模型",
+        type = ProviderType.OPENAI,
+        apiKey = "",
+        baseUrl = FreeModelDailyQuota.FREE_GATEWAY_BASE_URL,
+        defaultModel = FreeModelDailyQuota.FREE_MODEL_ID,
+        models = listOf(FreeModelDailyQuota.FREE_MODEL_ID),
+        selectedModel = FreeModelDailyQuota.FREE_MODEL_ID,
+        isEnabled = true,
+        sortOrder = -1,
+        vendorProfileId = FreeModelDailyQuota.VENDOR_PROFILE_ID
+    )
 
     /**
      * 保存提供商。排序值以数据库当前值为准（重排可能异步持久化，UI 传入的

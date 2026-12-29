@@ -6,6 +6,9 @@ import java.time.LocalDate
 import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 内置「免费模型」每日调用次数硬限制：每人每天最多 1000 次（按次数，不按 token），
@@ -22,6 +25,21 @@ class FreeModelDailyQuota @Inject constructor(
 ) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
+
+    private val _usedToday = MutableStateFlow(readUsedToday())
+
+    /** 今日已用次数（上海时间口径）的可观察流，首页次数卡订阅它实时刷新。 */
+    val usedTodayFlow: StateFlow<Int> = _usedToday.asStateFlow()
+
+    /** 重新读取今日计数（跨上海 0 点后首页恢复时调用，流随之归零）。 */
+    fun refreshUsedToday() {
+        _usedToday.value = readUsedToday()
+    }
+
+    private fun readUsedToday(): Int {
+        val today = LocalDate.now(SHANGHAI_ZONE).toString()
+        return if (prefs.getString(KEY_DAY, null) == today) prefs.getInt(KEY_COUNT, 0) else 0
+    }
 
     /** 非免费模型直接放行；免费模型计数 +1，超限抛 [FreeModelQuotaExceededException]。 */
     fun consumeOrThrow(baseUrl: String, model: String) {
@@ -40,19 +58,25 @@ class FreeModelDailyQuota @Inject constructor(
                 .putString(KEY_DAY, today)
                 .putInt(KEY_COUNT, used + 1)
                 .apply()
+            _usedToday.value = used + 1
         }
     }
 
     /** 今日已用次数（上海时间口径），供 UI/诊断展示。 */
-    fun usedToday(): Int = synchronized(lock) {
-        val today = LocalDate.now(SHANGHAI_ZONE).toString()
-        if (prefs.getString(KEY_DAY, null) == today) prefs.getInt(KEY_COUNT, 0) else 0
-    }
+    fun usedToday(): Int = synchronized(lock) { readUsedToday() }
+
+    /** 今日剩余次数（上海时间口径），供首页次数卡展示。 */
+    fun remainingToday(): Int = (DAILY_LIMIT - usedToday()).coerceAtLeast(0)
 
     companion object {
         const val DAILY_LIMIT = 1000
         const val FREE_MODEL_ID = "huli-free"
         const val FREE_GATEWAY_HOST = "aiapi.huliaiya.icu"
+        const val FREE_GATEWAY_BASE_URL = "https://aiapi.huliaiya.icu"
+        /** 内置免费供应商的固定 id（开箱预置、不用用户添加）。 */
+        const val BUILTIN_PROVIDER_ID = "builtin-free-model"
+        /** 内置免费供应商对应的厂商档案 id（见 ProviderCatalog）。 */
+        const val VENDOR_PROFILE_ID = "hulicode"
         private const val PREFS_NAME = "free_model_daily_quota"
         private const val KEY_DAY = "day_shanghai"
         private const val KEY_COUNT = "count"

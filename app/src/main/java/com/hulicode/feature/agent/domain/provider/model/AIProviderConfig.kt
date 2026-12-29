@@ -82,9 +82,14 @@ data class AIProviderConfig(
     /** 是否可发起请求：已配置至少一个可用 Key，或本地免鉴权运行时（Ollama / LM Studio）允许空 Key。 */
     val hasUsableApiKey: Boolean get() = effectiveApiKeys.isNotEmpty() || allowsEmptyApiKey
 
-    /** 本地免鉴权运行时（Ollama / LM Studio）允许不填 API Key。 */
+    /**
+     * 允许不填 API Key：本地免鉴权运行时（Ollama / LM Studio），以及内置免费模型
+     * （免注册免 Key、开箱预置，空 Key 请求不带 Authorization 头）。
+     * 此前免费模型不在此列，保存后 hasUsableApiKey=false，模型选择里选了也发不出去。
+     */
     val allowsEmptyApiKey: Boolean
-        get() = isKeylessLocalProvider(baseUrl = effectiveBaseUrl(), name = name, id = id)
+        get() = isKeylessLocalProvider(baseUrl = effectiveBaseUrl(), name = name, id = id) ||
+            isBuiltinFreeProvider(baseUrl = effectiveBaseUrl(), vendorProfileId = vendorProfileId)
 
     /** 实际生效的切换状态码：留空回退默认集合。 */
     val effectiveKeySwitchStatusCodes: Set<Int>
@@ -204,6 +209,10 @@ fun isKeylessLocalProvider(baseUrl: String, name: String = "", id: String = ""):
     val lower = trimmed.lowercase()
     return lower.contains(":11434") || lower.contains(":1234")
 }
+
+/** 内置免费模型供应商识别：厂商档案 hulicode，或 Base URL 指向免费网关主机。 */
+fun isBuiltinFreeProvider(baseUrl: String, vendorProfileId: String? = null): Boolean =
+    vendorProfileId == "hulicode" || baseUrl.contains("aiapi.huliaiya.icu", ignoreCase = true)
 
 /** 非空 Key 才生成 Authorization 头；空 Key（本地免鉴权）返回 null，由调用方省略该头。 */
 fun bearerAuthorization(apiKey: String): String? =

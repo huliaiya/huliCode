@@ -666,6 +666,10 @@
     <string name="chat_picker_empty_hint">暂无对话，点右上角新建对话开始</string>
     <string name="chat_picker_no_results">没有匹配的对话</string>
     <string name="chat_picker_running">运行中</string>
+    <string name="home_free_model_title">免费模型</string>
+    <string name="home_free_model_remaining">今日剩余 %1$d / %2$d 次</string>
+    <string name="home_free_model_used">已用 %1$d 次</string>
+    <string name="home_free_model_desc">开箱可用，不用添加供应商、不用填 Key，在对话里切换模型即可选；每天 1000 次，上海时间凌晨 0 点重置</string>
     <string name="home_container_title">容器状态</string>
     <string name="home_container_ready">已就绪</string>
     <string name="home_container_not_installed">未安装</string>

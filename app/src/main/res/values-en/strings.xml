@@ -667,6 +667,10 @@
     <string name="chat_picker_empty_hint">No chats yet. Tap New chat to start one.</string>
     <string name="chat_picker_no_results">No matching chats</string>
     <string name="chat_picker_running">Running</string>
+    <string name="home_free_model_title">Free model</string>
+    <string name="home_free_model_remaining">%1$d / %2$d calls left today</string>
+    <string name="home_free_model_used">%1$d used</string>
+    <string name="home_free_model_desc">Ready out of the box: no vendor to add, no API key to fill in — pick it in the chat model switcher. 1000 calls per day, resetting at midnight Asia/Shanghai time</string>
     <string name="home_container_title">Container status</string>
     <string name="home_container_ready">Ready</string>
     <string name="home_container_not_installed">Not installed</string>

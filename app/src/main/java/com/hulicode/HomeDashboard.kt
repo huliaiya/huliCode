@@ -33,10 +33,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.StateFlow
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.globalCardCornerDp
 import com.hulicode.core.ui.globalCardSurface
+import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.RemoteSystemStatsViewModel
@@ -53,6 +58,41 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+
+/** 首页免费模型次数卡的计数来源：订阅每日硬限制的已用次数流，调用后实时刷新。 */
+@HiltViewModel
+internal class HomeFreeModelViewModel @Inject constructor(
+    private val quota: FreeModelDailyQuota
+) : ViewModel() {
+    val usedToday: StateFlow<Int> = quota.usedTodayFlow
+
+    /** 首页恢复可见时重读计数，跨上海时间 0 点后自动归零。 */
+    fun refresh() = quota.refreshUsedToday()
+}
+
+/**
+ * 首页免费模型卡（替代原登录账号卡）：免费模型开箱预置、不用添加不用填 Key，
+ * 这里显示今日已用/剩余次数（每天 1000 次，上海时间凌晨 0 点重置）。
+ */
+@Composable
+internal fun HomeFreeModelCard() {
+    val viewModel = hiltViewModel<HomeFreeModelViewModel>()
+    val used by viewModel.usedToday.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(Unit) {
+        viewModel.refresh()
+        onPauseOrDispose { }
+    }
+    val limit = FreeModelDailyQuota.DAILY_LIMIT
+    val remaining = (limit - used).coerceAtLeast(0)
+    DashboardCard(title = stringResource(R.string.home_free_model_title)) {
+        StatusLine(
+            label = stringResource(R.string.home_free_model_remaining, remaining, limit),
+            value = stringResource(R.string.home_free_model_used, used),
+            ok = remaining > 0
+        )
+        DashboardLine(stringResource(R.string.home_free_model_desc))
+    }
+}
 
 /** 首页执行环境卡：本地容器显示容器内部 CPU/内存占用，SSH 显示连接状态与远端占用。 */
 @Composable
