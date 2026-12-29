@@ -474,6 +474,51 @@ fun isPinnedFreeEndpoint(
         isFreeGatewayEndpoint(vendorProfileId, baseUrl) &&
         (model.isBlank() || model.trim() == FREE_PROVIDER_MODEL)
 
+/**
+ * 编辑页「付费 Key 会发到免费网关」警告判定（纯函数，单测覆盖误报/漏报）：
+ * 只看档案 id 会误报（免费档案改成自备端点后 Key 并不发往免费网关）、
+ * 也会漏报（自定义档案直填免费网关地址 + Key）。按实际发送路径判定：
+ * 生效 Key 条目（多 Key 开且有非空条目时用条目，否则单 Key；关多 Key 后
+ * 残留条目不算）各自的有效地址（条目覆盖优先；主地址为空且档案为免费
+ * 预设时按预设原址）精确指向免费网关、且该条目带 Key，才警告。
+ * 鉴权类自定义头同理：档案为免费预设时保存/装配会剥离（不警告），
+ * 其它档案直填免费网关时不剥离（警告）。
+ */
+fun freeGatewayPaidKeyWarningNeeded(
+    vendorProfileId: String?,
+    baseUrl: String,
+    multiKeyEnabled: Boolean,
+    apiKey: String,
+    apiKeys: List<ProviderKey>,
+    customHeaders: Map<String, String> = emptyMap()
+): Boolean {
+    fun isFreeAddress(address: String): Boolean =
+        isExactFreeGatewayBaseUrl(address) ||
+            (address.isBlank() && vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID)
+    val effectiveEntries = if (multiKeyEnabled && apiKeys.any { it.value.isNotBlank() }) {
+        apiKeys.filter { it.value.isNotBlank() }
+    } else {
+        listOf(ProviderKey(apiKey)).filter { it.value.isNotBlank() }
+    }
+    val keySentToFreeGateway = effectiveEntries.any { entry ->
+        val address = if (multiKeyEnabled) {
+            entry.baseUrl.takeIf { it.isNotBlank() } ?: baseUrl
+        } else {
+            baseUrl
+        }
+        isFreeAddress(address)
+    }
+    if (keySentToFreeGateway) return true
+    return vendorProfileId?.trim() != FREE_PROVIDER_PROFILE_ID &&
+        isExactFreeGatewayBaseUrl(baseUrl) &&
+        hasAuthHeader(customHeaders)
+}
+
+/** 编辑页是否展示免费通道说明（免填 Key）：端点实际指向免费网关时才展示。 */
+fun isFreeGatewayEditorEndpoint(vendorProfileId: String?, baseUrl: String): Boolean =
+    isExactFreeGatewayBaseUrl(baseUrl) ||
+        (baseUrl.isBlank() && vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID)
+
 /** 是否指向已删除的账号网关主机（精确主机匹配，不认子域名/仿冒后缀）。 */
 fun isLegacyHuliGatewayHost(baseUrl: String): Boolean =
     urlHost(baseUrl) in LEGACY_HULI_GATEWAY_HOSTS
