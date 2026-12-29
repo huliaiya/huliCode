@@ -117,11 +117,27 @@ fun AdaptiveModalBottomSheet(
         glassGlobal -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
         else -> containerColor
     }
-    if (alwaysBottom || isCompactWidth()) {
+    // 高光描边只画在弹层容器外缘一层：此前画在内层 Column 上，
+    // 顶弧落在拖拽手柄下方、侧边线与 sheet 外框并行，成双框观感。
+    val compactSheet = alwaysBottom || isCompactWidth()
+    val glassBorderModifier = if (globalMaterialSheet && glassGlobal) {
+        Modifier.border(
+            1.dp,
+            navBarGlassBorderBrush(
+                MaterialTheme.colorScheme.background.luminance() >= 0.5f
+            ),
+            if (compactSheet) shape else RoundedCornerShape(
+                maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+            )
+        )
+    } else {
+        Modifier
+    }
+    if (compactSheet) {
         val flingFix = rememberSheetFlingFix(sheetState)
         ModalBottomSheet(
             onDismissRequest = onDismissRequest,
-            modifier = modifier,
+            modifier = modifier.then(glassBorderModifier),
             sheetState = sheetState,
             shape = shape,
             containerColor = effectiveContainerColor.copy(
@@ -141,15 +157,6 @@ fun AdaptiveModalBottomSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (globalMaterialSheet && glassGlobal) Modifier.border(
-                                1.dp,
-                                navBarGlassBorderBrush(
-                                    MaterialTheme.colorScheme.background.luminance() >= 0.5f
-                                ),
-                                shape
-                            ) else Modifier
-                        )
                         .nestedScroll(flingFix)
                 ) {
                     content()
@@ -166,6 +173,7 @@ fun AdaptiveModalBottomSheet(
                     .widthIn(min = 280.dp, max = dialogMaxWidth)
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.lg, vertical = Spacing.xl)
+                    .then(glassBorderModifier)
                     .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp),
                 // 弹窗圆角跟随卡片圆角设置（下限 16dp 保弹层辨识）。
                 shape = RoundedCornerShape(
@@ -181,19 +189,8 @@ fun AdaptiveModalBottomSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (globalMaterialSheet && glassGlobal) Modifier.border(
-                                1.dp,
-                                navBarGlassBorderBrush(
-                                    MaterialTheme.colorScheme.background.luminance() >= 0.5f
-                                ),
-                                RoundedCornerShape(
-                                    maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
-                                )
-                                ) else Modifier
-                            )
                             .padding(top = Spacing.md)
-                ) {
+                    ) {
                         content()
                     }
                 }
