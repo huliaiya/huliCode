@@ -206,7 +206,16 @@ internal data class RollbackSnapshot(
     val disabledSkills: Set<String> = emptySet(),
     val pluginEnabled: Map<String, Boolean> = emptyMap(),
     /** 还原前已有的容器 profile id：回滚删除还原新增的 profile。 */
-    val containerProfileIds: Set<String> = emptySet()
+    val containerProfileIds: Set<String> = emptySet(),
+    /** extra 段文件目录快照（群聊/外观素材/SSH 私钥）：目录名 → 快照。 */
+    val extraDirs: Map<String, ConfigDirSnapshot> = emptyMap(),
+    /** extra 段 prefs 全量快照（SSH 指纹/登录密钥索引/IM 桥接）。 */
+    val extraPrefs: Map<String, Map<String, Any?>> = emptyMap(),
+    /** extra 段备份目标快照；null=无 DAO 不回滚该段。 */
+    val backupTargets: List<com.hulicode.feature.backup.data.local.entity.BackupTargetEntity>? = null,
+    /** extra 段自动备份设置快照（含口令，内存持有、回滚后即弃）。 */
+    val autoBackupSettings: com.hulicode.feature.backup.domain.AutoBackupSettings? = null,
+    val autoBackupPassword: CharArray? = null
 )
 
 internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File): RollbackSnapshot = RollbackSnapshot(
@@ -244,8 +253,35 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
     pluginEnabled = pluginManager.plugins.value.associate { it.id to it.record.enabled },
     containerProfileIds = runCatching {
         containerSettings.customProfilesFlow.first().map { it.id }.toSet()
-    }.getOrDefault(emptySet())
+    }.getOrDefault(emptySet()),
+    // extra 段（群聊/外观/SSH/IM/备份目标/自动备份）此前不在回滚
+    // 快照内：后段失败报已回滚、extra 却静默部分还原，恶意包可借
+    // 后段失败只植入 extra 段。还原前一并捕获。
+    extraDirs = EXTRA_ROLLBACK_DIRS.associateWith { name ->
+        captureConfigDir(File(context.filesDir, name), File(journalDir, "extra-$name"))
+    },
+    extraPrefs = EXTRA_ROLLBACK_PREFS.associateWith { name ->
+        runCatching {
+            context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE)
+                .all.toMap()
+        }.getOrDefault(emptyMap())
+    },
+    backupTargets = backupTargetDao?.let { dao ->
+        runCatching { dao.getAll().first() }.getOrNull()
+    },
+    autoBackupSettings = autoBackupSettingsRepository?.let { repo ->
+        runCatching { repo.settings.first() }.getOrNull()
+    },
+    autoBackupPassword = autoBackupSettingsRepository?.let { repo ->
+        runCatching { repo.loadPassword() }.getOrNull()
+    }
 )
+
+/** extra 段回滚覆盖的文件目录（filesDir 下相对名）。 */
+internal val EXTRA_ROLLBACK_DIRS = listOf("group_chat", "backgrounds", "fonts", "ssh_keys")
+
+/** extra 段回滚覆盖的 prefs 名。 */
+internal val EXTRA_ROLLBACK_PREFS = listOf("ssh_host_keys", "ssh_login_keys", "im_bridge_prefs")
 
 /**
  * 还原回滚日志：覆盖聊天行/工作区文件前记录原状（首次触及为准）。
@@ -450,6 +486,62 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
                         .onFailure { sectionFailures++ }
                 }
         }
+    }
+    rollbackSection("extra段(群聊/外观/SSH/IM/备份目标/自动备份)") {
+        snapshot.extraDirs.forEach { (name, dirSnapshot) ->
+            sectionFailures += restoreConfigDir(File(context.filesDir, name), dirSnapshot)
+        }
+        snapshot.extraPrefs.forEach { (name, values) ->
+            runCatching {
+                val prefs = context.getSharedPreferences(
+                    name, android.content.Context.MODE_PRIVATE
+                )
+                val editor = prefs.edit().clear()
+                values.forEach { (key, value) ->
+                    when (value) {
+                        is String -> editor.putString(key, value)
+                        is Boolean -> editor.putBoolean(key, value)
+                        is Int -> editor.putInt(key, value)
+                        is Long -> editor.putLong(key, value)
+                        is Float -> editor.putFloat(key, value)
+                        is Set<*> -> editor.putStringSet(
+                            key, value.filterIsInstance<String>().toSet()
+                        )
+                        null -> Unit
+                        else -> sectionFailures++
+                    }
+                }
+                check(editor.commit()) { "extra prefs 回滚写入失败: $name" }
+            }.onFailure { sectionFailures++ }
+        }
+        val dao = backupTargetDao
+        val targetSnapshot = snapshot.backupTargets
+        if (dao != null && targetSnapshot != null) {
+            val snapshotIds = targetSnapshot.map { it.id }.toSet()
+            dao.getAll().first().filter { it.id !in snapshotIds }.forEach {
+                runCatching { dao.deleteById(it.id) }.onFailure { sectionFailures++ }
+            }
+            targetSnapshot.forEach {
+                runCatching { dao.upsert(it) }.onFailure { sectionFailures++ }
+            }
+        }
+        val autoRepo = autoBackupSettingsRepository
+        val autoSnapshot = snapshot.autoBackupSettings
+        if (autoRepo != null && autoSnapshot != null) {
+            runCatching {
+                val pw = snapshot.autoBackupPassword
+                if (pw == null) autoRepo.clearPassword() else autoRepo.savePassword(pw)
+                autoRepo.save(autoSnapshot)
+            }.onFailure { sectionFailures++ }
+        }
+        // 导航栏风格/通用设置 extra 键随 appSettingsMeta 写回。
+        snapshot.appSettingsMeta?.let { meta ->
+            val counts = restoreExtraSectionsMeta(
+                meta, setOf(RestoreCategory.APP_SETTINGS), ConflictPolicy.OVERWRITE
+            )
+            sectionFailures += counts.failures
+        }
+        pendingRestoredBackground = null
     }
     rollbackSection("技能禁用/插件启停") {
         // 禁用技能名单回滚：还原新增的禁用解除、快照原有的恢复禁用。

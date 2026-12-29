@@ -76,6 +76,8 @@ class McpConfigRepository @Inject constructor(
         const val HULICODE_DIR_NAME = ".hulicode"
         /** 项目级 MCP 信任记录（工作区路径 → 已信任配置指纹），存全局目录、不随仓库走。 */
         const val TRUST_FILE = "mcp-project-trust.json"
+        /** GitHub 官方 MCP 退出后抑制凭据复用的 server 名单（宿主私有、HMAC 签名）。 */
+        const val GITHUB_REUSE_SUPPRESSED_FILE = "mcp-github-reuse-suppressed.json"
         const val MAX_TRUST_FILE_BYTES = 1024L * 1024
         const val MAX_TRUSTED_WORKSPACES = 128
         const val MAX_TRUSTED_PER_WORKSPACE = 256
@@ -85,6 +87,9 @@ class McpConfigRepository @Inject constructor(
 
     @Serializable
     private data class TrustFile(val trusted: Map<String, List<String>> = emptyMap())
+
+    @Serializable
+    private data class SuppressedFile(val names: List<String> = emptyList())
 
     /** 全局配置文件：宿主私有目录，容器内进程读不到 env/headers 凭据。 */
     private val globalFile: File
@@ -399,6 +404,47 @@ class McpConfigRepository @Inject constructor(
         }.getOrElse {
             FileLogger.w(TAG, "读取 MCP 信任记录失败，项目级 server 按未信任处理: ${it.message}")
             emptyMap()
+        }
+    }
+
+    // ── GitHub 官方 MCP 凭据复用抑制（退出登录后持久化，重启不自动恢复复用）──
+
+    private val githubReuseSuppressedFile: File
+        get() = HostPrivateDir.migrateFile(containerInstaller.hulicodeDir, GITHUB_REUSE_SUPPRESSED_FILE)
+
+    /** 该 server 是否被用户退出抑制复用。文件存在但读/验签失败 fail-closed 按已抑制。 */
+    suspend fun isGitHubReuseSuppressed(name: String): Boolean {
+        val names = readSuppressedFile() ?: return true
+        return name in names
+    }
+
+    /** 登记/解除抑制（退出登录登记、重新登录解除），HMAC 签名落盘。 */
+    suspend fun setGitHubReuseSuppressed(name: String, suppressed: Boolean) {
+        mutex.withLock {
+            val current = readSuppressedFile().orEmpty().toMutableSet()
+            if (suppressed) current += name else current -= name
+            withContext(Dispatchers.IO) {
+                val payload = TRUST_JSON.encodeToString(
+                    SuppressedFile.serializer(), SuppressedFile(current.sorted())
+                )
+                TrustFileHmac.wrap(payload)?.let { writeFile(githubReuseSuppressedFile, it) }
+                    ?: FileLogger.w(TAG, "GitHub 复用抑制记录签名失败，未落盘")
+            }
+        }
+    }
+
+    /** null=文件存在但不可读/验签失败（调用方 fail-closed）；无文件返回空集。 */
+    private suspend fun readSuppressedFile(): Set<String>? = withContext(Dispatchers.IO) {
+        val file = githubReuseSuppressedFile
+        if (!file.isFile) return@withContext emptySet()
+        if (file.length() > MAX_TRUST_FILE_BYTES) return@withContext null
+        runCatching {
+            val payload = TrustFileHmac.unwrap(file.readText())
+                ?: return@withContext null
+            TRUST_JSON.decodeFromString(SuppressedFile.serializer(), payload).names.toSet()
+        }.getOrElse {
+            FileLogger.w(TAG, "读取 GitHub 复用抑制记录失败，按已抑制处理: ${it.message}")
+            null
         }
     }
 

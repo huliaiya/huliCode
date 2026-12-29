@@ -421,15 +421,20 @@ object AndroidCliCommands {
         if (skills.isEmpty()) {
             LOCATE_PRELUDE + listOf(
                 "\"\$ANDROID_BIN\" skills update --all --project=\"\$PWD\" || exit \$?",
-                // 只从家目录 agent 技能目录同步：工作区 .skills/.agent/skills
-                // 可被仓库预埋，同步进全局等于把预埋技能提升为全局技能。
-                "for base in \"\$HOME/.claude/skills\" \"\$HOME/.codex/skills\" \"\$HOME/.config/android/skills\"; do",
-                "  [ -d \"\$base\" ] || continue",
-                "  for cand in \"\$base\"/*; do",
+                // --all 只更新 hulicode 全局目录里已有的技能：此前把家目录
+                // 其它 agent 的全部技能同步进来，等于把它们提升为全局技能
+                // 并覆盖同名。同步用临时目录+rename 原子替换，cp 失败旧
+                // 技能完好（此前先删后拷，失败即丢）。
+                "for dest in \"\$HOME/.hulicode/skills\"/*; do",
+                "  [ -f \"\$dest/SKILL.md\" ] || continue",
+                "  skill=\"\$(basename \"\$dest\")\"",
+                "  case \"\$skill\" in *[!a-z0-9-]*|'') continue ;; esac",
+                "  for base in \"\$HOME/.claude/skills\" \"\$HOME/.codex/skills\" \"\$HOME/.config/android/skills\"; do",
+                "    cand=\"\$base/\$skill\"",
                 "    [ -f \"\$cand/SKILL.md\" ] || continue",
-                "    skill=\"\$(basename \"\$cand\")\"",
-                "    case \"\$skill\" in *[!a-z0-9-]*|'') continue ;; esac",
-                "    mkdir -p \"\$HOME/.hulicode/skills\" && rm -rf \"\$HOME/.hulicode/skills/\$skill\" && cp -R \"\$cand\" \"\$HOME/.hulicode/skills/\$skill\" && echo \"已同步技能 \$skill 到 ~/.hulicode/skills/\$skill（来源 \$cand）\"",
+                "    tmp=\"\$HOME/.hulicode/skills/.tmp-\$skill-\$\$\"",
+                "    rm -rf \"\$tmp\" && cp -R \"\$cand\" \"\$tmp\" && rm -rf \"\$dest\" && mv \"\$tmp\" \"\$dest\" && echo \"已更新技能 \$skill（来源 \$cand）\"",
+                "    break",
                 "  done",
                 "done"
             ).joinToString("\n")
@@ -445,7 +450,8 @@ object AndroidCliCommands {
             "  synced=\"\"",
             "  for cand in \"\$HOME/.claude/skills/\$skill\" \"\$HOME/.codex/skills/\$skill\" \"\$HOME/.config/android/skills/\$skill\"; do",
             "    if [ -f \"\$cand/SKILL.md\" ]; then",
-            "      mkdir -p \"\$HOME/.hulicode/skills\" && rm -rf \"\$HOME/.hulicode/skills/\$skill\" && cp -R \"\$cand\" \"\$HOME/.hulicode/skills/\$skill\" && synced=\"\$cand\" && break",
+                // 原子替换：先拷到临时目录成功后才换掉旧技能，cp 失败旧技能不丢。
+                "      mkdir -p \"\$HOME/.hulicode/skills\" && tmp=\"\$HOME/.hulicode/skills/.tmp-\$skill-\$\$\" && rm -rf \"\$tmp\" && cp -R \"\$cand\" \"\$tmp\" && rm -rf \"\$HOME/.hulicode/skills/\$skill\" && mv \"\$tmp\" \"\$HOME/.hulicode/skills/\$skill\" && synced=\"\$cand\" && break",
             "    fi",
             "  done",
             "  if [ -n \"\$synced\" ]; then echo \"已同步技能 \$skill 到 ~/.hulicode/skills/\$skill（来源 \$synced）\"; else echo \"技能 \$skill 已由 Android CLI 安装，但未在常见 agent 目录找到，未能同步到 hulicode 技能目录\"; fi",

@@ -70,6 +70,17 @@ object GitOAuth {
     fun isLegacyProxyIntentMissing(errorCode: String?): Boolean =
         errorCode == "not_found" || errorCode == "http_404"
 
+    /**
+     * 旧版无意图代换回退的开关与期限：回退期间意图保护整体不生效，
+     * 不能无期限保留。开关置 false 或越过期限（2027-02-01 UTC）后
+     * 一律拒绝回退、报错提示升级 Worker；Worker 升级后应提前关掉。
+     */
+    const val LEGACY_PROXY_FALLBACK_ENABLED = true
+    const val LEGACY_PROXY_FALLBACK_DEADLINE_MS = 1801440000000L
+
+    fun isLegacyProxyFallbackAllowed(nowMs: Long = System.currentTimeMillis()): Boolean =
+        LEGACY_PROXY_FALLBACK_ENABLED && nowMs < LEGACY_PROXY_FALLBACK_DEADLINE_MS
+
     const val GITLAB_HOST = "gitlab.com"
     const val GITEE_HOST = "gitee.com"
 

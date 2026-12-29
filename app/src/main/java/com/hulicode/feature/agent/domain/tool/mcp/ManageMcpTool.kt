@@ -246,6 +246,18 @@ class ManageMcpTool @Inject constructor(
                     extraLines += "existing disabledTools: " +
                         existing.disabledTools.sorted().joinToString(", ").ifBlank { "(none)" }
                     extraLines += serverApprovalLines(existing).map { "existing $it" }
+                    // 激活类操作（set_enabled/update）若将复用 GitHub 一键
+                    // 授权令牌连接，审批须明示：此前只有 add/import 披露，
+                    // 启用已有条目等于盲批令牌复用。用户退出抑制时不复用。
+                    val urlArg = args["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    if (McpPresets.usesGitHubCredentialReuse(existing) ||
+                        urlArg.contains("api.githubcopilot.com")
+                    ) {
+                        extraLines += "auth activation: enabling/updating this server " +
+                            "connects reusing the GitHub one-click credential token " +
+                            "(unless the user logged out of this server, which " +
+                            "persistently suppresses reuse)"
+                    }
                     if (approvalVisibleChars(existing) > MAX_DETAILS_CHARS) {
                         extraLines += "existing entry exceeds the approval display limit; " +
                             "execution will be REJECTED, use the settings page instead"

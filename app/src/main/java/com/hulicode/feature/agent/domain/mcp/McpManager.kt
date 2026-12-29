@@ -83,17 +83,14 @@ class McpManager @Inject constructor(
      */
     private val gitHubCredentialTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    /**
-     * 用户对某 server 点过「退出登录」后抑制凭据复用（仅内存，重新点登录解除）：
-     * 退出只停用该 server 的复用，不删共享的 GitHub 凭据（git 建仓/push 还要用）。
-     */
-    private val gitHubCredentialSuppressed: MutableSet<String> =
-        java.util.concurrent.ConcurrentHashMap.newKeySet()
+    // 用户对某 server 点过「退出登录」后抑制凭据复用，持久化在
+    // McpConfigRepository（重启不自动恢复复用，重新点登录解除）：
+    // 退出只停用该 server 的复用，不删共享的 GitHub 凭据。
 
     /** 取（并缓存）凭据页 GitHub 一键授权令牌；取不到返回 null。tokenFor 内部会刷新过期令牌。 */
     private suspend fun gitHubCredentialToken(cfg: McpServerConfig): String? {
         if (!McpPresets.usesGitHubCredentialReuse(cfg)) return null
-        if (cfg.name in gitHubCredentialSuppressed) return null
+        if (configRepository.isGitHubReuseSuppressed(cfg.name)) return null
         val token = runCatching { gitHubTokenLookup.tokenFor("github.com") }
             .onFailure {
                 if (it is CancellationException) throw it
@@ -717,7 +714,7 @@ class McpManager @Inject constructor(
         // 不再让用户撞「不支持动态注册，请填写 client_id」。
         if (McpPresets.usesGitHubCredentialReuse(server.cfg)) {
             return try {
-                gitHubCredentialSuppressed.remove(name)
+                configRepository.setGitHubReuseSuppressed(name, false)
                 oauthMutex(name).withLock { gitHubCredentialToken(server.cfg) }
                     ?: return Result.failure(
                         McpOAuthException(
@@ -782,7 +779,7 @@ class McpManager @Inject constructor(
         if (McpPresets.usesGitHubCredentialReuse(server.cfg)) {
             // GitHub 凭据是 git 建仓/push 共享的，不能因 MCP 退出就删：
             // 只抑制该 server 的凭据复用，重新点登录即解除。
-            gitHubCredentialSuppressed += name
+            configRepository.setGitHubReuseSuppressed(name, true)
             gitHubCredentialTokens.remove(name)
         }
         reloadServer(name)

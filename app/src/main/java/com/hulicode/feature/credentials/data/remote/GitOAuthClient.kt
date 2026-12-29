@@ -663,12 +663,18 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             // 旧版 Worker 无意图接口且 404 正文非 JSON 时 postJson 抛
             // http_404；与 JSON not_found 一样走旧版兼容回退（见下）。
             if (!GitOAuth.isLegacyProxyIntentMissing(e.message)) throw e
+            if (!GitOAuth.isLegacyProxyFallbackAllowed()) {
+                throw IllegalStateException("legacy_proxy_outdated")
+            }
             return postJson(endpoint, JsonObject().apply { fill() })
         }
         if (GitOAuth.isLegacyProxyIntentMissing(intent.errorCode())) {
             // 线上仍是旧版 Worker（无 /gitee/intent）：回退旧版无意图
-            // 代换，否则一键授权整单失败。Worker 升级后登记成功、
-            // 不再走这里，届时删除本回退（见 GitOAuth 说明）。
+            // 代换，否则一键授权整单失败。回退受开关+期限约束
+            // （GitOAuth.LEGACY_PROXY_FALLBACK_*），过期拒绝并报错。
+            if (!GitOAuth.isLegacyProxyFallbackAllowed()) {
+                throw IllegalStateException("legacy_proxy_outdated")
+            }
             return postJson(endpoint, JsonObject().apply { fill() })
         }
         val intentId = intent.string("intent_id").takeIf { it.isNotBlank() }

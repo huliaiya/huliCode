@@ -143,6 +143,13 @@ class AccessibilityControlManager @Inject constructor(
             TerminalKeepaliveService.startSession(
                 context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
             )
+        } else {
+            // 开关已关：摘除保活 owner。此前 refresh 只登记不摘除，
+            // detach 未触发（设置里关开关、系统解绑无回调）时前台
+            // 服务常驻、划掉任务仍保留。
+            TerminalKeepaliveService.stopSession(
+                context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
+            )
         }
         if (dropped) maybeNotifyDropped()
     }

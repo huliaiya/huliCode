@@ -47,6 +47,12 @@ private val IM_SECRET_PREFIXES = listOf(
     "mx_cred:", "wa_cred:", "wb_id:", "wb_secret:"
 )
 
+/** SSH 登录密钥 id 安全形态（防 prefs 键注入/碰撞覆盖）。 */
+private val SSH_KEY_ID_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+/** SSH 私钥文件名安全形态：单段 basename，无穿越/隐藏段。 */
+private val SSH_KEY_FILE_REGEX = Regex("^[^/\\\\\\u0000-\\u001F]{1,128}$")
+
 /** 采集新增段的元数据部分（二进制文件本体在写 tar 时流式写入）。 */
 internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
     options: BackupOptions,
@@ -422,13 +428,29 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
             runCatching {
                 val prefs = context.getSharedPreferences("ssh_login_keys", Context.MODE_PRIVATE)
                 val editor = prefs.edit()
+                val seenIds = mutableSetOf<String>()
                 meta.sshLoginKeys.forEach { dto ->
+                    // id/fileName 未校验时 ../../ 可把任意私有文件绑为私钥
+                    // 路径、id 碰撞互相覆盖：只认安全形态，重复 id 跳过。
+                    if (!SSH_KEY_ID_REGEX.matches(dto.id) || !seenIds.add(dto.id)) {
+                        failures++
+                        return@forEach
+                    }
+                    if (dto.fileName.isNotBlank() &&
+                        !SSH_KEY_FILE_REGEX.matches(dto.fileName)
+                    ) {
+                        failures++
+                        return@forEach
+                    }
                     val exists = prefs.contains("key_${dto.id}_name")
                     if (conflictPolicy ==
                         com.hulicode.feature.backup.domain.ConflictPolicy.MERGE && exists
                     ) return@forEach
+                    val sshDir = File(context.filesDir, "ssh_keys")
                     val keyFile = if (dto.fileName.isNotBlank()) {
-                        File(File(context.filesDir, "ssh_keys"), dto.fileName)
+                        File(sshDir, dto.fileName).takeIf {
+                            it.canonicalFile.parentFile == sshDir.canonicalFile
+                        }
                     } else null
                     val path = keyFile?.takeIf { it.isFile }?.absolutePath
                         ?: prefs.getString("key_${dto.id}_path", null)
@@ -460,6 +482,17 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
                 // 不被备份覆盖（此前 IM 段无视 conflictPolicy 全量覆盖）。
                 val merge = conflictPolicy ==
                     com.hulicode.feature.backup.domain.ConflictPolicy.MERGE
+                if (!merge) {
+                    // OVERWRITE 整段替换：旧 secrets/owner/allowList/bindings
+                    // 不得与新 config 组合生效（旧凭据+新管理权限）。备份
+                    // 未带 secrets 时旧秘密一并清除，账号还原后本就禁用，
+                    // 用户重新填凭据再启用。
+                    prefs.all.keys
+                        .filter { key -> IM_SECRET_PREFIXES.any { key.startsWith(it) } }
+                        .forEach { editor.remove(it) }
+                    if (dto.configJson.isBlank()) editor.remove("config")
+                    if (dto.bindingsJson.isBlank()) editor.remove("bindings")
+                }
                 if (dto.configJson.isNotBlank() &&
                     !(merge && prefs.contains("config"))
                 ) {

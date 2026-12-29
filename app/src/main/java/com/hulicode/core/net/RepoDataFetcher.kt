@@ -40,7 +40,8 @@ class RepoDataFetcher(
      * 成功时降级为只用不落盘：不写缓存、不刷 ETag/缓存时间，下次仍
      * 重新对账，毒化不了 12h 缓存。
      */
-    private val requireCorroboration: Boolean = false
+    // 默认开启互证：此前默认 false 且无调用方开启，互证是死代码、首成功即落盘。
+    private val requireCorroboration: Boolean = true
 ) {
 
     /**
