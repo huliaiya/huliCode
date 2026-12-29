@@ -648,14 +648,6 @@
     <string name="provider_vendor_preset">厂商预设</string>
     <string name="provider_vendor_preset_select_title">选择厂商预设</string>
     <string name="provider_vendor_preset_custom">自定义</string>
-    <string name="huli_quota_reset_notify_title">额度重置通知</string>
-    <string name="huli_quota_reset_notify_desc">每日次数与 token 额度重置（北京时间午夜）时发一条本地通知，默认关闭</string>
-    <string name="huli_quota_reset_notify_permission_desc">通知权限未开启，重置通知发不出来，点这里去开启</string>
-    <string name="huli_quota_reset_notification_title">额度已重置</string>
-    <string name="huli_quota_reset_notification_body_fmt">公益站今日额度已重置：%1$s 次、%2$s token，可以继续使用了。</string>
-    <string name="huli_quota_reset_notification_body_requests_fmt">公益站今日额度已重置：%1$s 次，可以继续使用了。</string>
-    <string name="huli_quota_reset_notification_body_tokens_fmt">公益站今日额度已重置：%1$s token，可以继续使用了。</string>
-    <string name="huli_quota_reset_notification_body">公益站今日次数与 token 额度已重置，可以继续使用了。</string>
     <string name="main_tab_home">首页</string>
     <string name="main_tab_chat">对话</string>
     <string name="main_tab_group_chat">群聊</string>
@@ -732,10 +724,7 @@
     <string name="notification_channel_agent_approval_desc">AI 在后台请求授权、提问或等待计划审批时弹出的通知</string>
     <string name="notification_channel_plugin_events">插件通知</string>
     <string name="notification_channel_plugin_events_desc">插件通过 host.notify 发送的通知</string>
-    <string name="notification_channel_huli_quota_reset">额度重置通知</string>
-    <string name="notification_channel_huli_quota_reset_desc">公益站每日次数与 token 额度重置时弹出的通知</string>
     <string name="notification_approval_title">AI 等待你的确认</string>
-    <string name="notification_approval_multi_title">%1$d 个任务等待确认</string>
     <string name="notification_approval_label_permission">需要授权</string>
     <string name="notification_approval_label_question">需要回答</string>
     <string name="notification_approval_label_plan">等待计划审批</string>

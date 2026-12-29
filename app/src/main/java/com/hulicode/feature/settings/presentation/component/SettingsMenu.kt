@@ -17,9 +17,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -108,34 +111,59 @@ internal fun SettingsMenu(
     val loginNotOpen = stringResource(R.string.login_not_open)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = searchQuery.trim()
-    val searchItems = settingsSearchItems(
-        SettingsCatalogArgs(
-            onOpenTerminalSettingsSheet = onOpenTerminalSettingsSheet,
-            onOpenBackgroundSheet = onOpenBackgroundSheet,
-            onOpenLanguageSheet = onOpenLanguageSheet,
-            onOpenManual = onOpenManual,
-            onRerunOnboarding = onRerunOnboarding,
-            // 与菜单顶部登录入口一致：暂未开放，只提示
-            onOpenLoginEntry = {
-                Toast.makeText(context, loginNotOpen, Toast.LENGTH_SHORT).show()
-            },
-            providers = providers,
-            pluginPages = pluginPages,
-            pluginLanguageTag = pluginLanguageTag,
-            onOpenPluginPage = onOpenPluginPage,
-            onOpen = { section, focusTitle ->
-                if (focusTitle != null) onOpenFocused(section, focusTitle) else onOpen(section)
-            }
-        )
-    )
-    // 分词 AND 匹配后按相关度降序，同标题+说明+聚焦行去重（同名不同跳转目标不误合并），封顶展示（总数在结果头标注）
-    val searchTokens = SettingsSearchItem.tokenize(normalizedQuery)
-    val rankedResults = if (searchTokens.isEmpty()) emptyList()
-    else searchItems
-        .mapNotNull { item -> item.score(searchTokens).takeIf { it > 0 }?.let { item to it } }
-        .sortedByDescending { it.second }
-        .map { it.first }
-        .distinctBy { Triple(it.title, it.subtitle, it.focusTitle) }
+    // 索引缓存：此前每次重组（打字、滚动状态变化等）都全量重建
+    // 五百余条索引并逐条归一化，空查询也建。现空查询不建；搜索中
+    // 只在供应商/插件页/语言变化时重建。回调经 rememberUpdatedState
+    // 转发，缓存条目的 onClick 不会捕获过期 lambda。
+    val configuration = LocalConfiguration.current
+    val latestOnOpenTerminal by rememberUpdatedState(onOpenTerminalSettingsSheet)
+    val latestOnOpenBackground by rememberUpdatedState(onOpenBackgroundSheet)
+    val latestOnOpenLanguage by rememberUpdatedState(onOpenLanguageSheet)
+    val latestOnOpenManual by rememberUpdatedState(onOpenManual)
+    val latestOnRerunOnboarding by rememberUpdatedState(onRerunOnboarding)
+    val latestOnOpenPluginPage by rememberUpdatedState(onOpenPluginPage)
+    val latestOnOpen by rememberUpdatedState(onOpen)
+    val latestOnOpenFocused by rememberUpdatedState(onOpenFocused)
+    val searchItems = if (normalizedQuery.isEmpty()) {
+        emptyList()
+    } else {
+        remember(providers, pluginPages, pluginLanguageTag, configuration) {
+            val localized = context.createConfigurationContext(configuration)
+            settingsSearchItems(
+                SettingsCatalogArgs(
+                    onOpenTerminalSettingsSheet = { latestOnOpenTerminal() },
+                    onOpenBackgroundSheet = { latestOnOpenBackground() },
+                    onOpenLanguageSheet = { latestOnOpenLanguage() },
+                    onOpenManual = { latestOnOpenManual() },
+                    onRerunOnboarding = { latestOnRerunOnboarding() },
+                    // 与菜单顶部登录入口一致：暂未开放，只提示
+                    onOpenLoginEntry = {
+                        Toast.makeText(context, loginNotOpen, Toast.LENGTH_SHORT).show()
+                    },
+                    providers = providers,
+                    pluginPages = pluginPages,
+                    pluginLanguageTag = pluginLanguageTag,
+                    onOpenPluginPage = { page -> latestOnOpenPluginPage(page) },
+                    onOpen = { section, focusTitle ->
+                        if (focusTitle != null) latestOnOpenFocused(section, focusTitle)
+                        else latestOnOpen(section)
+                    }
+                )
+            ) { resId -> localized.getString(resId) }
+        }
+    }
+    // 分词 AND 匹配后按相关度降序；去重键含标题+说明+聚焦行+关键词，
+    // 同名不同入口（不同分区/弹层/关键词）不被合并吞掉。结果同样
+    // remember，只在索引或查询变化时重算评分，封顶展示（总数在结果头标注）。
+    val rankedResults = remember(searchItems, normalizedQuery) {
+        val searchTokens = SettingsSearchItem.tokenize(normalizedQuery)
+        if (searchTokens.isEmpty()) emptyList()
+        else searchItems
+            .mapNotNull { item -> item.score(searchTokens).takeIf { it > 0 }?.let { item to it } }
+            .sortedByDescending { it.second }
+            .map { it.first }
+            .distinctBy { listOf(it.title, it.subtitle, it.focusTitle, it.keywords) }
+    }
     val searchResults = rankedResults.take(MAX_SEARCH_RESULTS)
     Column(
         modifier = Modifier

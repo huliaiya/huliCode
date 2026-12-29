@@ -40,19 +40,10 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.McpPill
 import com.hulicode.feature.agent.domain.provider.model.ProviderProfile
-import com.hulicode.feature.settings.data.local.ProviderPreset
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ExternalLink
 
-// 预设搜索匹配：名称/地址/类型/标签/徽标任一包含查询词（自定义入口同样受筛）。
-internal fun presetMatchesQuery(preset: ProviderPreset, query: String): Boolean {
-    val q = query.trim().lowercase()
-    if (q.isEmpty()) return true
-    val fields = listOf(preset.name, preset.baseUrl, preset.type, preset.badge.orEmpty()) +
-        preset.tags + preset.models
-    return fields.any { it.lowercase().contains(q) }
-}
-
+// 自定义入口搜索匹配：名称包含查询词才显示。
 internal fun textMatchesQuery(text: String, query: String): Boolean {
     val q = query.trim().lowercase()
     return q.isEmpty() || text.lowercase().contains(q)
@@ -67,7 +58,6 @@ internal fun ProviderPresetSheet(
     title: String,
     onDismiss: () -> Unit,
     onSelectCustom: () -> Unit,
-    onSelectOfficial: (ProviderPreset) -> Unit,
     onSelectProfile: (ProviderProfile) -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current

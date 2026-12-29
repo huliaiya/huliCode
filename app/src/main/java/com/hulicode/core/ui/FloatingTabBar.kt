@@ -7,7 +7,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -434,7 +433,7 @@ fun FloatingTabBar(
             }
 
             Row(
-                modifier = Modifier.fillMaxHeight()
+                modifier = Modifier.fillMaxHeight().selectableGroup()
             ) {
                 items.forEachIndexed { index, item ->
                     val isSelected = index == pagerState.currentPage
@@ -470,9 +469,12 @@ fun FloatingTabBar(
                                 scaleY = tabScale
                             }
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(
+                            // 无障碍：Tab 语义+选中状态（此前裸 clickable）。
+                            .selectable(
+                                selected = isSelected,
                                 interactionSource = interactionSource,
                                 indication = null,
+                                role = Role.Tab,
                                 onClick = {
                                     coroutineScope.launch {
                                         pagerState.animateScrollToPage(
@@ -654,7 +656,7 @@ fun FloatingTabBar(
             }
 
             Row(
-                modifier = Modifier.fillMaxHeight()
+                modifier = Modifier.fillMaxHeight().selectableGroup()
             ) {
                 items.forEachIndexed { index, item ->
                     val isSelected = index == selected
@@ -690,9 +692,11 @@ fun FloatingTabBar(
                                 scaleY = tabScale
                             }
                             .clip(RoundedCornerShape(16.dp))
-                            .clickable(
+                            .selectable(
+                                selected = isSelected,
                                 interactionSource = interactionSource,
                                 indication = null,
+                                role = Role.Tab,
                                 onClick = { onSelect(index) }
                             )
                             .padding(horizontal = 4.dp, vertical = 2.dp),

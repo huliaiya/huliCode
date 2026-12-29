@@ -177,13 +177,6 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                         providerProfilePrefill = null
                         section = SettingsSection.ProviderEditor
                     },
-                    onSelectOfficial = { preset ->
-                        showAddProviderSheet = false
-                        editingProvider = null
-                        providerPresetPrefill = preset
-                        providerProfilePrefill = null
-                        section = SettingsSection.ProviderEditor
-                    },
                     onSelectProfile = { profile ->
                         showAddProviderSheet = false
                         editingProvider = null

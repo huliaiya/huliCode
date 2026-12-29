@@ -5,7 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -165,7 +167,7 @@ fun SegmentedTabs(
                     )
             )
         }
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxSize().selectableGroup()) {
             labels.forEachIndexed { index, label ->
                 val isSelected = safeSelected == index
                 Box(
@@ -175,9 +177,13 @@ fun SegmentedTabs(
                         .clip(thumbShape)
                         .then(
                             if (enabled) {
-                                Modifier.clickable(
+                                // 无障碍：分段是 Tab 语义并报选中状态，
+                                // 此前裸 clickable 读屏分不清当前段。
+                                Modifier.selectable(
+                                    selected = isSelected,
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
+                                    indication = null,
+                                    role = Role.Tab
                                 ) { onSelect(index) }
                             } else {
                                 Modifier

@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -273,25 +274,68 @@ class GroupChatCoordinator @Inject constructor(
 
     /**
      * 按设置的最大并发同时发言数执行一批成员，结果按入参顺序返回。
-     * maxConcurrent=1（默认）时与此前逐个发言完全一致（后发言者能看到
-     * 前者回复）；调大后同批成员并行、互看不到同批回复，属用户显式
-     * 选择的速度/上下文取舍。此前该设置只有模型字段与 AppControl
-     * 入口，协调器从不读取，调了也不生效。
+     * maxConcurrent=1（默认）时逐个发言，后发言者能看到前者回复
+     * （[block] 的快照参数为 null，调用方现取 transcript）。
+     * 并行时整批共用开批前同一份 transcript 快照：后启动/后读的
+     * 成员看不到同批成员已落盘的回复，更看不到未完成输出——此前
+     * 各成员在 block 内现取 currentMessages，先完成者落盘后，
+     * 排队等信号量的成员启动时就会读到同批回复，快照不一致。
+     * 单个成员异常（runOne 未兜住的取消/回调/落盘异常）只转成该
+     * 成员的失败 outcome 并落一条系统提示，不连带取消整批：此前
+     * coroutineScope + awaitAll 下一员抛 CancellationException
+     * 会取消全部同批成员。整轮被用户停止/外层超时（父协程已取消）
+     * 时仍上抛，不把取消吞成成员失败继续跑。
      */
     private suspend fun runMembersConcurrently(
+        groupId: String,
         members: List<GroupAgentProfile>,
-        block: suspend (GroupAgentProfile) -> AgentOutcome
+        block: suspend (GroupAgentProfile, List<GroupChatMessage>?) -> AgentOutcome
     ): List<AgentOutcome> {
         if (members.isEmpty()) return emptyList()
         val limit = repository.snapshot.value.settings.normalized().maxConcurrent
             .coerceIn(1, members.size)
-        if (limit == 1) return members.map { block(it) }
+        if (limit == 1) return members.map { member ->
+            runMemberIsolated(groupId, member) { block(member, null) }
+        }
+        val batchTranscript = currentMessages(groupId)
         val semaphore = Semaphore(limit)
-        return coroutineScope {
+        return supervisorScope {
             members.map { member ->
-                async { semaphore.withPermit { block(member) } }
+                async {
+                    semaphore.withPermit {
+                        runMemberIsolated(groupId, member) { block(member, batchTranscript) }
+                    }
+                }
             }.awaitAll()
         }
+    }
+
+    /** 单成员隔离执行：异常转失败 outcome；父协程已取消时上抛取消。 */
+    private suspend fun runMemberIsolated(
+        groupId: String,
+        member: GroupAgentProfile,
+        block: suspend () -> AgentOutcome
+    ): AgentOutcome = try {
+        block()
+    } catch (e: CancellationException) {
+        if (!currentCoroutineContext().isActive) throw e
+        memberFailureOutcome(groupId, member, e.message ?: context.getString(R.string.group_chat_interrupted))
+    } catch (e: Exception) {
+        if (!currentCoroutineContext().isActive) throw CancellationException("group turn cancelled")
+        memberFailureOutcome(groupId, member, e.message ?: e.javaClass.simpleName)
+    }
+
+    private fun memberFailureOutcome(
+        groupId: String,
+        member: GroupAgentProfile,
+        error: String
+    ): AgentOutcome {
+        val msg = systemMessage(
+            groupId,
+            context.getString(R.string.group_chat_reply_failed, member.name, error)
+        )
+        repository.appendMessage(msg)
+        return AgentOutcome(member, null, error)
     }
 
     private suspend fun handleUserMessage(
@@ -342,8 +386,8 @@ class GroupChatCoordinator @Inject constructor(
                 explicit.isNotEmpty() -> explicit
                 else -> emptyList()
             }
-            runMembersConcurrently(targets) { member ->
-                runOne(group, member, members, currentMessages(group.id),
+            runMembersConcurrently(group.id, targets) { member, snapshot ->
+                runOne(group, member, members, snapshot ?: currentMessages(group.id),
                     "用户在群里 @了你：\n$text\n\n请作为「${member.name}」回复。",
                     onStreaming, onStreamingEnd, onMessage)
             }
@@ -357,8 +401,8 @@ class GroupChatCoordinator @Inject constructor(
             }
             val outcomes = mutableListOf<AgentOutcome>()
             first.forEach { spoken += it.id }
-            outcomes += runMembersConcurrently(first) { member ->
-                runOne(group, member, members, currentMessages(group.id),
+            outcomes += runMembersConcurrently(group.id, first) { member, snapshot ->
+                runOne(group, member, members, snapshot ?: currentMessages(group.id),
                     "用户在群里发言：\n$text\n\n请作为「${member.name}」自由回复，直接给出你的观点。",
                     onStreaming, onStreamingEnd, onMessage)
             }
@@ -367,8 +411,8 @@ class GroupChatCoordinator @Inject constructor(
                 it.id != commander.id && it.id !in spoken && it.proactive &&
                     it.speakFrequency == GroupSpeakFrequency.HIGH
             }
-            outcomes += runMembersConcurrently(supplements) { member ->
-                runOne(group, member, members, currentMessages(group.id),
+            outcomes += runMembersConcurrently(group.id, supplements) { member, snapshot ->
+                runOne(group, member, members, snapshot ?: currentMessages(group.id),
                     "用户在群里发言：\n$text\n\n其他成员已回复，如有不同观点请作为「${member.name}」简短补充，没有就简短附议。",
                     onStreaming, onStreamingEnd, onMessage)
             }
@@ -384,8 +428,8 @@ class GroupChatCoordinator @Inject constructor(
             return
         }
         val initialOutcomes = if (directTargets.isNotEmpty()) {
-            runMembersConcurrently(directTargets) { member ->
-                val transcript = currentMessages(group.id)
+            runMembersConcurrently(group.id, directTargets) { member, snapshot ->
+                val transcript = snapshot ?: currentMessages(group.id)
                 val task = directTaskPrefix + "「${member.name}」回复。"
                 runOne(group, member, members, transcript, task, onStreaming, onStreamingEnd, onMessage)
             }
@@ -453,7 +497,7 @@ class GroupChatCoordinator @Inject constructor(
                     .distinctBy { it.id }
             }
             if (targets.isEmpty()) return
-            currentOutcomes = runMembersConcurrently(targets) { member ->
+            currentOutcomes = runMembersConcurrently(group.id, targets) { member, snapshot ->
                 val taskForMember = buildString {
                     appendLine("用户原始需求：")
                     appendLine(userText)
@@ -467,7 +511,7 @@ class GroupChatCoordinator @Inject constructor(
                     group = group,
                     agent = member,
                     members = members,
-                    transcript = currentMessages(group.id),
+                    transcript = snapshot ?: currentMessages(group.id),
                     task = taskForMember,
                     onStreaming = onStreaming,
                     onStreamingEnd = onStreamingEnd,

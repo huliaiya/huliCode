@@ -37,6 +37,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -77,9 +81,19 @@ internal fun CollapsibleGroupHeader(
     onToggle: () -> Unit,
     trailing: (@Composable RowScope.() -> Unit)? = null
 ) {
+    val expandLabel = stringResource(R.string.common_expand)
+    val collapseLabel = stringResource(R.string.common_collapse_action)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // 无障碍：整行合并为一个按钮节点并报展开/收起状态，
+            // 此前裸 clickable 无 role、标题与 chevron 分开读。
+            // trailing 可能含独立按钮（如添加），有 trailing 时不合并，
+            // 免得把尾随按钮的语义吞进标题节点。
+            .semantics(mergeDescendants = trailing == null) {
+                role = Role.Button
+                stateDescription = if (expanded) expandLabel else collapseLabel
+            }
             .clickable(onClick = onToggle)
             .padding(start = Spacing.md, end = Spacing.sm, top = Spacing.sm, bottom = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically
@@ -207,7 +221,16 @@ internal fun SettingsRow(
         .fillMaxWidth()
         .bringIntoViewRequester(bringIntoViewRequester)
         .background(highlightColor)
-        .let { if (onClick != null && enabled) it.clickable { onClick() } else it }
+        .let {
+            if (onClick != null && enabled) {
+                // 无障碍：可点击行报 Button role；无 trailing 时合并
+                // 标题/副标题为一个节点（此前标题、副标题、箭头分开
+                // 读且行本身无 role）。有 trailing 时不合并，开关/
+                // 按钮等尾随控件保留各自语义节点。
+                it.semantics(mergeDescendants = trailing == null) { role = Role.Button }
+                    .clickable { onClick() }
+            } else it
+        }
         .padding(horizontal = Spacing.lg, vertical = 11.dp)
     Row(
         modifier = baseModifier.alpha(if (enabled) 1f else 0.5f),

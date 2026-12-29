@@ -231,8 +231,11 @@ fun Modifier.subNavLongPressDrag(
 ): Modifier = pointerInput(enabled, key) {
     if (!enabled) return@pointerInput
     awaitEachGesture {
+        // requireUnconsumed=true：祖先已在 Initial pass 消费的按下
+        // （如抽屉/弹层手势）不再抢；子项 clickable 在 Main pass，
+        // Initial 阶段尚未消费，长按拖动照常成立。
         val down = awaitFirstDown(
-            requireUnconsumed = false,
+            requireUnconsumed = true,
             pass = PointerEventPass.Initial
         )
         var lastPosition = down.position
@@ -241,6 +244,10 @@ fun Modifier.subNavLongPressDrag(
             withTimeout(viewConfiguration.longPressTimeoutMillis) {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    // 第二指落下（双指滚动/缩放等）放弃长按，不抢手势。
+                    if (event.changes.any { it.id != down.id && it.pressed }) {
+                        return@withTimeout
+                    }
                     val change = event.changes.firstOrNull { it.id == down.id }
                         ?: return@withTimeout
                     if (change.changedToUpIgnoreConsumed()) return@withTimeout
@@ -258,21 +265,39 @@ fun Modifier.subNavLongPressDrag(
         if (!longPressed) return@awaitEachGesture
         onDragStart(lastPosition, size)
         var cancelled = false
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull { it.id == down.id }
-            if (change == null) {
-                cancelled = true
-                break
+        var completed = false
+        try {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                // 拖动中第二指落下按取消处理：继续跟第一指会在换指/
+                // 双指操作时让滑块跳变，且松手吸附目标不可预测。
+                if (event.changes.any { it.id != down.id && it.pressed }) {
+                    cancelled = true
+                    break
+                }
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null) {
+                    cancelled = true
+                    break
+                }
+                // Initial pass 消费移动/抬起：子项 clickable 的抬起
+                // 已被消费不会误触点击，父级滚动也拿不到后续移动，
+                // 拖动期间不滚页面；长按成立前不消费，点击/滚动照常。
+                change.consume()
+                if (change.changedToUpIgnoreConsumed()) break
+                if (!change.pressed) {
+                    cancelled = true
+                    break
+                }
+                onDrag(change.position, size)
             }
-            change.consume()
-            if (change.changedToUpIgnoreConsumed()) break
-            if (!change.pressed) {
-                cancelled = true
-                break
-            }
-            onDrag(change.position, size)
+            completed = true
+        } finally {
+            // pointerInput 因 key/enabled 变化或控件离场被取消时，
+            // 此前 onDragCancel 永不回调，调用方 dragFraction 卡在
+            // 非 NaN，滑块冻在拖动位置且 isDragging 恒真。取消路径
+            // 也必须通知收尾（状态写在取消中仍可执行）。
+            if (!completed || cancelled) onDragCancel() else onDragEnd()
         }
-        if (cancelled) onDragCancel() else onDragEnd()
     }
 }

@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
@@ -42,6 +45,7 @@ fun LoginNotOpenEntry(modifier: Modifier = Modifier) {
                     shape, MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
                 ) else Modifier
             )
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable { Toast.makeText(context, notOpen, Toast.LENGTH_SHORT).show() },
         shape = shape,
         color = if (globalMaterial) androidx.compose.ui.graphics.Color.Transparent

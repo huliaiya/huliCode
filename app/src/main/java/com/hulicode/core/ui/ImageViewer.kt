@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -187,7 +188,7 @@ fun ImageViewerHost(
                 ViewerLoad.Failed -> LoadFailedPlaceholder(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .clickable(onClick = state::dismiss)
+                        .clickable(onClickLabel = stringResource(R.string.common_close), role = Role.Button, onClick = state::dismiss)
                         .padding(Spacing.lg)
                 )
 

@@ -1,7 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.res.stringResource
 import com.hulicode.R
 import com.hulicode.core.plugin.PluginPage
 import com.hulicode.core.plugin.PluginUiSlots
@@ -159,9 +157,15 @@ internal data class SettingsCatalogArgs(
 /**
  * 设置目录单一数据源：菜单与搜索共用同一份条目，避免「菜单有、搜索搜不到」。
  * 页面内具体设置项也进入索引，点击跳转到其所属分区；插件设置页动态追加。
+ *
+ * 非 Composable：字符串经 [resolveString] 解析（调用方按当前
+ * Configuration 构造），索引可 remember 缓存、只在供应商/插件/
+ * 语言变化时重建，不再每次重组全量重建五百余条并重复归一化。
  */
-@Composable
-internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearchItem> {
+internal fun settingsSearchItems(
+    args: SettingsCatalogArgs,
+    resolveString: (Int) -> String
+): List<SettingsSearchItem> {
     val onOpen = args.onOpen
     val items = ArrayList<SettingsSearchItem>()
 
@@ -191,12 +195,12 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
         else -> R.string.settings_category_help to "帮助与关于 help about"
     }
 
-    @Composable fun section(titleRes: Int, section: SettingsSection, keywords: String = "") {
-        val title = stringResource(titleRes)
+    fun section(titleRes: Int, section: SettingsSection, keywords: String = "") {
+        val title = resolveString(titleRes)
         val (groupRes, groupKeywords) = groupOf(section)
         items += SettingsSearchItem(
             title = title,
-            subtitle = stringResource(groupRes),
+            subtitle = resolveString(groupRes),
             keywords = "$title $keywords $groupKeywords",
             isSection = true,
             onClick = { if (section == SettingsSection.Menu) Unit else onOpen(section, null) }
@@ -204,11 +208,11 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     }
 
     /** 菜单分组标题本身也可搜：点击跳该组第一个入口。 */
-    @Composable fun groupEntry(titleRes: Int, keywords: String, firstTitleRes: Int, onClick: () -> Unit) {
-        val title = stringResource(titleRes)
+    fun groupEntry(titleRes: Int, keywords: String, firstTitleRes: Int, onClick: () -> Unit) {
+        val title = resolveString(titleRes)
         items += SettingsSearchItem(
             title = title,
-            subtitle = stringResource(firstTitleRes),
+            subtitle = resolveString(firstTitleRes),
             keywords = "$title 分组 category $keywords",
             isSection = true,
             onClick = onClick
@@ -219,16 +223,16 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
      * 页内具体设置项。focus=false 用于标题不是设置行原文的项（编辑层字段、分类名等），
      * 点击只跳分区不高亮，避免高亮到同名行。
      */
-    @Composable fun entry(
+    fun entry(
         titleRes: Int,
         descRes: Int?,
         section: SettingsSection,
         keywords: String = "",
         focus: Boolean = true
     ) {
-        val title = stringResource(titleRes)
-        val desc = descRes?.let { stringResource(it) }.orEmpty()
-        val sectionTitle = stringResource(section.titleRes)
+        val title = resolveString(titleRes)
+        val desc = descRes?.let { resolveString(it) }.orEmpty()
+        val sectionTitle = resolveString(section.titleRes)
         items += SettingsSearchItem(
             title = title,
             subtitle = listOf(sectionTitle, desc).filter { it.isNotBlank() }.joinToString(" · "),
@@ -239,8 +243,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     }
 
     /** 标题带格式符（字号 %1$d%%）等无法直接登记的项：自定义标题，只跳分区。 */
-    @Composable fun customEntry(title: String, section: SettingsSection, keywords: String = "") {
-        val sectionTitle = stringResource(section.titleRes)
+    fun customEntry(title: String, section: SettingsSection, keywords: String = "") {
+        val sectionTitle = resolveString(section.titleRes)
         items += SettingsSearchItem(
             title = title,
             subtitle = sectionTitle,
@@ -250,16 +254,16 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     }
 
     /** 弹层内部项：标题为弹层里的行标题，点击打开对应弹层。 */
-    @Composable fun sheetEntry(
+    fun sheetEntry(
         titleRes: Int,
         descRes: Int?,
         sheetTitleRes: Int,
         keywords: String,
         onClick: () -> Unit
     ) {
-        val title = stringResource(titleRes)
-        val desc = descRes?.let { stringResource(it) }.orEmpty()
-        val sheetTitle = stringResource(sheetTitleRes)
+        val title = resolveString(titleRes)
+        val desc = descRes?.let { resolveString(it) }.orEmpty()
+        val sheetTitle = resolveString(sheetTitleRes)
         items += SettingsSearchItem(
             title = title,
             subtitle = listOf(sheetTitle, desc).filter { it.isNotBlank() }.joinToString(" · "),
@@ -302,11 +306,11 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
     section(R.string.container_download_image, SettingsSection.ContainerDownloads, "下载 镜像 image download xiazai xiazaijingxiang xz xzjx jingxiang jx")
 
     // 弹层/动作入口（分组名已通过各分区条目的 subtitle 参与匹配）
-    items += SettingsSearchItem(title = stringResource(R.string.terminal_settings_title), subtitle = stringResource(R.string.settings_category_general), keywords = "终端 terminal zhongduan zd", onClick = args.onOpenTerminalSettingsSheet)
-    items += SettingsSearchItem(title = stringResource(R.string.settings_background_image), subtitle = stringResource(R.string.settings_category_general), keywords = "背景 图片 透明度 隐藏个人背景图 background opacity beijingtu bjt beijing bj", onClick = args.onOpenBackgroundSheet)
-    items += SettingsSearchItem(title = stringResource(R.string.settings_language), subtitle = stringResource(R.string.settings_category_general), keywords = "语言 简体中文 繁體中文 简体 繁体 english 中文 language yuyan yy", onClick = args.onOpenLanguageSheet)
-    items += SettingsSearchItem(title = stringResource(R.string.settings_user_guide), subtitle = stringResource(R.string.settings_category_help), keywords = "使用 手册 文档 guide manual shouce sc shiyongshouce sysc", onClick = args.onOpenManual)
-    items += SettingsSearchItem(title = stringResource(R.string.settings_rerun_onboarding), subtitle = stringResource(R.string.settings_category_help), keywords = "引导 onboarding yindao yd", onClick = args.onRerunOnboarding)
+    items += SettingsSearchItem(title = resolveString(R.string.terminal_settings_title), subtitle = resolveString(R.string.settings_category_general), keywords = "终端 terminal zhongduan zd", onClick = args.onOpenTerminalSettingsSheet)
+    items += SettingsSearchItem(title = resolveString(R.string.settings_background_image), subtitle = resolveString(R.string.settings_category_general), keywords = "背景 图片 透明度 隐藏个人背景图 background opacity beijingtu bjt beijing bj", onClick = args.onOpenBackgroundSheet)
+    items += SettingsSearchItem(title = resolveString(R.string.settings_language), subtitle = resolveString(R.string.settings_category_general), keywords = "语言 简体中文 繁體中文 简体 繁体 english 中文 language yuyan yy", onClick = args.onOpenLanguageSheet)
+    items += SettingsSearchItem(title = resolveString(R.string.settings_user_guide), subtitle = resolveString(R.string.settings_category_help), keywords = "使用 手册 文档 guide manual shouce sc shiyongshouce sysc", onClick = args.onOpenManual)
+    items += SettingsSearchItem(title = resolveString(R.string.settings_rerun_onboarding), subtitle = resolveString(R.string.settings_category_help), keywords = "引导 onboarding yindao yd", onClick = args.onRerunOnboarding)
 
     // 菜单分组标题本身（点击跳组内第一个入口；帮助组首项为使用手册）
     groupEntry(R.string.settings_category_general, "通用设置 general", SettingsSection.General.titleRes) { onOpen(SettingsSection.General, null) }
@@ -318,8 +322,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
 
     // 登录入口占位（暂未开放）：与菜单顶部入口一致，点击只提示
     items += SettingsSearchItem(
-        title = stringResource(R.string.login_entry_title),
-        subtitle = stringResource(R.string.login_not_open),
+        title = resolveString(R.string.login_entry_title),
+        subtitle = resolveString(R.string.login_not_open),
         keywords = "登录 账号 注册 sign in login account denglu dl zhanghao zh",
         onClick = { args.onOpenLoginEntry?.invoke() }
     )
@@ -878,7 +882,7 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
 
     // 动态供应商/模型名：供应商名与模型名都可搜，点击跳供应商分区
     run {
-        val providersTitle = stringResource(SettingsSection.Providers.titleRes)
+        val providersTitle = resolveString(SettingsSection.Providers.titleRes)
         val seenProviders = HashSet<String>()
         val modelProviders = LinkedHashMap<String, MutableList<String>>()
         args.providers.forEach { provider ->
@@ -924,8 +928,8 @@ internal fun settingsSearchItems(args: SettingsCatalogArgs): List<SettingsSearch
         val title = page.title.resolve(args.pluginLanguageTag)
         items += SettingsSearchItem(
             title = title,
-            subtitle = stringResource(slotSection.titleRes),
-            keywords = "$title 插件 plugin ${stringResource(slotSection.titleRes)}",
+            subtitle = resolveString(slotSection.titleRes),
+            keywords = "$title 插件 plugin ${resolveString(slotSection.titleRes)}",
             onClick = { args.onOpenPluginPage(page) }
         )
     }

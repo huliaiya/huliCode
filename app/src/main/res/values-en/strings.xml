@@ -649,14 +649,6 @@
     <string name="provider_vendor_preset">Vendor preset</string>
     <string name="provider_vendor_preset_select_title">Choose vendor preset</string>
     <string name="provider_vendor_preset_custom">Custom</string>
-    <string name="huli_quota_reset_notify_title">Quota reset notifications</string>
-    <string name="huli_quota_reset_notify_desc">Send a local notification when the daily request and token quota resets (midnight Beijing time). Off by default</string>
-    <string name="huli_quota_reset_notify_permission_desc">Notification permission is off, so reset notifications cannot be delivered. Tap to enable</string>
-    <string name="huli_quota_reset_notification_title">Quota reset</string>
-    <string name="huli_quota_reset_notification_body_fmt">Your Huli quota has reset: %1$s requests and %2$s tokens today.</string>
-    <string name="huli_quota_reset_notification_body_requests_fmt">Your Huli quota has reset: %1$s requests today.</string>
-    <string name="huli_quota_reset_notification_body_tokens_fmt">Your Huli quota has reset: %1$s tokens today.</string>
-    <string name="huli_quota_reset_notification_body">Your Huli Public Station daily request and token quota has reset and is ready to use.</string>
     <string name="main_tab_home">Home</string>
     <string name="main_tab_chat">Chat</string>
     <string name="main_tab_group_chat">Groups</string>
@@ -733,10 +725,7 @@
     <string name="notification_channel_agent_approval_desc">Notifications shown when the AI requests permission, asks a question, or waits for plan approval in the background</string>
     <string name="notification_channel_plugin_events">Plugin notifications</string>
     <string name="notification_channel_plugin_events_desc">Notifications sent by plugins through host.notify</string>
-    <string name="notification_channel_huli_quota_reset">Quota reset notifications</string>
-    <string name="notification_channel_huli_quota_reset_desc">Notifications shown when the Huli Public Station daily request and token quota resets</string>
     <string name="notification_approval_title">AI is waiting for your confirmation</string>
-    <string name="notification_approval_multi_title">%1$d tasks awaiting confirmation</string>
     <string name="notification_approval_label_permission">Permission required</string>
     <string name="notification_approval_label_question">Answer required</string>
     <string name="notification_approval_label_plan">Plan approval</string>

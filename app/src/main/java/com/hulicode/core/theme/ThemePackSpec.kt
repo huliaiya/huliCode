@@ -215,21 +215,21 @@ object ThemePackAssetReader {
             // 部分现有界面通过主题底色判断明暗。
             checkAsset(themePackColor(it.light.background).luminance() >= 0.5f &&
                 themePackColor(it.dark.background).luminance() < 0.5f, "app: light/dark background")
-            // 对比度校验防看不见字：正文 ≥4.5、次要文字与主色（图标/选中态）≥3。
+            // 对比度校验防看不见字，覆盖全部文字/强调色与底色组合：
+            // 正文 ≥4.5、次要文字与主色（图标/选中态）≥3，底色含
+            // surfaceVariant（卡片/chip 底，正文与次要文字都落在上面）。
+            // secondary/tertiary 只作强调色，阈值 2.5：内置 coffee 浅色
+            // secondary 对底色约 2.6，按 3 会误杀与内置等价的合法主题。
+            // outline/outlineVariant 是刻意弱化的描边（内置浅色约 1.5），不校验。
             for ((label, seed) in listOf("light" to it.light, "dark" to it.dark)) {
+                for (base in listOf(seed.background, seed.surface, seed.surfaceVariant)) {
+                    checkContrast(seed.onSurface, base, 4.5f, "app.$label.onSurface", strictContrast)
+                    checkContrast(seed.onSurfaceVariant, base, 3f, "app.$label.onSurfaceVariant", strictContrast)
+                    checkContrast(seed.primary, base, 3f, "app.$label.primary", strictContrast)
+                }
                 for (base in listOf(seed.background, seed.surface)) {
-                    checkContrast(
-                        colorContrastRatio(themePackColor(seed.onSurface), themePackColor(base)) >= 4.5f,
-                        "app.$label.onSurface contrast", strictContrast
-                    )
-                    checkContrast(
-                        colorContrastRatio(themePackColor(seed.onSurfaceVariant), themePackColor(base)) >= 3f,
-                        "app.$label.onSurfaceVariant contrast", strictContrast
-                    )
-                    checkContrast(
-                        colorContrastRatio(themePackColor(seed.primary), themePackColor(base)) >= 3f,
-                        "app.$label.primary contrast", strictContrast
-                    )
+                    checkContrast(seed.secondary, base, 2.5f, "app.$label.secondary", strictContrast)
+                    checkContrast(seed.tertiary, base, 2.5f, "app.$label.tertiary", strictContrast)
                 }
             }
         }
@@ -238,6 +238,20 @@ object ThemePackAssetReader {
             checkAsset(key.length <= 80 && iconKey.matches(key), "icons: invalid key")
             checkAsset(icon.file != null || icon.lightColor != null || icon.darkColor != null, "icons.$key")
             colors(listOfNotNull(icon.lightColor, icon.darkColor))
+            // 单图标色与 iconColors 同口径：包给了 App 配色时须能在对应
+            // 明暗底色（background/surface）上看清，此前只查 iconColors 漏了这里。
+            spec.app?.let { app ->
+                icon.lightColor?.let { color ->
+                    for (base in listOf(app.light.background, app.light.surface)) {
+                        checkContrast(color, base, 3f, "icons.$key.lightColor", strictContrast)
+                    }
+                }
+                icon.darkColor?.let { color ->
+                    for (base in listOf(app.dark.background, app.dark.surface)) {
+                        checkContrast(color, base, 3f, "icons.$key.darkColor", strictContrast)
+                    }
+                }
+            }
             icon.file?.let { iconAsset(root, it) }
         }
         spec.iconColors?.let {
@@ -246,16 +260,15 @@ object ThemePackAssetReader {
             colors(values)
             // 包同时给了 App 配色时，图标色须能在对应明暗底色上看清（≥3）。
             spec.app?.let { app ->
-                for ((label, role, base) in listOf(
-                    Triple("light", it.light, app.light.background),
-                    Triple("dark", it.dark, app.dark.background)
+                for ((label, role, seed) in listOf(
+                    Triple("light", it.light, app.light),
+                    Triple("dark", it.dark, app.dark)
                 )) {
                     role?.values()?.forEach { value ->
                         // 图标色对比度：导入严格，已装存量只警告不消失。
-                        checkContrast(
-                            colorContrastRatio(themePackColor(value), themePackColor(base)) >= 3f,
-                            "iconColors.$label contrast", strictContrast
-                        )
+                        for (base in listOf(seed.background, seed.surface)) {
+                            checkContrast(value, base, 3f, "iconColors.$label", strictContrast)
+                        }
                     }
                 }
             }
@@ -263,10 +276,11 @@ object ThemePackAssetReader {
         spec.terminal?.let {
             checkAsset(it.ansi.size == 16, "terminal.ansi: expected 16 colors")
             colors(listOf(it.background, it.foreground, it.cursor) + it.ansi)
-            checkContrast(
-                colorContrastRatio(themePackColor(it.foreground), themePackColor(it.background)) >= 4.5f,
-                "terminal.foreground contrast", strictContrast
-            )
+            checkContrast(it.foreground, it.background, 4.5f, "terminal.foreground", strictContrast)
+            // 光标是非文字指示，阈值 2.5 防与背景同色看不见光标；
+            // ansi 16 色不校验：dim/bright-black 等在合法终端主题里
+            // 本就刻意低对比（如深色底上的黑色），按文字阈值会误杀。
+            checkContrast(it.cursor, it.background, 2.5f, "terminal.cursor", strictContrast)
         }
         spec.editor?.let {
             checkAsset(it.light != null || it.dark != null, "editor: expected light or dark")
@@ -313,20 +327,40 @@ object ThemePackAssetReader {
     internal fun backgroundAsset(root: File, path: String): File = asset(root, path, backgroundExtensions, MAX_BACKGROUND_BYTES)
 
     private fun checkEditorContrast(label: String, palette: ThemePackEditorColors, strictContrast: Boolean) {
-        checkContrast(
-            colorContrastRatio(themePackColor(palette.foreground), themePackColor(palette.background)) >= 4.5f,
-            "editor.$label.foreground contrast", strictContrast
-        )
+        checkContrast(palette.foreground, palette.background, 4.5f, "editor.$label.foreground", strictContrast)
         // comment 本就是弱化色、存量包普遍低于 3：已装加载只警告不拒绝。
-        checkContrast(
-            colorContrastRatio(themePackColor(palette.comment), themePackColor(palette.background)) >= 3f,
-            "editor.$label.comment contrast", strictContrast
-        )
+        checkContrast(palette.comment, palette.background, 3f, "editor.$label.comment", strictContrast)
+        // 语法色全覆盖：阈值 2.5——Solarized 等合法主题的个别语法色
+        // 对底色约 2.9，按正文 4.5/次要 3 都会误杀，2.5 只拦同色看不见。
+        for ((name, value) in listOf(
+            "string" to palette.string, "keyword" to palette.keyword,
+            "number" to palette.number, "function" to palette.function,
+            "type" to palette.type, "variable" to palette.variable,
+            "constant" to palette.constant, "operator" to palette.operator
+        )) {
+            checkContrast(value, palette.background, 2.5f, "editor.$label.$name", strictContrast)
+        }
+        // 选区底色之上的正文须可读（选区色与前景同色时选中文字消失）。
+        palette.selection?.let {
+            checkContrast(palette.foreground, it, 2.5f, "editor.$label.selection", strictContrast)
+        }
     }
 
-    /** 对比度门槛：导入时严格拒绝；已装加载降级警告，存量包不消失。 */
-    private fun checkContrast(valid: Boolean, message: String, strictContrast: Boolean) {
-        if (valid) return
+    /**
+     * 对比度门槛：导入时严格拒绝并明示实际比值与阈值；已装加载
+     * 降级警告，存量包不消失。personalization 自定义四色不在此校验：
+     * customThemePreset 推导时已 ensureContrastOn 自动修正到 ≥3。
+     */
+    private fun checkContrast(
+        foreground: String,
+        background: String,
+        minRatio: Float,
+        label: String,
+        strictContrast: Boolean
+    ) {
+        val ratio = colorContrastRatio(themePackColor(foreground), themePackColor(background))
+        if (ratio >= minRatio) return
+        val message = "$label contrast ${"%.2f".format(ratio)} < $minRatio"
         if (strictContrast) throw IOException(message)
         System.err.println("ThemePack contrast warning (installed pack kept): $message")
     }

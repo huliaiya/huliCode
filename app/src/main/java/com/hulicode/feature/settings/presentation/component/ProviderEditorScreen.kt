@@ -914,10 +914,6 @@ fun ProviderEditorScreen(
                 showVendorPresetSheet = false
                 editorState.clearVendorProfile()
             },
-            onSelectOfficial = { preset ->
-                showVendorPresetSheet = false
-                editorState.applyOfficialPreset(preset)
-            },
             onSelectProfile = { profile ->
                 showVendorPresetSheet = false
                 editorState.applyVendorProfile(profile)

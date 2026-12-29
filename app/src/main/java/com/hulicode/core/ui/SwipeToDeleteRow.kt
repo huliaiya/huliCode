@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -89,13 +93,21 @@ fun SwipeToDeleteRow(
             modifier = modifier
                 .fillMaxWidth()
                 .background(rowBackground)
-                .clickable(enabled = selectable) { onToggleSelect() },
+                // 无障碍：整行是 Checkbox 语义（报勾选状态），内层
+                // Checkbox 改纯展示免重复节点；此前裸 clickable
+                // 不报勾选状态，读屏分不清选没选。
+                .toggleable(
+                    value = selected,
+                    enabled = selectable,
+                    role = Role.Checkbox,
+                    onValueChange = { onToggleSelect() }
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
                 Checkbox(
                     checked = selected,
-                    onCheckedChange = { onToggleSelect() },
+                    onCheckedChange = null,
                     enabled = selectable,
                     colors = CheckboxDefaults.colors(
                         checkedColor = MaterialTheme.colorScheme.primary,
@@ -141,6 +153,7 @@ fun SwipeToDeleteRow(
                     .clip(RoundedCornerShape(10.dp))
                     .background(buttonBg)
                     .border(1.dp, buttonBorder, RoundedCornerShape(10.dp))
+                    .semantics(mergeDescendants = true) { role = Role.Button }
                     .clickable(enabled = deleteEnabled) {
                         coroutineScope.launch {
                             offsetX.animateTo(0f)
@@ -221,7 +234,8 @@ fun SwipeToDeleteRow(
                 }
                 .then(
                     if (onClick != null) {
-                        Modifier.clickable {
+                        // 内容可能含独立控件，只补 Button role 不合并。
+                        Modifier.semantics { role = Role.Button }.clickable {
                             if (offsetX.value < -10f) {
                                 coroutineScope.launch {
                                     offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))

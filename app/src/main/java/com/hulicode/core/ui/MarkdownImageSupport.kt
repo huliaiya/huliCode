@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
@@ -65,7 +66,7 @@ internal class MarkdownImageTransformer(
                 .fillMaxWidth()
                 .heightIn(max = MAX_HEIGHT_DP)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(onClickLabel = clickLabel) { viewer.show(markdownViewerRequest(link)) }
+                .clickable(onClickLabel = clickLabel, role = Role.Button) { viewer.show(markdownViewerRequest(link)) }
         }
         return ImageData(painter = p, modifier = modifier, contentScale = ContentScale.Fit)
     }

@@ -24,6 +24,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -249,6 +252,9 @@ fun GlobalPrimaryButton(
             modifier = modifier
                 .then(surface)
                 .alpha(if (enabled) 1f else 0.5f)
+                // 无障碍：合并图标+文字为一个 Button 节点（此前裸
+                // clickable 无 role，读屏只读到文字不报按钮）。
+                .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(enabled = enabled, onClick = onClick)
                 .heightIn(min = 40.dp)
                 .padding(horizontal = 20.dp, vertical = 10.dp),

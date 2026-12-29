@@ -132,6 +132,41 @@ class ThemePackAssetReaderTest {
     }
 
     @Test
+    fun rejectsUnreadableContrastInPreviouslyUncheckedSlots() {
+        val root = temporary.newFolder()
+        val seed = { secondary: String ->
+            "{\"primary\":\"#2563EB\",\"secondary\":\"$secondary\",\"tertiary\":\"#16A34A\"," +
+                "\"background\":\"#FFFFFF\",\"surface\":\"#FFFFFF\",\"surfaceVariant\":\"#FFFFFF\"," +
+                "\"onSurface\":\"#111111\",\"onSurfaceVariant\":\"#333333\",\"outline\":\"#999999\",\"outlineVariant\":\"#CCCCCC\"}"
+        }
+        val darkSeed = "{\"primary\":\"#60A5FA\",\"secondary\":\"#7DD3FC\",\"tertiary\":\"#22C55E\"," +
+            "\"background\":\"#000000\",\"surface\":\"#000000\",\"surfaceVariant\":\"#000000\"," +
+            "\"onSurface\":\"#FFFFFF\",\"onSurfaceVariant\":\"#DDDDDD\",\"outline\":\"#666666\",\"outlineVariant\":\"#444444\"}"
+        // secondary 与底色同色：此前只查 primary/onSurface 会漏放。
+        assertThrows(IOException::class.java) {
+            read(root, "\"app\":{\"light\":${seed("#FFFFFF")},\"dark\":$darkSeed}")
+        }
+        // 单图标色与 App 浅色底同色：此前只查 iconColors 会漏放。
+        assertThrows(IOException::class.java) {
+            read(
+                root,
+                "\"app\":{\"light\":${seed("#0284C7")},\"dark\":$darkSeed}," +
+                    "\"icons\":{\"chat.menu\":{\"lightColor\":\"#FFFFFF\"}}"
+            )
+        }
+        // 编辑器语法色与底色同色：此前只查 foreground/comment 会漏放。
+        assertThrows(IOException::class.java) {
+            read(
+                root,
+                "\"editor\":{\"light\":{\"background\":\"#FFFFFF\",\"foreground\":\"#111111\"," +
+                    "\"comment\":\"#666666\",\"string\":\"#008000\",\"keyword\":\"#FFFFFF\"," +
+                    "\"number\":\"#A31515\",\"function\":\"#795E26\",\"type\":\"#267F99\"," +
+                    "\"variable\":\"#001080\",\"constant\":\"#0070C1\",\"operator\":\"#000000\"}}"
+            )
+        }
+    }
+
+    @Test
     fun installedPackWithUnreadableContrastIsKept() {
         val root = temporary.newFolder()
         val seed = { bg: String, on: String ->

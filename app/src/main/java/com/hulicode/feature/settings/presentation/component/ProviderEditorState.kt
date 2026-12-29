@@ -154,23 +154,6 @@ internal class ProviderEditorState(
         }
     }
 
-    /** 应用 Huli 公益站等官方预设；不自动清空已添加的模型（预设自带模型时覆盖）。 */
-    fun applyOfficialPreset(preset: ProviderPreset) {
-        // Switching endpoint must not carry old secrets or sensitive config.
-        apiKey = ""; apiKeys.clear(); multiKeyEnabled = false
-        customHeaders.clear(); proxyEnabled = false; proxyHost = ""; proxyPort = 0
-        proxyUsername = ""; proxyPassword = ""; dashboardScriptPath = ""; scriptParams.clear()
-        vendorProfileId = null
-        name = preset.name
-        baseUrl = preset.baseUrl
-        runCatching { ProviderType.valueOf(preset.type.uppercase()) }.getOrNull()?.let { type = it }
-        if (preset.models.isNotEmpty()) {
-            models.clear()
-            models.addAll(preset.models.distinct())
-        }
-    }
-
-    
     /** 切回自定义：仅解除厂商档案绑定，保留当前字段供继续编辑。 */
     fun clearVendorProfile() {
         vendorProfileId = null
