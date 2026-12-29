@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="settings_permission_accessibility_keepalive_desc">已连接并保活中。还差一步防掉线：点上方「忽略电池优化」设为无限制，并开启自启动，退后台/划掉任务时系统更不易关掉无障碍</string>
+    <string name="settings_permission_accessibility_auto_restore">自动恢复无障碍</string>
+    <string name="settings_permission_accessibility_auto_restore_granted_desc">已授权：被系统摘掉或未绑定时自动恢复。在系统设置单独关闭也会被重新打开；要停用请关此开关</string>
+    <string name="settings_permission_accessibility_auto_restore_ungranted_desc">未授权：点此用 Shizuku/root 一键授权；都没有时用电脑执行 adb shell pm grant %1$s android.permission.WRITE_SECURE_SETTINGS</string>
+    <string name="settings_permission_accessibility_auto_restore_off_desc">已关闭：无障碍被关后不会自动恢复，需手动去系统设置开启</string>
 </resources>

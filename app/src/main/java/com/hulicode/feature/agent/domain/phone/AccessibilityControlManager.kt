@@ -48,7 +48,7 @@ data class PhoneUiSelector(
  *   冷却期内不重复提醒；
  * - 开关已开但实例未连接（进程被杀、刚开机）时不误报未授权：系统会自动重绑服务，
  *   等待即可，无需用户重新授权。
- * 应用无法自行开启无障碍（系统强制用户手动授权），这里只检测与引导，不绕过系统授权。
+ * 未取得 WRITE_SECURE_SETTINGS 时只检测与引导；用户曾明确开启且自动恢复开关开着并已授权时，由 A11yKeeper 合并写回名单自动恢复，应用内关开关立即停止。
  *
  * 保活（退后台/划掉任务不被关）：服务连接（或开关已开待重绑）期间向
  * [TerminalKeepaliveService] 登记轻量 owner，借前台服务防厂商清理杀进程
@@ -69,6 +69,27 @@ class AccessibilityControlManager @Inject constructor(
 
     private val _enabled = MutableStateFlow(false)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+    private val _autoRestoreEnabled = MutableStateFlow(true)
+    val autoRestoreEnabled: StateFlow<Boolean> = _autoRestoreEnabled.asStateFlow()
+
+    private val _writeSecureGranted = MutableStateFlow(false)
+    val writeSecureGranted: StateFlow<Boolean> = _writeSecureGranted.asStateFlow()
+
+    /**
+     * 自动恢复执行器：曾开启+开关开+已授权 WRITE_SECURE_SETTINGS 时，
+     * 被摘掉合并写回名单、在名单未绑定摘除重加。onStateMaybeChanged
+     * 回调 refresh 刷新状态（refresh 内再触发 check 靠退避/宽限防循环）。
+     */
+    val keeper: A11yKeeper by lazy {
+        A11yKeeper(
+            context = context,
+            prefs = prefs,
+            isServiceConnected = { service != null },
+            wasEnabledBefore = { prefs.getBoolean(KEY_WAS_ENABLED, false) },
+            onStateMaybeChanged = { refresh() }
+        )
+    }
 
     @Volatile
     private var service: PhoneControlAccessibilityService? = null
@@ -100,6 +121,7 @@ class AccessibilityControlManager @Inject constructor(
             .putLong(KEY_LAST_CONNECTED_AT, System.currentTimeMillis())
             .apply()
         FileLogger.i(TAG, "无障碍服务已连接")
+        keeper.onConnected()
         refresh()
     }
 
@@ -111,6 +133,7 @@ class AccessibilityControlManager @Inject constructor(
             context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
         )
         FileLogger.w(TAG, "无障碍服务已断开（开关状态以系统设置为准）")
+        keeper.onDisconnected()
         refresh()
     }
 
@@ -151,7 +174,20 @@ class AccessibilityControlManager @Inject constructor(
                 context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
             )
         }
-        if (dropped) maybeNotifyDropped()
+        _autoRestoreEnabled.value = keeper.autoRestoreEnabled
+        _writeSecureGranted.value = keeper.writeSecureSettingsGranted()
+        // 自动恢复检查：启动/前台/状态变化/开机更新广播都汇入 refresh，
+        // 名单被摘写回、在名单未绑定宽限后摘除重加；未授权/开关关时
+        // Keeper 内部直接 NONE，掉线仍走下方通知引导手动开启。
+        if (state != AccessibilityState.CONNECTED) keeper.checkAsync("状态刷新")
+        if (dropped && !_writeSecureGranted.value) maybeNotifyDropped()
+    }
+
+    /** 应用内自动恢复开关：关掉立即停止一切写回（系统里关无障碍也不会被恢复）。 */
+    fun setAutoRestoreEnabled(enabled: Boolean) {
+        keeper.setAutoRestoreEnabled(enabled)
+        _autoRestoreEnabled.value = enabled
+        refresh()
     }
 
     private fun isServiceEnabled(): Boolean {
@@ -228,6 +264,8 @@ class AccessibilityControlManager @Inject constructor(
      */
     private suspend fun requireService(): PhoneControlAccessibilityService {
         service?.let { return it }
+        // 工具调用前先触发自动恢复（被摘写回/未绑定重加），再等待重绑。
+        keeper.checkAsync("工具调用前")
         refresh()
         if (_status.value.state == AccessibilityState.ENABLED_NOT_CONNECTED) {
             val deadline = System.currentTimeMillis() + REBIND_WAIT_MS

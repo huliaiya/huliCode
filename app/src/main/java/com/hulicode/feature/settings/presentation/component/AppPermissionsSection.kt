@@ -81,6 +81,10 @@ internal fun AppPermissionsSection(
     rootState: RootState,
     onOpenAccessibilitySettings: () -> Unit,
     onRefreshAccessibility: () -> Unit,
+    autoRestoreEnabled: Boolean,
+    writeSecureGranted: Boolean,
+    onSetAutoRestoreEnabled: (Boolean) -> Unit,
+    onGrantWriteSecureSettings: () -> Unit,
     onCheckRoot: () -> Unit
 ) {
     val context = LocalContext.current
@@ -247,6 +251,30 @@ internal fun AppPermissionsSection(
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.RefreshCw,
+                title = stringResource(R.string.settings_permission_accessibility_auto_restore),
+                subtitle = when {
+                    !autoRestoreEnabled -> stringResource(
+                        R.string.settings_permission_accessibility_auto_restore_off_desc
+                    )
+                    writeSecureGranted -> stringResource(
+                        R.string.settings_permission_accessibility_auto_restore_granted_desc
+                    )
+                    else -> stringResource(
+                        R.string.settings_permission_accessibility_auto_restore_ungranted_desc,
+                        context.packageName
+                    )
+                },
+                onClick = if (writeSecureGranted) null else onGrantWriteSecureSettings,
+                trailing = {
+                    AppSwitch(
+                        checked = autoRestoreEnabled,
+                        onCheckedChange = onSetAutoRestoreEnabled
                     )
                 }
             )

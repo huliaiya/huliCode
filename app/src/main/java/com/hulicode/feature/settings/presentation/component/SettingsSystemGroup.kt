@@ -55,6 +55,9 @@ internal fun SettingsSystemGroupBody(
                         androidx.hilt.navigation.compose.hiltViewModel()
                     val accessibilityStatus by phoneControlViewModel.accessibilityStatus.collectAsStateWithLifecycle()
                     val rootState by phoneControlViewModel.rootState.collectAsStateWithLifecycle()
+                    val autoRestoreEnabled by phoneControlViewModel.autoRestoreEnabled.collectAsStateWithLifecycle()
+                    val writeSecureGranted by phoneControlViewModel.writeSecureGranted.collectAsStateWithLifecycle()
+                    val appContext = androidx.compose.ui.platform.LocalContext.current
                     AppPermissionsSection(
                         shizukuState = shizukuState,
                         onRequestShizukuPermission = { shizukuViewModel.requestPermission() },
@@ -64,6 +67,12 @@ internal fun SettingsSystemGroupBody(
                         rootState = rootState,
                         onOpenAccessibilitySettings = phoneControlViewModel::openAccessibilitySettings,
                         onRefreshAccessibility = phoneControlViewModel::refreshAccessibility,
+                        autoRestoreEnabled = autoRestoreEnabled,
+                        writeSecureGranted = writeSecureGranted,
+                        onSetAutoRestoreEnabled = phoneControlViewModel::setAutoRestoreEnabled,
+                        onGrantWriteSecureSettings = {
+                            phoneControlViewModel.grantWriteSecureSettings(appContext.packageName)
+                        },
                         onCheckRoot = phoneControlViewModel::checkRoot
                     )
                 }
