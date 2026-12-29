@@ -122,8 +122,10 @@ internal data class AppearanceConfiguration(
     val customSecondary: String = "#0284C7",
     val customTertiary: String = "#16A34A",
     val customBackground: String = "#F4F5F7",
-    /** 全局液态玻璃开关（默认关）：轻量半透明毛玻璃材质，不挂全屏 backdrop 录入层。 */
+    /** 全局液态玻璃开关（默认关）：卡片/导航采样背景真折射。 */
     val liquidGlassGlobal: Boolean = false,
+    /** 全局 MIUI 开关（默认关）：卡片/导航/抽屉/分段全局 MIUI 材质，与全局液态玻璃互斥。 */
+    val miuiGlobal: Boolean = false,
     /** 导航栏风格名（DEFAULT/LIQUID_GLASS/MIUI），主题包个性化槽位可打包。 */
     val navBarStyle: String = "DEFAULT",
     /** 弹出菜单材质名（DEFAULT/GLASS，默认 GLASS），主题包个性化槽位可打包。 */
@@ -158,7 +160,7 @@ internal data class AppearanceConfiguration(
             backgroundPath == null &&
             backgroundAlpha == BackgroundSettingsRepository.DEFAULT_ALPHA &&
             cardAlpha == 1f && navBarAlpha == 1f && backgroundBlurDp == 0f &&
-            cardCornerRadiusDp == 14f && !liquidGlassGlobal && navBarStyle == "DEFAULT" &&
+            cardCornerRadiusDp == 14f && !liquidGlassGlobal && !miuiGlobal && navBarStyle == "DEFAULT" &&
             popupMenuMaterial == "GLASS" &&
             fontMode == "SYSTEM" && fontScale == 1f && lineHeightScale == 1f
 
@@ -240,6 +242,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             customTertiary = prefs[CUSTOM_TERTIARY_KEY] ?: "#16A34A",
             customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7",
             liquidGlassGlobal = prefs[LIQUID_GLASS_GLOBAL_KEY] == true,
+            miuiGlobal = prefs[MIUI_GLOBAL_KEY] == true,
             navBarStyle = prefs[NAV_BAR_STYLE_KEY] ?: "DEFAULT",
             popupMenuMaterial = prefs[POPUP_MENU_MATERIAL_KEY] ?: "GLASS",
             fontMode = prefs[FONT_MODE_KEY] ?: "SYSTEM",
@@ -427,7 +430,21 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         p.navBarAlpha?.let { prefs[NAV_BAR_ALPHA_KEY] = it.coerceIn(0.4f, 1f) }
         p.backgroundBlurDp?.let { prefs[BACKGROUND_BLUR_KEY] = it.coerceIn(0f, 24f) }
         p.cardCornerRadiusDp?.let { prefs[CARD_CORNER_RADIUS_KEY] = it.coerceIn(0f, 28f) }
-        p.liquidGlassGlobal?.let { prefs[LIQUID_GLASS_GLOBAL_KEY] = it }
+        // 互斥：包内双开时 MIUI 优先；只开一个时关掉另一个，避免与当前值叠加双开。
+        when {
+            p.miuiGlobal == true -> {
+                prefs[MIUI_GLOBAL_KEY] = true
+                prefs[LIQUID_GLASS_GLOBAL_KEY] = false
+            }
+            p.liquidGlassGlobal == true -> {
+                prefs[LIQUID_GLASS_GLOBAL_KEY] = true
+                prefs[MIUI_GLOBAL_KEY] = false
+            }
+            else -> {
+                p.liquidGlassGlobal?.let { prefs[LIQUID_GLASS_GLOBAL_KEY] = it }
+                p.miuiGlobal?.let { prefs[MIUI_GLOBAL_KEY] = it }
+            }
+        }
         p.navBarStyle?.let { prefs[NAV_BAR_STYLE_KEY] = it }
         p.popupMenuMaterial?.let { prefs[POPUP_MENU_MATERIAL_KEY] = it }
         p.themeMode?.let { prefs[THEME_MODE_KEY] = it }
@@ -484,6 +501,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         prefs.remove(BACKGROUND_BLUR_KEY)
         prefs.remove(CARD_CORNER_RADIUS_KEY)
         prefs.remove(LIQUID_GLASS_GLOBAL_KEY)
+        prefs.remove(MIUI_GLOBAL_KEY)
         prefs.remove(POPUP_MENU_MATERIAL_KEY)
         prefs.remove(NAV_BAR_STYLE_KEY)
         prefs.remove(FONT_MODE_KEY)

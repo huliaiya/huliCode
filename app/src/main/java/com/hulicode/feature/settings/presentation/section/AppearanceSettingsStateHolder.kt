@@ -316,6 +316,8 @@ class AppearanceSettingsStateHolder @Inject constructor(
         writePersonalization("cardCornerRadiusDp") { backgroundSettingsRepository.setCardCornerRadiusDp(dp) }
     fun setLiquidGlassGlobal(enabled: Boolean) =
         writePersonalization("liquidGlassGlobal") { backgroundSettingsRepository.setLiquidGlassGlobal(enabled) }
+    fun setMiuiGlobal(enabled: Boolean) =
+        writePersonalization("miuiGlobal") { backgroundSettingsRepository.setMiuiGlobal(enabled) }
     fun setPopupMenuMaterial(material: com.hulicode.core.theme.PopupMenuMaterial) =
         writePersonalization("popupMenuMaterial") { backgroundSettingsRepository.setPopupMenuMaterial(material.name) }
     fun setCustomThemeColor(slot: String, hex: String) =

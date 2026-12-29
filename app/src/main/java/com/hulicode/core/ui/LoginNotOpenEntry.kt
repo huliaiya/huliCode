@@ -31,12 +31,21 @@ import compose.icons.feathericons.User
 fun LoginNotOpenEntry(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val notOpen = stringResource(R.string.login_not_open)
+    val shape = RoundedCornerShape(globalCardCornerDp(Radius.lg.value).dp)
+    val globalMaterial = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+        com.hulicode.core.theme.LocalMiuiGlobal.current
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .then(
+                if (globalMaterial) Modifier.globalCardSurface(
+                    shape, MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                ) else Modifier
+            )
             .clickable { Toast.makeText(context, notOpen, Toast.LENGTH_SHORT).show() },
-        shape = RoundedCornerShape(Radius.lg),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+        shape = shape,
+        color = if (globalMaterial) androidx.compose.ui.graphics.Color.Transparent
+        else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = Spacing.md, vertical = 12.dp),

@@ -554,6 +554,8 @@
     <string name="appearance_popup_menu_material_glass">玻璃</string>
     <string name="appearance_popup_menu_material_glass_desc">半透明毛玻璃面加高光描边，文字清晰不与下层重叠（默认）</string>
     <string name="appearance_liquid_glass_global">全局液态玻璃</string>
+    <string name="appearance_miui_global">全局 MIUI</string>
+    <string name="appearance_miui_global_desc">开启后卡片、导航、抽屉与分段控件全局走 MIUI 材质：主题色微染、柔和阴影、大圆角。与全局液态玻璃互斥，开一个自动关另一个。默认关闭。</string>
     <string name="appearance_liquid_glass_global_desc">开启后卡片与导航控件采样背景图做液态玻璃折射，卡片间隙直接露出背景；只采样静态背景层，不录入页面内容，不易卡顿。默认关闭。</string>
     <string name="appearance_card_transparency">卡片透明度</string>
     <string name="appearance_card_transparency_desc">作用于全站语义卡面（设置分组、列表卡片等），0%% 为完全不透明。</string>
@@ -583,7 +585,7 @@
     <string name="appearance_pack_slot_background">背景图</string>
     <string name="appearance_pack_slot_personalization">个性化调节</string>
     <string name="appearance_pack_personalization_default">默认个性化</string>
-    <string name="appearance_pack_personalization_preview">卡片透明度 %1$d%% · 导航栏透明度 %2$d%% · 背景模糊 %3$ddp · 卡片圆角 %4$ddp · 全局液态玻璃%5$s · 导航栏风格 %6$s · 弹出菜单材质 %7$s</string>
+    <string name="appearance_pack_personalization_preview">卡片透明度 %1$d%% · 导航栏透明度 %2$d%% · 背景模糊 %3$ddp · 卡片圆角 %4$ddp · 全局液态玻璃%5$s · 全局 MIUI%8$s · 导航栏风格 %6$s · 弹出菜单材质 %7$s</string>
     <string name="appearance_pack_personalization_glass_on">开</string>
     <string name="appearance_pack_personalization_glass_off">关</string>
     <string name="appearance_pack_icons_builtin">内置图标</string>

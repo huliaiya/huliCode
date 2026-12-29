@@ -39,6 +39,7 @@ internal val CUSTOM_SECONDARY_KEY = stringPreferencesKey("custom_theme_secondary
 internal val CUSTOM_TERTIARY_KEY = stringPreferencesKey("custom_theme_tertiary")
 internal val CUSTOM_BACKGROUND_KEY = stringPreferencesKey("custom_theme_background")
 internal val LIQUID_GLASS_GLOBAL_KEY = booleanPreferencesKey("liquid_glass_global")
+internal val MIUI_GLOBAL_KEY = booleanPreferencesKey("miui_global")
 internal val POPUP_MENU_MATERIAL_KEY = stringPreferencesKey("popup_menu_material")
 
 private val APPEARANCE_MIGRATED_KEY = booleanPreferencesKey("appearance_migrated")
@@ -95,6 +96,7 @@ internal fun MutablePreferences.resetAppearanceSourcePreferences() {
     remove(BACKGROUND_BLUR_KEY)
     remove(CARD_CORNER_RADIUS_KEY)
     remove(LIQUID_GLASS_GLOBAL_KEY)
+    remove(MIUI_GLOBAL_KEY)
     remove(POPUP_MENU_MATERIAL_KEY)
     remove(NAV_BAR_STYLE_KEY)
     remove(FONT_MODE_KEY)

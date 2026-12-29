@@ -29,12 +29,13 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() >= 0.5f
 
-/** 全局液态玻璃开启时所有导航控件强制液态玻璃材质。 */
+/** 全局开关强制导航材质：全局 MIUI 优先于全局液态玻璃（互斥兜底），其余跟随风格设置。 */
 @Composable
-fun effectiveNavBarStyle(style: FloatingTabBarStyle): FloatingTabBarStyle =
-    if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-        FloatingTabBarStyle.LIQUID_GLASS
-    } else style
+fun effectiveNavBarStyle(style: FloatingTabBarStyle): FloatingTabBarStyle = when {
+    com.hulicode.core.theme.LocalMiuiGlobal.current -> FloatingTabBarStyle.MIUI
+    com.hulicode.core.theme.LocalLiquidGlassGlobal.current -> FloatingTabBarStyle.LIQUID_GLASS
+    else -> style
+}
 
 /** 导航容器面色：液态玻璃半透明白雾，MIUI 主题色微染，默认用调用方底色。 */
 @Composable
@@ -165,6 +166,11 @@ fun topBarContainerColor(): Color =
 fun drawerContainerColor(): Color {
     // 玻璃/自定义背景下抽屉走高不透明磨砂（透出背景图但不透下层文字），
     // 此前一律实心与液态玻璃全站不一致、侧栏像贴上去的白板。
+    if (com.hulicode.core.theme.LocalMiuiGlobal.current) {
+        // 全局 MIUI 抽屉：主题微染不透明面，不透下层文字。
+        return MaterialTheme.colorScheme.primary.copy(alpha = 0.07f)
+            .compositeOver(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 1f))
+    }
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
         MaterialTheme.colorScheme.background.alpha < 1f
     return MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (glass) 0.78f else 1f)

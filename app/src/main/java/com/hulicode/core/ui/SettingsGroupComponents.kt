@@ -123,17 +123,19 @@ internal fun SettingsGroup(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val corner = com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp
-    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
+    val corner = globalCardCornerDp(com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+    val globalMaterial = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+        com.hulicode.core.theme.LocalMiuiGlobal.current
     Surface(
         modifier = modifier.fillMaxWidth().then(
-            // 全局液态玻璃：卡片采样背景层真折射，只留低透明提亮，
-            // 间隙无覆盖直接露出背景图；不再整卡白雾。
-            if (glass) Modifier.liquidGlassSurface(RoundedCornerShape(corner), tintAlpha = 0.18f + 0.52f * com.hulicode.core.theme.LocalCardAlpha.current, strongRefraction = false)
-            else Modifier
+            // 全局液态玻璃真折射低 tint / 全局 MIUI 微染柔影，见 globalCardSurface；
+            // 此前 tint 默认 0.70 且无 lens，设置卡是白毛玻璃。
+            if (globalMaterial) Modifier.globalCardSurface(
+                RoundedCornerShape(corner), MaterialTheme.semanticColors.cardSurface
+            ) else Modifier
         ),
         shape = RoundedCornerShape(corner),
-        color = if (glass) Color.Transparent else MaterialTheme.semanticColors.cardSurface,
+        color = if (globalMaterial) Color.Transparent else MaterialTheme.semanticColors.cardSurface,
         shadowElevation = 0.dp
     ) {
         Column(content = content)
@@ -152,17 +154,13 @@ internal fun LazyGroupItem(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    val corner = RoundedCornerShape(com.hulicode.core.theme.LocalCardCornerRadiusDp.current.dp)
+    val corner = RoundedCornerShape(
+        globalCardCornerDp(com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .then(
-                if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-                    Modifier.liquidGlassSurface(corner, tintAlpha = 0.18f + 0.52f * com.hulicode.core.theme.LocalCardAlpha.current, strongRefraction = false)
-                } else {
-                    Modifier.clip(corner).background(MaterialTheme.semanticColors.cardSurface)
-                }
-            )
+            .globalCardSurface(corner, MaterialTheme.semanticColors.cardSurface)
     ) {
         content()
     }

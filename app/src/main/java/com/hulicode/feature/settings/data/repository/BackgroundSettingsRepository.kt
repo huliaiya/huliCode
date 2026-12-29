@@ -130,8 +130,17 @@ class BackgroundSettingsRepository @Inject constructor(
         themePacks.editAppearance { it[NAV_BAR_ALPHA_KEY] = alpha.coerceIn(0.4f, 1f) }
     suspend fun setCardCornerRadiusDp(dp: Float) =
         themePacks.editAppearance { it[CARD_CORNER_RADIUS_KEY] = dp.coerceIn(0f, 28f) }
+    // 全局液态玻璃与全局 MIUI 互斥：开一个自动关另一个（UI/AI 同走这里）。
     suspend fun setLiquidGlassGlobal(enabled: Boolean) =
-        themePacks.editAppearance { it[LIQUID_GLASS_GLOBAL_KEY] = enabled }
+        themePacks.editAppearance {
+            it[LIQUID_GLASS_GLOBAL_KEY] = enabled
+            if (enabled) it[MIUI_GLOBAL_KEY] = false
+        }
+    suspend fun setMiuiGlobal(enabled: Boolean) =
+        themePacks.editAppearance {
+            it[MIUI_GLOBAL_KEY] = enabled
+            if (enabled) it[LIQUID_GLASS_GLOBAL_KEY] = false
+        }
     suspend fun setPopupMenuMaterial(material: String) =
         themePacks.editAppearance { it[POPUP_MENU_MATERIAL_KEY] = material }
     suspend fun setCustomThemeColor(slot: String, hex: String) =

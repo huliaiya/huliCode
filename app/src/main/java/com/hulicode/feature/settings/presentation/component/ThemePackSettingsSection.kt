@@ -321,7 +321,12 @@ private fun ThemePackCurrentPreview(appearance: AppearanceConfiguration, termina
                             stringResource(R.string.appearance_pack_personalization_glass_off)
                         },
                         appearance.navBarStyle,
-                        appearance.popupMenuMaterial
+                        appearance.popupMenuMaterial,
+                        if (appearance.miuiGlobal) {
+                            stringResource(R.string.appearance_pack_personalization_glass_on)
+                        } else {
+                            stringResource(R.string.appearance_pack_personalization_glass_off)
+                        }
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

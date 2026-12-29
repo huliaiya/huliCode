@@ -52,6 +52,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.SegmentedTabs
+import com.hulicode.core.ui.drawerContainerColor
 import com.hulicode.core.ui.liquidGlassSurface
 import com.hulicode.core.ui.SelectionActionDangerButton
 import com.hulicode.core.ui.rememberImeBottomInset
@@ -241,12 +242,15 @@ fun ChatDrawerContent(
             .then(
                 // 侧栏整体液态玻璃：采样静态背景折射 + 磨砂 tint 保可读；
                 // 顶部会话/文件 SegmentedTabs 不动，保留现有好看效果。
-                if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+                if (com.hulicode.core.theme.LocalMiuiGlobal.current) {
+                    // 全局 MIUI 抽屉：主题微染不透明面。
+                    Modifier.background(drawerContainerColor())
+                } else if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
                     MaterialTheme.colorScheme.background.alpha < 1f
                 ) {
                     Modifier.liquidGlassSurface(
                         RectangleShape,
-                        tintAlpha = 0.42f + 0.3f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        tintAlpha = 0.30f + 0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
                         strongRefraction = false
                     )
                 } else {

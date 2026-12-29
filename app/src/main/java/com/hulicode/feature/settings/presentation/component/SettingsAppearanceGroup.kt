@@ -76,6 +76,8 @@ internal fun SettingsAppearanceGroupBody(
                     onCustomThemeColorChanged = viewModel::setCustomThemeColor,
                     liquidGlassGlobal = appearance.liquidGlassGlobal,
                     onLiquidGlassGlobalChanged = viewModel::setLiquidGlassGlobal,
+                    miuiGlobal = appearance.miuiGlobal,
+                    onMiuiGlobalChanged = viewModel::setMiuiGlobal,
                     popupMenuMaterial = com.hulicode.core.theme.PopupMenuMaterial.fromPersisted(
                         appearance.popupMenuMaterial
                     ),

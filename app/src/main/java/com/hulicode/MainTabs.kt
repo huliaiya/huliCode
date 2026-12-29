@@ -126,10 +126,12 @@ internal fun MainBottomBar(
     onSelect: (MainTab) -> Unit,
     backdrop: com.kyant.backdrop.Backdrop? = null
 ) {
-    // 全局液态玻璃强制主底部导航走液态玻璃（此前只强制子栏/分段，主栏仍按风格走）。
-    val effectiveStyle = if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current) {
-        NavBarStyle.LIQUID_GLASS
-    } else style
+    // 全局开关强制主底部导航材质：全局 MIUI 优先，其次全局液态玻璃。
+    val effectiveStyle = when {
+        com.hulicode.core.theme.LocalMiuiGlobal.current -> NavBarStyle.MIUI
+        com.hulicode.core.theme.LocalLiquidGlassGlobal.current -> NavBarStyle.LIQUID_GLASS
+        else -> style
+    }
     when (effectiveStyle) {
         NavBarStyle.LIQUID_GLASS -> {
             // 真液态玻璃：Backdrop 库采样页面背景折射（见 LiquidGlassBottomBar）。

@@ -361,6 +361,7 @@ class MainActivity : ComponentActivity() {
                 navBarAlpha = appearance.settings.navBarAlpha,
                 cardCornerRadiusDp = appearance.settings.cardCornerRadiusDp,
                 liquidGlassGlobal = appearance.settings.liquidGlassGlobal,
+                miuiGlobal = appearance.settings.miuiGlobal,
                 popupMenuMaterial = com.hulicode.core.theme.PopupMenuMaterial.fromPersisted(
                     appearance.settings.popupMenuMaterial
                 ),

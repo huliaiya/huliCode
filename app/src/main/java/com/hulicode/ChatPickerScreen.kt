@@ -43,6 +43,8 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.ContentWidth
+import com.hulicode.core.ui.globalCardCornerDp
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AgentUIState
@@ -207,8 +209,10 @@ internal fun ChatPickerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(Radius.lg))
-                                .background(
+                                // 此前恒 surface 白面 alpha 0.72/0.92 无折射；
+                                // 现全局卡面，当前会话靠加粗区分不再靠更白。
+                                .globalCardSurface(
+                                    RoundedCornerShape(globalCardCornerDp(Radius.lg.value).dp),
                                     MaterialTheme.colorScheme.surface.copy(
                                         alpha = if (isCurrent) 0.92f else 0.72f
                                     )

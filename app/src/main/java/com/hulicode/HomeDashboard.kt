@@ -35,6 +35,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.globalCardCornerDp
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.RemoteSystemStatsViewModel
@@ -326,11 +328,13 @@ private fun deviceTotalMemBytes(context: Context): Long? = runCatching {
 
 @Composable
 private fun DashboardCard(title: String, content: @Composable () -> Unit) {
+    // 此前恒 background(surface)（玻璃下 alpha 0.92），从没采样折射，
+    // 首页卡是白毛玻璃；现走全局卡面（液态玻璃折射 / MIUI 微染）。
+    val shape = RoundedCornerShape(globalCardCornerDp(16f).dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .globalCardSurface(shape, MaterialTheme.colorScheme.surface)
             .padding(horizontal = Spacing.lg, vertical = Spacing.md),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {

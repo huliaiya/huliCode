@@ -112,6 +112,8 @@ internal fun AppearanceSettingsSection(
     onCustomThemeColorChanged: (String, String) -> Unit = { _, _ -> },
     liquidGlassGlobal: Boolean = false,
     onLiquidGlassGlobalChanged: (Boolean) -> Unit = {},
+    miuiGlobal: Boolean = false,
+    onMiuiGlobalChanged: (Boolean) -> Unit = {},
     popupMenuMaterial: PopupMenuMaterial = PopupMenuMaterial.GLASS,
     onPopupMenuMaterialSelected: (PopupMenuMaterial) -> Unit = {}
 ) {
@@ -383,6 +385,17 @@ internal fun AppearanceSettingsSection(
                         AppSwitch(
                             checked = liquidGlassGlobal,
                             onCheckedChange = onLiquidGlassGlobalChanged
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    title = stringResource(R.string.appearance_miui_global),
+                    subtitle = stringResource(R.string.appearance_miui_global_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = miuiGlobal,
+                            onCheckedChange = onMiuiGlobalChanged
                         )
                     }
                 )

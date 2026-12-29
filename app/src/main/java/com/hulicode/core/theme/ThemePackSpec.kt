@@ -132,8 +132,10 @@ data class ThemePackPersonalization(
     val backgroundBlurDp: Float? = null,
     /** 卡片圆角 dp，0~28。 */
     val cardCornerRadiusDp: Float? = null,
-    /** 全局液态玻璃开关。 */
+    /** 全局液态玻璃开关（与 miuiGlobal 互斥，双开时 MIUI 优先）。 */
     val liquidGlassGlobal: Boolean? = null,
+    /** 全局 MIUI 开关（与 liquidGlassGlobal 互斥，双开时 MIUI 优先）。 */
+    val miuiGlobal: Boolean? = null,
     /** 导航栏风格：DEFAULT / LIQUID_GLASS / MIUI。 */
     val navBarStyle: String? = null,
     /** 弹出菜单材质：DEFAULT / GLASS。 */
@@ -165,7 +167,7 @@ data class ThemePackPersonalization(
 ) {
     val hasAny: Boolean
         get() = listOf<Any?>(
-            cardAlpha, navBarAlpha, backgroundBlurDp, cardCornerRadiusDp, liquidGlassGlobal,
+            cardAlpha, navBarAlpha, backgroundBlurDp, cardCornerRadiusDp, liquidGlassGlobal, miuiGlobal,
             navBarStyle, popupMenuMaterial, themeMode, presetId, dynamicColor, customPrimary, customSecondary,
             customTertiary, customBackground, backgroundAlpha, fontMode, fontScale, lineHeightScale
         ).any { it != null }

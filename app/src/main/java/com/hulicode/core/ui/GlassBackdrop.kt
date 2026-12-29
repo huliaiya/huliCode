@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -62,24 +63,27 @@ fun Modifier.liquidGlassSurface(
     val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.25f, 1f) } else Modifier
     return if (backdrop != null) {
         this.then(surfaceAlpha).then(
-        // 性能分级：逐卡/轨道类只做 vibrancy+blur，滑块/水滴才强折射。
+        // 卡片/轨道类同样真折射：此前弱档只 blur(6dp) 无 lens，叠高 tint
+        // 就是白毛玻璃（rc.8 首页/对话/设置卡片）；现照 Kyant0 卡片配方
+        // vibrancy + blur(2dp) + lens，强度略低于滑块水滴。
         Modifier.drawBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = {
                 vibrancy()
-                blur(if (strongRefraction) 2f.dp.toPx() else 6f.dp.toPx())
-                if (strongRefraction) {
-                    lens(12f.dp.toPx() * lensScale, 24f.dp.toPx() * lensScale)
-                }
+                blur(2f.dp.toPx())
+                lens(
+                    (if (strongRefraction) 12f else 10f).dp.toPx() * lensScale,
+                    (if (strongRefraction) 24f else 20f).dp.toPx() * lensScale
+                )
             },
             highlight = {
                 if (strongRefraction) Highlight.Default
-                else Highlight.Default.copy(alpha = 0.5f)
+                else Highlight.Default.copy(alpha = 0.85f)
             },
-            shadow = { Shadow(alpha = if (strongRefraction) 0.35f else 0.12f) },
+            shadow = { Shadow(alpha = if (strongRefraction) 0.35f else 0.20f) },
             innerShadow = {
-                InnerShadow(radius = 6.dp, alpha = if (strongRefraction) 0.25f else 0.10f)
+                InnerShadow(radius = 6.dp, alpha = if (strongRefraction) 0.25f else 0.18f)
             },
             onDrawSurface = { drawRect(tint) }
         ))
@@ -95,3 +99,37 @@ fun Modifier.liquidGlassSurface(
             .border(1.dp, navBarGlassBorderBrush(light), shape)
     }
 }
+
+/**
+ * 全局卡片面：全局液态玻璃开时采样背景真折射（低 tint，卡片透明度滑块
+ * 只在 0.06~0.26 间调提亮，不再默认 0.70 白雾）；全局 MIUI 开时主题
+ * 微染 + 柔和阴影 + 主题色浅描边；两者都关时用调用方默认卡面色。
+ * 两开关互斥（仓库层保证），异常双开时 MIUI 优先，与主题层一致。
+ */
+@Composable
+fun Modifier.globalCardSurface(shape: Shape, defaultColor: Color): Modifier {
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
+    return when {
+        miui -> shadow(
+            elevation = 3.dp,
+            shape = shape,
+            ambientColor = Color.Black.copy(alpha = 0.10f),
+            spotColor = Color.Black.copy(alpha = 0.10f)
+        ).clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.97f))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.07f))
+            .border(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), shape)
+        glass -> liquidGlassSurface(
+            shape,
+            tintAlpha = 0.06f + 0.20f * com.hulicode.core.theme.LocalCardAlpha.current,
+            strongRefraction = false
+        )
+        else -> clip(shape).background(defaultColor)
+    }
+}
+
+/** 全局 MIUI 时卡片圆角至少 20dp（MIUI 大圆角风格），其余用调用方圆角。 */
+@Composable
+fun globalCardCornerDp(defaultDp: Float): Float =
+    if (com.hulicode.core.theme.LocalMiuiGlobal.current) maxOf(defaultDp, 20f) else defaultDp

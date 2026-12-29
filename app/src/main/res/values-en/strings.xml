@@ -554,6 +554,8 @@
     <string name="appearance_popup_menu_material_glass">Glass</string>
     <string name="appearance_popup_menu_material_glass_desc">Translucent frosted surface with a highlight edge; text stays readable over content below (default)</string>
     <string name="appearance_liquid_glass_global">Global liquid glass</string>
+    <string name="appearance_miui_global">Global MIUI</string>
+    <string name="appearance_miui_global_desc">When on, cards, navigation, drawers and segmented controls use MIUI material globally: theme tint, soft shadows and large corners. Mutually exclusive with global liquid glass; turning one on turns the other off. Off by default.</string>
     <string name="appearance_liquid_glass_global_desc">When on, cards and navigation controls refract the background image as liquid glass, and gaps between cards show the background directly. Only the static background layer is sampled, not page content, so it stays smooth. Off by default.</string>
     <string name="appearance_card_transparency">Card transparency</string>
     <string name="appearance_card_transparency_desc">Applies to semantic card surfaces across the app (settings groups, list cards, etc.); 0%% is fully opaque.</string>
@@ -584,7 +586,7 @@
     <string name="appearance_pack_slot_background">Background image</string>
     <string name="appearance_pack_slot_personalization">Personalization</string>
     <string name="appearance_pack_personalization_default">Default personalization</string>
-    <string name="appearance_pack_personalization_preview">Card transparency %1$d%% · Nav bar transparency %2$d%% · Background blur %3$ddp · Card corner %4$ddp · Global liquid glass %5$s · Nav bar style %6$s · Popup menu material %7$s</string>
+    <string name="appearance_pack_personalization_preview">Card transparency %1$d%% · Nav bar transparency %2$d%% · Background blur %3$ddp · Card corner %4$ddp · Global liquid glass %5$s · Global MIUI %8$s · Nav bar style %6$s · Popup menu material %7$s</string>
     <string name="appearance_pack_personalization_glass_on">on</string>
     <string name="appearance_pack_personalization_glass_off">off</string>
     <string name="appearance_pack_icons_builtin">Built-in icons</string>

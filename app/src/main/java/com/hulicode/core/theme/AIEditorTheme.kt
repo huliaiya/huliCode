@@ -86,6 +86,9 @@ val LocalCardCornerRadiusDp = staticCompositionLocalOf { 14f }
 /** 全局液态玻璃开关（默认关）：卡片/导航采样静态背景层 Backdrop 真折射，不录入页面内容。 */
 val LocalLiquidGlassGlobal = staticCompositionLocalOf { false }
 
+/** 全局 MIUI 开关（默认关）：卡片/导航/抽屉/分段全局 MIUI 材质，与全局液态玻璃互斥，双开时 MIUI 优先。 */
+val LocalMiuiGlobal = staticCompositionLocalOf { false }
+
 /** 弹出菜单材质（默认玻璃）：全站下拉/弹出菜单统一走 AppDropdownMenu。 */
 val LocalPopupMenuMaterial = staticCompositionLocalOf { PopupMenuMaterial.GLASS }
 
@@ -203,6 +206,7 @@ fun AIEditorTheme(
     navBarAlpha: Float = 1f,
     cardCornerRadiusDp: Float = 14f,
     liquidGlassGlobal: Boolean = false,
+    miuiGlobal: Boolean = false,
     popupMenuMaterial: PopupMenuMaterial = PopupMenuMaterial.GLASS,
     hasCustomBackground: Boolean = false,
     content: @Composable () -> Unit
@@ -226,13 +230,15 @@ fun AIEditorTheme(
     // 有自定义背景图或开全局液态玻璃时，页面底色必须透明：背景图在内容
     // 之后的背景层，卡片间隙直接露出背景图，不再整页盖一层白色。
     // RGB 保留，luminance 深浅判定不受 alpha 影响。
-    val pageTransparent = liquidGlassGlobal || hasCustomBackground
-    val semanticColors = remember(themeColors, cardAlpha, liquidGlassGlobal, pageTransparent) {
+    // 互斥兜底：存储层已保证二选一，主题包等异常双开时 MIUI 优先，玻璃不生效。
+    val effectiveGlass = liquidGlassGlobal && !miuiGlobal
+    val pageTransparent = effectiveGlass || hasCustomBackground
+    val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
         // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
         // 乘算而非取更透一档：此前 min(滑块,0.35) 让卡片几乎全透且滑块大半程无效。
         // 默认滑块 0% 透明时玻璃卡约 0.68 磨砂可读，拉到 70% 透明时约 0.20。
-        val a = cardAlpha.coerceIn(0.3f, 1f) * if (liquidGlassGlobal) 0.68f else 1f
+        val a = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f
         themeColors.semanticColors.copy(
             cardSurface = themeColors.semanticColors.cardSurface.copy(alpha = a),
             mutedSurface = themeColors.semanticColors.mutedSurface.copy(alpha = a),
@@ -248,14 +254,14 @@ fun AIEditorTheme(
     // 默认菜单=surfaceContainer、抽屉=surfaceContainerLow）一律 alpha 兜底近不透明，
     // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
-    val cardA = cardAlpha.coerceIn(0.3f, 1f) * if (liquidGlassGlobal) 0.68f else 1f
-    val colorScheme = remember(themeColors, liquidGlassGlobal, pageTransparent, cardA) {
+    val cardA = cardAlpha.coerceIn(0.3f, 1f) * if (effectiveGlass) 0.68f else 1f
+    val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA) {
         themeColors.colorScheme.copy(
             background = if (pageTransparent) {
                 themeColors.colorScheme.background.copy(alpha = 0f)
             } else themeColors.colorScheme.background,
             surface = themeColors.colorScheme.surface.copy(
-                alpha = if (liquidGlassGlobal) 0.92f else themeColors.colorScheme.surface.alpha
+                alpha = if (effectiveGlass) 0.92f else themeColors.colorScheme.surface.alpha
             ),
             surfaceVariant = themeColors.colorScheme.surfaceVariant.copy(alpha = cardA),
             surfaceContainerLowest = themeColors.colorScheme.surfaceContainerLowest.copy(
@@ -275,7 +281,8 @@ fun AIEditorTheme(
         LocalNavBarAlpha provides navBarAlpha.coerceIn(0.4f, 1f),
         LocalCardAlpha provides cardAlpha.coerceIn(0.3f, 1f),
         LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f),
-        LocalLiquidGlassGlobal provides liquidGlassGlobal,
+        LocalLiquidGlassGlobal provides effectiveGlass,
+        LocalMiuiGlobal provides miuiGlobal,
         LocalPopupMenuMaterial provides popupMenuMaterial
     ) {
         MaterialTheme(
