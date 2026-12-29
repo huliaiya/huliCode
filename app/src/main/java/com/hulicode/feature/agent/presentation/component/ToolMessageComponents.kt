@@ -425,12 +425,19 @@ internal fun ToolMessageBody(
             notifications.forEach { ToolNotificationRow(it) }
         }
         // 文件列表：工具结束后常显在消息底部，一行一个文件，点击用系统 app 打开。
-        if (!running && message.attachments.isNotEmpty()) {
+        if (!running && (message.attachments.isNotEmpty() || message.attachmentsTruncated)) {
             val opener = LocalAttachmentOpener.current
             MessageAttachmentList(
                 attachments = message.attachments,
                 onClick = { opener.open(it) }
             )
+            if (message.attachmentsTruncated) {
+                Text(
+                    text = stringResource(R.string.chat_attachment_truncated),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

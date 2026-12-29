@@ -44,15 +44,21 @@ def upstream():
     raw = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY") or ""
     if not raw:
         return None
-    u = urllib.parse.urlparse(raw)
-    if not u.hostname or not u.port:
+    try:
+        u = urllib.parse.urlparse(raw)
+        # .port 在端口非数字/越界时抛 ValueError，urlparse 本身对
+        # 畸形 IPv6 也抛：异常代理配置按未配置处理，不抛 traceback。
+        hostname, port = u.hostname, u.port
+    except ValueError:
+        return None
+    if not hostname or not port:
         return None
     auth = None
     if u.username:
         user = urllib.parse.unquote(u.username)
         password = urllib.parse.unquote(u.password or "")
         auth = base64.b64encode(f"{user}:{password}".encode()).decode()
-    return u.hostname, u.port, auth
+    return hostname, port, auth
 
 
 UPSTREAM = upstream()
@@ -431,16 +437,41 @@ def handle_bounded(client):
         _slots.release()
 
 
+def parse_port(args):
+    """解析可选端口参数：缺省 18080；多余参数/非数字/越界返回 None。
+
+    此前 int(sys.argv[1]) 对异常端口直接抛 ValueError traceback，
+    调用方（preview 脚本）只看到堆栈看不到用法。
+    """
+    if not args:
+        return 18080
+    if len(args) != 1 or not args[0].isdigit():
+        return None
+    port = int(args[0])
+    return port if 0 <= port <= 65535 else None
+
+
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 18080
+    port = parse_port(sys.argv[1:])
+    if port is None:
+        print("usage: android-cli-proxy-relay.py [port]  "
+              "(port: integer 0-65535, default 18080)", file=sys.stderr)
+        return 2
     if UPSTREAM is None:
         print("no https_proxy upstream configured", file=sys.stderr)
         return 2
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", port))
-    srv.listen(MAX_CONNECTIONS)
-    print(f"proxy relay listening on 127.0.0.1:{port}", flush=True)
+    try:
+        srv.bind(("127.0.0.1", port))
+        srv.listen(MAX_CONNECTIONS)
+    except OSError as exc:
+        print(f"cannot listen on 127.0.0.1:{port}: {exc.strerror or exc}",
+              file=sys.stderr)
+        srv.close()
+        return 2
+    print(f"proxy relay listening on 127.0.0.1:{srv.getsockname()[1]}",
+          flush=True)
     while True:
         client, _ = srv.accept()
         threading.Thread(target=handle_bounded, args=(client,), daemon=True).start()

@@ -10,6 +10,8 @@ data class AgentUIMessage(
     val content: String,
     val timestamp: Long = System.currentTimeMillis(),
     val attachments: List<AgentAttachment> = emptyList(),
+    // 分页加载时附件元数据超限/损坏未完整返回：UI 明示，不静默消失。
+    val attachmentsTruncated: Boolean = false,
     // 仅 TOOL 消息：渲染用，不参与上下文回放。
     val toolName: String? = null,
     // 仅 TOOL 消息：本次调用传入的参数（JSON 文本），渲染「执行的指令」用。

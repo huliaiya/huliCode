@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -79,7 +80,15 @@ class ChatDraftStore @Inject constructor(
             list?.takeIf { it.isNotEmpty() }?.let { k to it }
         }.toMap()
         if (restored.isNotEmpty()) {
-            _attachmentDrafts.value = restored + _attachmentDrafts.value
+            synchronized(persistLock) {
+                // 恢复完成前已被用户更新/清空的会话不回填：此前
+                // restored + current 中已清空会话不在 current 里，
+                // 磁盘旧附件会被复活。touched 集合记下这些会话。
+                val untouched = restored.filterKeys { it !in attachmentTouchedIds }
+                if (untouched.isNotEmpty()) {
+                    _attachmentDrafts.value = untouched + _attachmentDrafts.value
+                }
+            }
         }
     }
 
@@ -99,68 +108,101 @@ class ChatDraftStore @Inject constructor(
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var persistJob: Job? = null
 
+    // 防抖落盘竞态：旧任务过了 delay、正在加密时用户清空草稿，
+    // cancel 取消不了已在跑的非挂起段，旧任务随后 apply 会把已删
+    // 草稿写回（进程恰在此时被杀，重启即复活）。代次号 + 锁收窄：
+    // 每次更新/清空递增代次，落盘 apply 前在锁内核对代次，过期
+    // 任务整批丢弃；清空的 remove 也在同一把锁内 apply，顺序确定。
+    private val persistLock = Any()
+    private var persistGeneration = 0L
+    private val attachmentTouchedIds = mutableSetOf<String>()
+
     private fun schedulePersistText() {
-        persistJob?.cancel()
-        persistJob = persistScope.launch {
-            delay(400)
-            val snapshot = _inputDrafts.value
-            val editor = draftPrefs.edit()
-            // 以最新内存快照为准重写全部键：清空/删除的会话不会被旧任务复活。
-            draftPrefs.all.keys.forEach { key ->
-                if (key !in snapshot) editor.remove(key)
+        synchronized(persistLock) {
+            val generation = ++persistGeneration
+            persistJob?.cancel()
+            persistJob = persistScope.launch {
+                delay(400)
+                val snapshot = _inputDrafts.value
+                val editor = draftPrefs.edit()
+                // 以最新内存快照为准重写全部键：清空/删除的会话不会被旧任务复活。
+                draftPrefs.all.keys.forEach { key ->
+                    if (key !in snapshot) editor.remove(key)
+                }
+                snapshot.forEach { (id, text) ->
+                    encryptForPrefs(text)?.let { editor.putString(id, it) } ?: editor.remove(id)
+                }
+                synchronized(persistLock) {
+                    if (generation == persistGeneration) editor.apply()
+                }
             }
-            snapshot.forEach { (id, text) ->
-                encryptForPrefs(text)?.let { editor.putString(id, it) } ?: editor.remove(id)
-            }
-            editor.apply()
         }
     }
 
     fun updateText(sessionId: String, text: String) {
-        _inputDrafts.value = if (text.isEmpty()) {
-            _inputDrafts.value - sessionId
-        } else {
-            _inputDrafts.value + (sessionId to text)
+        synchronized(persistLock) {
+            _inputDrafts.update { current ->
+                if (text.isEmpty()) current - sessionId else current + (sessionId to text)
+            }
+            schedulePersistText()
         }
-        schedulePersistText()
     }
 
     /** 已有内容非空时用空行隔开再追加。 */
     fun appendText(sessionId: String, text: String) {
-        val existing = _inputDrafts.value[sessionId].orEmpty()
-        val next = if (existing.isBlank()) text else existing.trimEnd() + "\n\n" + text
-        updateText(sessionId, next)
+        synchronized(persistLock) {
+            _inputDrafts.update { current ->
+                val existing = current[sessionId].orEmpty()
+                val next = if (existing.isBlank()) text else existing.trimEnd() + "\n\n" + text
+                current + (sessionId to next)
+            }
+            schedulePersistText()
+        }
     }
 
     fun clearText(sessionId: String) {
-        _inputDrafts.value = _inputDrafts.value - sessionId
-        draftPrefs.edit().remove(sessionId).apply()
-        schedulePersistText()
+        synchronized(persistLock) {
+            _inputDrafts.update { it - sessionId }
+            // remove 与旧落盘任务的 apply 同锁排序，且 schedule
+            // 递增代次使在跑的旧任务整批失效，删除不被复活。
+            draftPrefs.edit().remove(sessionId).apply()
+            schedulePersistText()
+        }
         updateAttachments(sessionId, emptyList())
     }
 
     internal fun updateAttachments(sessionId: String, attachments: List<PendingUploadAttachment>) {
         val editor = attachmentDraftPrefs.edit()
         if (attachments.isEmpty()) {
-            _attachmentDrafts.value = _attachmentDrafts.value - sessionId
             editor.remove(sessionId)
         } else {
-            _attachmentDrafts.value = _attachmentDrafts.value + (sessionId to attachments)
             encryptForPrefs(attachmentDraftJson.encodeToString(attachments.toAgentAttachments()))
                 ?.let { editor.putString(sessionId, it) }
                 ?: editor.remove(sessionId)
         }
-        editor.apply()
+        synchronized(persistLock) {
+            // 记 touched：磁盘恢复迟到时不回填已更新/清空的会话。
+            attachmentTouchedIds += sessionId
+            _attachmentDrafts.update { current ->
+                if (attachments.isEmpty()) current - sessionId
+                else current + (sessionId to attachments)
+            }
+            editor.apply()
+        }
     }
 
     internal fun addAttachment(sessionId: String, attachment: PendingUploadAttachment) {
-        val next = _attachmentDrafts.value[sessionId].orEmpty() + attachment
-        updateAttachments(sessionId, next)
+        synchronized(persistLock) {
+            val next = _attachmentDrafts.value[sessionId].orEmpty() + attachment
+            updateAttachments(sessionId, next)
+        }
     }
 
     internal fun removeAttachmentAt(sessionId: String, index: Int) {
-        val current = _attachmentDrafts.value[sessionId].orEmpty()
-        if (index !in current.indices) return
-        updateAttachments(sessionId, current.filterIndexed { i, _ -> i != index })
+        synchronized(persistLock) {
+            val current = _attachmentDrafts.value[sessionId].orEmpty()
+            if (index !in current.indices) return
+            updateAttachments(sessionId, current.filterIndexed { i, _ -> i != index })
+        }
     }
 }

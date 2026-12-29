@@ -79,10 +79,14 @@ class ToolPermissionPolicyEngine @Inject constructor(
             "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config"),
             // androidCli 的 install/skills_add/skills_update 会下载并执行官方脚本/改技能目录，
             // preview_list/preview_render 会经 Gradle 执行工作区构建脚本
-            // （仓库代码），AUTO 下都逐次确认；status/查询只执行受信安装
-            // 路径的 android 二进制，不随 AUTO 静默拦截。
+            // （仓库代码），AUTO 下都逐次确认。skills_find/docs_search 的
+            // query 会随请求发往网络，不是纯本地只读，与
+            // fetch_model_config 同口径 AUTO 下逐次确认并在审批明示。
+            // status/skills_list/analyze（工作区内相对路径，见
+            // isSensitiveWrite）只执行受信安装路径的 android 二进制，
+            // 不随 AUTO 静默拦截。
             "androidCli" to setOf(
-                "status", "skills_list", "skills_find", "analyze", "docs_search"
+                "status", "skills_list", "analyze"
             )
         )
 
@@ -613,7 +617,16 @@ class ToolPermissionPolicyEngine @Inject constructor(
         if (toolName !in SENSITIVE_TOOLS) return false
         val readActions = SENSITIVE_READ_ACTIONS[toolName] ?: return true
         val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
-        return action !in readActions
+        if (action !in readActions) return true
+        // analyze 绝对路径/~/.. 可读工作区外任意文件（解析器报错与
+        // 元数据都可能带出内容）：AUTO 自动放行只限工作区内相对
+        // 路径，其余逐次确认。判定与工具审批文案共用一份。
+        if (toolName == "androidCli" && action == "analyze") {
+            val path = (args["path"] as? JsonPrimitive)?.content.orEmpty()
+            return !com.hulicode.feature.agent.domain.tool.android.AndroidCliCommands
+                .isWorkspaceRelativePath(path)
+        }
+        return false
     }
 
     /**

@@ -17,6 +17,8 @@ data class AgentMessageUiRow(
     val isError: Boolean = false,
     val reasoning: String? = null,
     val attachmentsJson: String? = null,
+    /** 分页查询因 attachmentsJson 超限未返回附件元数据（见 DAO）。 */
+    val attachmentsTruncated: Boolean = false,
     val isCompactionMarker: Boolean = false,
     val isContextSummary: Boolean = false,
     val inputTokens: Int = 0,
@@ -27,6 +29,7 @@ data class AgentMessageUiRow(
 ) {
     fun toUIMessage(): AgentUIMessage {
         val roleEnum = parseMessageRole(role)
+        val decodedAttachments = decodeAttachments(attachmentsJson)
         return AgentUIMessage(
             id = id,
             role = roleEnum,
@@ -36,7 +39,8 @@ data class AgentMessageUiRow(
             toolArgs = toolArgs,
             isError = isError,
             reasoning = reasoning,
-            attachments = decodeAttachments(attachmentsJson),
+            attachments = decodedAttachments.first,
+            attachmentsTruncated = attachmentsTruncated || decodedAttachments.second,
             isCompactionMarker = isCompactionMarker,
             isContextSummary = isContextSummary,
             isCompactionFailure = roleEnum == MessageRole.TOOL && toolName == COMPACTION_FAILURE_TOOL_NAME,
@@ -50,9 +54,13 @@ data class AgentMessageUiRow(
         )
     }
 
-    private fun decodeAttachments(value: String?): List<AgentAttachment> {
-        if (value.isNullOrBlank()) return emptyList()
-        return runCatching { json.decodeFromString<List<AgentAttachment>>(value) }.getOrDefault(emptyList())
+    /** 返回附件列表与「元数据损坏/被截断」标记：解码失败不静默当无附件。 */
+    private fun decodeAttachments(value: String?): Pair<List<AgentAttachment>, Boolean> {
+        if (value.isNullOrBlank()) return emptyList<AgentAttachment>() to false
+        val decoded = runCatching {
+            json.decodeFromString<List<AgentAttachment>>(value)
+        }.getOrNull()
+        return if (decoded != null) decoded to false else emptyList<AgentAttachment>() to true
     }
 
     private companion object {

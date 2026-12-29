@@ -344,7 +344,7 @@ internal fun AgentMessageItem(
 
     val hasReasoning = message.role == MessageRole.ASSISTANT && !message.reasoning.isNullOrEmpty()
     val hasContent = message.content.hasVisibleContent()
-    val hasAttachments = message.attachments.isNotEmpty()
+    val hasAttachments = message.attachments.isNotEmpty() || message.attachmentsTruncated
     // 模型直出的图片走附件落库，纯图消息没有正文与思考，同样要展示（不能提前 return）。
     if (message.role == MessageRole.ASSISTANT && !hasContent && !hasReasoning && !hasAttachments) return
 
@@ -498,6 +498,13 @@ internal fun AgentMessageItem(
                 }
                 if ((isUser || message.role == MessageRole.ASSISTANT) && hasAttachments) {
                     MessageAttachmentList(attachments = message.attachments)
+                    if (message.attachmentsTruncated) {
+                        Text(
+                            text = stringResource(R.string.chat_attachment_truncated),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 // 气泡下方的元信息行（工具消息不显示）：用户消息每条都常驻「时间 + 复制/回退/更多」，
                 // 助手消息只挂整段会话最新的一条，避免每条回复下面都吊一排按钮把聊天记录割碎。

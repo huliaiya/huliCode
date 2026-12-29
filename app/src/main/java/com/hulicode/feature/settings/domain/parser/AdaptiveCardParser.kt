@@ -108,13 +108,23 @@ object AdaptiveCardParser {
         return AdaptiveCardRoot()
     }
 
-    /** 单个元素分派解析 */
-    private var parseDepth = 0
+    /**
+     * 单个元素分派解析。深度计数用 ThreadLocal：本解析器是 object
+     * 单例，供应商面板/插件页可在不同线程并发解析，此前共享 var
+     * 计数会互相串扰——一边的深层嵌套让另一边浅层元素被误截断，
+     * 并发增减丢更新还会让上限失效直至 StackOverflow。
+     */
+    private val parseDepth = ThreadLocal<Int>()
     fun parseElement(element: JsonElement): AdaptiveCardElement? {
         // 脚本输出可任意嵌套：无上限递归 StackOverflow（Error 不被 catch Exception 拦）
-        if (parseDepth > 32) return null
-        parseDepth++
-        try { return parseElementInner(element) } finally { parseDepth-- }
+        val depth = parseDepth.get() ?: 0
+        if (depth > 32) return null
+        parseDepth.set(depth + 1)
+        try {
+            return parseElementInner(element)
+        } finally {
+            if (depth == 0) parseDepth.remove() else parseDepth.set(depth)
+        }
     }
     private fun parseElementInner(element: JsonElement): AdaptiveCardElement? {
         val obj = element as? JsonObject ?: return null

@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -285,9 +287,30 @@ fun EndModalDrawer(
                 }
                 .width(drawerWidth)
                 .fillMaxHeight()
-                // 右抽屉此前无任何底色：全局玻璃/自定义背景下对话文字透上来重叠。
-                // 抽屉面永远不透明（与左抽屉同一口径）。
+                // 右抽屉与左抽屉同一高不透明口径：容器色玻璃档 alpha=0.94
+                // 非全不透，此前右抽屉只有容器色、无面层叠加，是三处抽屉里
+                // 最透的，下层对话文字透上来重叠。玻璃档补与左抽屉
+                // （ChatDrawer）一致的液态玻璃面层 tint，叠加后保可读；
+                // MIUI/默认档容器本身全不透明，只用容器色。
                 .background(drawerContainerColor())
+                .then(
+                    if (!com.hulicode.core.theme.LocalMiuiGlobal.current &&
+                        (com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+                            MaterialTheme.colorScheme.background.alpha < 1f)
+                    ) {
+                        // 直角轮廓用 0 圆角：RectangleShape 不是
+                        // CornerBasedShape，传给 Kyant lens 会崩（同左抽屉）。
+                        Modifier.liquidGlassSurface(
+                            RoundedCornerShape(0.dp),
+                            tintAlpha = 0.55f +
+                                0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
+                            strongRefraction = false,
+                            tintColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
                 .then(
                     if (settledClosed) {
                         Modifier.clearAndSetSemantics {}

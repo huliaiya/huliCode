@@ -48,6 +48,10 @@ interface AgentMessageDao {
 
     /**
      * 分页读取当前会话消息（仅 UI 渲染所需列，见 [AgentMessageUiRow]）。
+     * 超长列截断必须留标记：正文/参数/思考截断后加省略号；
+     * attachmentsJson 是 JSON，substr 截断后解码失败、附件会静默
+     * 消失，故超限时整列置空并置 attachmentsTruncated 标记，
+     * UI 明示附件未完整显示（原始数据仍在库里，未被改动）。
      *
      * 走只读事务执行：一页可能横跨多个 CursorWindow，框架游标在翻页时会重跑语句，
      * 若此时同会话的消息被并发删除，窗口里的行数与首次计数的行数不再一致，
@@ -56,10 +60,19 @@ interface AgentMessageDao {
     @Transaction
     @Query(
         """
-        SELECT id, role, substr(content, 1, 120000) AS content, timestamp, toolName,
-               substr(toolArgs, 1, 40000) AS toolArgs, isError,
-               substr(reasoning, 1, 60000) AS reasoning,
-               substr(attachmentsJson, 1, 20000) AS attachmentsJson,
+        SELECT id, role,
+               substr(content, 1, 120000) ||
+                   CASE WHEN length(content) > 120000 THEN '…' ELSE '' END AS content,
+               timestamp, toolName,
+               substr(toolArgs, 1, 40000) ||
+                   CASE WHEN length(toolArgs) > 40000 THEN '…' ELSE '' END AS toolArgs,
+               isError,
+               substr(reasoning, 1, 60000) ||
+                   CASE WHEN length(reasoning) > 60000 THEN '…' ELSE '' END AS reasoning,
+               CASE WHEN length(attachmentsJson) > 20000 THEN NULL
+                    ELSE attachmentsJson END AS attachmentsJson,
+               CASE WHEN length(attachmentsJson) > 20000 THEN 1 ELSE 0 END
+                   AS attachmentsTruncated,
                isCompactionMarker, isContextSummary, inputTokens, outputTokens, cachedInputTokens,
                ttfbMillis, generationWindowMillis
         FROM (

@@ -145,13 +145,28 @@ class AndroidCliTool @Inject constructor(
         val cleanTarget = target.filterNot { it.isISOControl() }.take(160)
         // 审批明示实际风险面：preview 会经 Gradle 执行工作区构建脚本，
         // status/查询会执行已安装的 android 二进制，install 下载并执行脚本。
+        val analyzePath = (args["path"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val riskNote = when (action) {
             "preview_list", "preview_render" ->
                 " [runs Gradle build scripts from the workspace]"
             "install" -> " [downloads and runs the official install script]"
             "skills_add", "skills_update" ->
                 " [downloads skills and overwrites ~/.hulicode/skills entries]"
-            "status", "skills_list", "skills_find", "docs_search", "analyze" ->
+            // query 会随请求发往网络（官方文档/技能检索服务）：审批必须
+            // 明示，AUTO 下也逐次确认（与 fetch_model_config 同口径），
+            // 不能把检索词当纯本地只读静默放行。
+            "skills_find", "docs_search" ->
+                " [sends the query above over the network to the official " +
+                    "Android documentation/skills service; executes the installed " +
+                    "android binary from a trusted install path only]"
+            "analyze" -> if (AndroidCliCommands.isWorkspaceRelativePath(analyzePath)) {
+                " [executes the installed android binary from a trusted install path only]"
+            } else {
+                " [reads the file at the path above, which is outside the " +
+                    "workspace or escapes it; executes the installed android " +
+                    "binary from a trusted install path only]"
+            }
+            "status", "skills_list" ->
                 " [executes the installed android binary from a trusted install path only]"
             else -> ""
         }
@@ -165,10 +180,13 @@ class AndroidCliTool @Inject constructor(
             detailsArgs = listOf(action, cleanTarget + riskNote),
             argsPreview = argsPreview,
             // 执行工作区构建脚本/下载脚本/改技能目录必须 App 内确认，
-            // 通知/桥接不得盲批。
+            // 通知/桥接不得盲批。query 发网络与 analyze 读工作区外文件
+            // 同样要看清检索词/路径再批，不走通知盲批。
             requiresInAppConfirmation = action in setOf(
-                "preview_list", "preview_render", "install", "skills_add", "skills_update"
-            )
+                "preview_list", "preview_render", "install", "skills_add",
+                "skills_update", "skills_find", "docs_search"
+            ) || (action == "analyze" &&
+                !AndroidCliCommands.isWorkspaceRelativePath(analyzePath))
         )
     }
 
@@ -370,6 +388,18 @@ object AndroidCliCommands {
         else -> throw IllegalArgumentException("未知的 action：$action（可用 ${ACTIONS.joinToString(" / ")}）")
     }
 
+    /**
+     * analyze 路径是否工作区内相对路径：AUTO 自动放行只限此类；
+     * 绝对路径、~/ 与含 .. 段的路径可读工作区外任意文件，须逐次
+     * 确认并在审批里明示（权限引擎与审批文案共用此判定）。
+     */
+    fun isWorkspaceRelativePath(path: String): Boolean {
+        val value = path.trim()
+        if (value.isBlank() || value.startsWith("/") || value.startsWith("~")) return false
+        if (value.any { it.isISOControl() }) return false
+        return value.split('/').none { it == ".." }
+    }
+
     /** 输出目录只接受工作区相对路径：渲染图要能经文件工具附回，且不往工作区外写。 */
     fun normalizeOutput(output: String?): String {
         val raw = output?.trim().orEmpty().ifBlank { DEFAULT_OUTPUT }
@@ -461,21 +491,54 @@ object AndroidCliCommands {
 
     private fun statusScript(): String = listOf(
         LOCATE_SOFT,
-        "echo \"arch: \$(uname -m 2>/dev/null || echo unknown)\"",
-        "if [ -n \"\$ANDROID_BIN\" ] && [ -x \"\$ANDROID_BIN\" ]; then echo \"android-cli: \$ANDROID_BIN\"; \"\$ANDROID_BIN\" --version 2>&1 | head -1; else echo \"android-cli: 未安装（可用 androidCli action=install 安装官方版）\"; fi",
-        "if command -v java >/dev/null 2>&1; then echo \"java: \$(java -version 2>&1 | head -1)\"; else echo \"java: 未找到（preview 渲染需 JDK 17）\"; fi",
+        // uname/head 此前经 PATH 解析：status 是 AUTO 自动放行面，
+        // PATH 被工作区/配置目录劫持时执行同名程序等于免确认任意
+        // 代码执行。系统工具只认受信绝对路径；java 安装位置不固定，
+        // 允许 JAVA_HOME/PATH 定位，但解析结果落在当前工作区内
+        // 一律拒绝执行（仓库预埋 java 不得被 status 执行）。
+        "UNAME_BIN=\"\"; HEAD_BIN=\"\"; for d in /usr/bin /bin; do [ -z \"\$UNAME_BIN\" ] && [ -x \"\$d/uname\" ] && UNAME_BIN=\"\$d/uname\"; [ -z \"\$HEAD_BIN\" ] && [ -x \"\$d/head\" ] && HEAD_BIN=\"\$d/head\"; done",
+        "if [ -n \"\$UNAME_BIN\" ]; then echo \"arch: \$(\"\$UNAME_BIN\" -m 2>/dev/null || echo unknown)\"; else echo \"arch: unknown\"; fi",
+        "if [ -n \"\$ANDROID_BIN\" ] && [ -x \"\$ANDROID_BIN\" ]; then echo \"android-cli: \$ANDROID_BIN\"; if [ -n \"\$HEAD_BIN\" ]; then \"\$ANDROID_BIN\" --version 2>&1 | \"\$HEAD_BIN\" -1; else \"\$ANDROID_BIN\" --version 2>&1; fi; else echo \"android-cli: 未安装（可用 androidCli action=install 安装官方版）\"; fi",
+        "JAVA_BIN=\"\"; if [ -n \"\${JAVA_HOME:-}\" ] && [ -x \"\$JAVA_HOME/bin/java\" ]; then JAVA_BIN=\"\$JAVA_HOME/bin/java\"; else JAVA_BIN=\"\$(command -v java 2>/dev/null || true)\"; fi",
+        "case \"\$JAVA_BIN\" in /*) ;; *) JAVA_BIN=\"\" ;; esac",
+        "if [ -n \"\$JAVA_BIN\" ] && [ -n \"\$READLINK_BIN\" ]; then JAVA_RESOLVED=\"\$(\"\$READLINK_BIN\" -f \"\$JAVA_BIN\" 2>/dev/null || echo \"\$JAVA_BIN\")\"; case \"\$JAVA_RESOLVED\" in \"\$PWD\"/*) JAVA_BIN=\"\" ;; esac; fi",
+        "case \"\$JAVA_BIN\" in \"\$PWD\"/*) JAVA_BIN=\"\" ;; esac",
+        "if [ -n \"\$JAVA_BIN\" ] && [ -x \"\$JAVA_BIN\" ]; then if [ -n \"\$HEAD_BIN\" ]; then echo \"java: \$(\"\$JAVA_BIN\" -version 2>&1 | \"\$HEAD_BIN\" -1)\"; else echo \"java: \$JAVA_BIN\"; fi; else echo \"java: 未找到（preview 渲染需 JDK 17）\"; fi",
         "echo \"ANDROID_HOME: \${ANDROID_HOME:-未设置}\"",
         "if [ -n \"\${ANDROID_HOME:-}\" ] && [ -d \"\$ANDROID_HOME\" ]; then echo \"sdk: 存在\"; elif [ -d \"\$HOME/Android/Sdk\" ]; then echo \"sdk: \$HOME/Android/Sdk\"; else echo \"sdk: 未找到（preview 渲染需 Android SDK）\"; fi",
         "if [ -f ./gradlew ]; then echo \"gradlew: 存在\"; else echo \"gradlew: 当前目录无（preview 需在 Android 项目根目录执行）\"; fi"
     ).joinToString("\n")
 
+    /**
+     * 官方安装：此前 `curl | bash` 无 pipefail（且执行 shell 可能是
+     * dash，根本不支持 pipefail），下载失败时 bash 读空 stdin 退出 0，
+     * 旧版已存在时最后 --version 又成功，整体误报安装成功。改下载到
+     * 临时文件逐项校验：下载退出码、非空、shebang、脚本退出码、
+     * 安装后 --version 退出码与输出；任一失败明确非零退出，不拿
+     * 旧版存在冒充本次安装成功（未检测到二进制更新时明说可能已是
+     * 最新版）。来源只认 dl.google.com HTTPS，工具只认受信绝对
+     * 路径（PATH 里的 curl/bash 可被预埋）；官方未提供脚本校验和，
+     * 不臆造校验值。
+     */
     private fun installScript(): String = listOf(
-        "arch=\"\$(uname -m)\"",
+        "UNAME_BIN=\"\"; CURL_BIN=\"\"; WGET_BIN=\"\"; BASH_BIN=\"\"; MKTEMP_BIN=\"\"; RM_BIN=\"\"; for d in /usr/bin /bin /usr/local/bin; do [ -z \"\$UNAME_BIN\" ] && [ -x \"\$d/uname\" ] && UNAME_BIN=\"\$d/uname\"; [ -z \"\$CURL_BIN\" ] && [ -x \"\$d/curl\" ] && CURL_BIN=\"\$d/curl\"; [ -z \"\$WGET_BIN\" ] && [ -x \"\$d/wget\" ] && WGET_BIN=\"\$d/wget\"; [ -z \"\$BASH_BIN\" ] && [ -x \"\$d/bash\" ] && BASH_BIN=\"\$d/bash\"; [ -z \"\$MKTEMP_BIN\" ] && [ -x \"\$d/mktemp\" ] && MKTEMP_BIN=\"\$d/mktemp\"; [ -z \"\$RM_BIN\" ] && [ -x \"\$d/rm\" ] && RM_BIN=\"\$d/rm\"; done",
+        "if [ -z \"\$UNAME_BIN\" ] || [ -z \"\$BASH_BIN\" ] || [ -z \"\$MKTEMP_BIN\" ] || [ -z \"\$RM_BIN\" ]; then echo \"缺少受信路径下的 uname/bash/mktemp/rm，无法安全安装 Android CLI\"; exit 3; fi",
+        "arch=\"\$(\"\$UNAME_BIN\" -m)\"",
         "case \"\$arch\" in x86_64|amd64) pkg=linux_x86_64 ;; aarch64|arm64) pkg=linux_arm64 ;; *) echo \"不支持的架构：\$arch（官方仅提供 linux_x86_64 / linux_arm64）\"; exit 2 ;; esac",
         "url=\"https://dl.google.com/android/cli/latest/\$pkg/install.sh\"",
         "echo \"按官方方式安装 Android CLI（\$pkg）：\$url\"",
-        "if command -v curl >/dev/null 2>&1; then curl -fsSL \"\$url\" | bash; elif command -v wget >/dev/null 2>&1; then wget -qO- \"\$url\" | bash; else echo \"缺少 curl/wget，无法下载安装脚本\"; exit 3; fi",
-        "if [ -x \"\$HOME/.local/bin/android\" ]; then \"\$HOME/.local/bin/android\" --version; else echo \"安装脚本已执行但 ~/.local/bin/android 不存在或不可执行\"; exit 4; fi"
+        "tmp=\"\$(\"\$MKTEMP_BIN\")\" || { echo \"无法创建临时文件，安装中止\"; exit 3; }",
+        "marker=\"\$tmp.marker\"; : > \"\$marker\"",
+        "if [ -n \"\$CURL_BIN\" ]; then \"\$CURL_BIN\" -fsSL -o \"\$tmp\" \"\$url\"; dl=\$?; elif [ -n \"\$WGET_BIN\" ]; then \"\$WGET_BIN\" -q -O \"\$tmp\" \"\$url\"; dl=\$?; else echo \"缺少受信路径下的 curl/wget，无法下载安装脚本\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 3; fi",
+        "if [ \$dl -ne 0 ]; then echo \"下载安装脚本失败（退出码 \$dl）：\$url\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 5; fi",
+        "if [ ! -s \"\$tmp\" ]; then echo \"下载的安装脚本为空，拒绝执行\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 5; fi",
+        "IFS= read -r first_line < \"\$tmp\" || first_line=\"\"",
+        "case \"\$first_line\" in '#!'*) ;; *) echo \"下载内容不是 shell 脚本（首行无 shebang），拒绝执行\"; \"\$RM_BIN\" -f \"\$tmp\" \"\$marker\"; exit 5 ;; esac",
+        "\"\$BASH_BIN\" \"\$tmp\"; rc=\$?; \"\$RM_BIN\" -f \"\$tmp\"; if [ \$rc -ne 0 ]; then echo \"安装脚本执行失败（退出码 \$rc）\"; \"\$RM_BIN\" -f \"\$marker\"; exit \$rc; fi",
+        "if [ ! -x \"\$HOME/.local/bin/android\" ]; then echo \"安装脚本已执行但 ~/.local/bin/android 不存在或不可执行\"; \"\$RM_BIN\" -f \"\$marker\"; exit 4; fi",
+        "version=\"\$(\"\$HOME/.local/bin/android\" --version 2>&1)\"; vrc=\$?; if [ \$vrc -ne 0 ] || [ -z \"\$version\" ]; then echo \"~/.local/bin/android --version 验证失败（退出码 \$vrc）\"; \"\$RM_BIN\" -f \"\$marker\"; exit 4; fi",
+        "if [ \"\$HOME/.local/bin/android\" -nt \"\$marker\" ]; then echo \"Android CLI 安装/更新完成：\$version\"; else echo \"安装脚本执行完成，现有 android 未检测到更新（可能已是最新版）：\$version\"; fi",
+        "\"\$RM_BIN\" -f \"\$marker\""
     ).joinToString("\n")
 
     /**
@@ -483,12 +546,14 @@ object AndroidCliCommands {
      * ~/.local/bin 与系统目录）。绝不认 ANDROID_CLI 环境变量、PATH 或
      * 工作区内路径（./.android-cli、~/workspace/tools）：仓库可预埋同名
      * 可执行文件，status 这类低风险动作一旦执行它就是任意代码执行。
-     * 符号链接解析后落在当前工作区内同样拒绝。
+     * 符号链接解析后落在当前工作区内同样拒绝；readlink 只认受信
+     * 绝对路径（PATH 里的 readlink 可伪造解析结果），无受信
+     * readlink 且候选是符号链接时 fail-closed 拒绝。
      */
     private val LOCATE_SOFT = listOf(
-        "ANDROID_BIN=\"\"",
+        "ANDROID_BIN=\"\"; READLINK_BIN=\"\"; for d in /usr/bin /bin; do [ -x \"\$d/readlink\" ] && READLINK_BIN=\"\$d/readlink\" && break; done",
         "for c in \"\$HOME/.local/bin/android\" \"/usr/local/bin/android\" \"/opt/android-cli/android\"; do if [ -x \"\$c\" ]; then ANDROID_BIN=\"\$c\"; break; fi; done",
-        "if [ -n \"\$ANDROID_BIN\" ]; then resolved=\"\$(readlink -f \"\$ANDROID_BIN\" 2>/dev/null || echo \"\$ANDROID_BIN\")\"; case \"\$resolved\" in \"\$PWD\"/*) echo \"ANDROID_CLI_UNTRUSTED: android binary resolves inside the workspace (\$resolved), refusing to execute\"; ANDROID_BIN=\"\" ;; esac; fi"
+        "if [ -n \"\$ANDROID_BIN\" ]; then if [ -n \"\$READLINK_BIN\" ]; then resolved=\"\$(\"\$READLINK_BIN\" -f \"\$ANDROID_BIN\" 2>/dev/null || echo \"\$ANDROID_BIN\")\"; case \"\$resolved\" in \"\$PWD\"/*) echo \"ANDROID_CLI_UNTRUSTED: android binary resolves inside the workspace (\$resolved), refusing to execute\"; ANDROID_BIN=\"\" ;; esac; elif [ -L \"\$ANDROID_BIN\" ]; then echo \"ANDROID_CLI_UNTRUSTED: android binary is a symlink and no trusted readlink is available, refusing to execute\"; ANDROID_BIN=\"\"; fi; fi"
     ).joinToString("\n") + "\n"
 
     private val LOCATE_PRELUDE = LOCATE_SOFT +

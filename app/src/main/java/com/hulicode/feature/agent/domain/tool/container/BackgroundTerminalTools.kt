@@ -589,10 +589,13 @@ class TerminalSessionTool @Inject constructor(
             "esc", "escape" -> sessionManager.writeBytesToTab(tabId, 0x1B)
             "tab" -> sessionManager.writeBytesToTab(tabId, 0x09)
             "enter", "return" -> sessionManager.writeBytesToTab(tabId, 0x0D)
-            "up" -> sessionManager.writeToTab(tabId, "\u001B[A")
-            "down" -> sessionManager.writeToTab(tabId, "\u001B[B")
-            "right" -> sessionManager.writeToTab(tabId, "\u001B[C")
-            "left" -> sessionManager.writeToTab(tabId, "\u001B[D")
+            // 方向键走 writeBytesToTab 与其它快捷键一致：writeToTab
+            // 会标记后台标签命令运行中并登记保活，方向键只是导航/
+            // 翻历史，不应让已结束命令的标签重新持有保活 owner。
+            "up" -> sessionManager.writeBytesToTab(tabId, 0x1B, '['.code, 'A'.code)
+            "down" -> sessionManager.writeBytesToTab(tabId, 0x1B, '['.code, 'B'.code)
+            "right" -> sessionManager.writeBytesToTab(tabId, 0x1B, '['.code, 'C'.code)
+            "left" -> sessionManager.writeBytesToTab(tabId, 0x1B, '['.code, 'D'.code)
             else -> return@withContext ToolResult.Error("不支持的快捷键：$key，支持：${SUPPORTED_KEYS.joinToString(", ")}")
         }
         if (ok) {

@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolParameter
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -133,6 +134,10 @@ class GitHubRepoTool @Inject constructor(
                 }
                 else -> ToolResult.Error("未知的 action：$action（可用 create / status）")
             }
+        } catch (e: CancellationException) {
+            // 取消必须重抛：吞掉会让已取消的轮次继续把失败当普通
+            // 工具结果回给模型，结构化并发也失去取消信号。
+            throw e
         } catch (e: Exception) {
             ToolResult.Error(e.message ?: "GitHub 仓库操作失败")
         }

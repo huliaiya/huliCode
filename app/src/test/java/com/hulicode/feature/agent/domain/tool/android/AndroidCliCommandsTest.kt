@@ -78,6 +78,43 @@ class AndroidCliCommandsTest {
     }
 
     @Test
+    fun `install downloads to file and verifies instead of curl pipe bash`() {
+        val cmd = AndroidCliCommands.build(action = "install")
+        // 下载失败不得被管道吞掉、旧版存在不得误报成功：下载到临时
+        // 文件逐项查退出码/非空/shebang/脚本退出码/--version。
+        assertTrue(!cmd.contains("| bash"))
+        assertTrue(cmd.contains("-o \"\$tmp\""))
+        assertTrue(cmd.contains("下载安装脚本失败"))
+        assertTrue(cmd.contains("下载的安装脚本为空"))
+        assertTrue(cmd.contains("首行无 shebang"))
+        assertTrue(cmd.contains("安装脚本执行失败"))
+        assertTrue(cmd.contains("--version 验证失败"))
+        assertTrue(cmd.contains("未检测到更新"))
+    }
+
+    @Test
+    fun `status uses trusted absolute paths not PATH lookup`() {
+        val cmd = AndroidCliCommands.build(action = "status")
+        assertTrue(cmd.contains("UNAME_BIN"))
+        assertTrue(cmd.contains("HEAD_BIN"))
+        assertTrue(cmd.contains("READLINK_BIN"))
+        assertTrue(!cmd.contains("\$(uname"))
+        assertTrue(!cmd.contains("| head"))
+        assertTrue(!cmd.contains("\$(java"))
+    }
+
+    @Test
+    fun `analyze workspace relative path check`() {
+        assertTrue(AndroidCliCommands.isWorkspaceRelativePath("app/build/app.apk"))
+        assertTrue(AndroidCliCommands.isWorkspaceRelativePath("./app.apk"))
+        assertTrue(!AndroidCliCommands.isWorkspaceRelativePath("/tmp/app.apk"))
+        assertTrue(!AndroidCliCommands.isWorkspaceRelativePath("~/app.apk"))
+        assertTrue(!AndroidCliCommands.isWorkspaceRelativePath("../app.apk"))
+        assertTrue(!AndroidCliCommands.isWorkspaceRelativePath("a/../../app.apk"))
+        assertTrue(!AndroidCliCommands.isWorkspaceRelativePath(""))
+    }
+
+    @Test
     fun `skills update syncs back to hulicode skills dir`() {
         val one = AndroidCliCommands.build(
             action = "skills_update",

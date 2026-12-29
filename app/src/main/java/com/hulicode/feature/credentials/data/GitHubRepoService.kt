@@ -138,8 +138,21 @@ class GitHubRepoService @Inject constructor(
             val (getCode, getObj) = request(auth, "GET", "/repos/${auth.username}/$repoName")
             if (getCode == 200 && getObj != null) {
                 val existingPrivate = getObj.get("private")
+                    ?.takeIf { it.isJsonPrimitive }
                     ?.let { runCatching { it.asBoolean }.getOrNull() }
-                if (existingPrivate != null && existingPrivate != privateRepo) {
+                // private 字段缺失/非布尔时 fail-closed：此前缺失按
+                // 一致复用，请求私有却可能复用公开仓，随后 push 的
+                // 代码直接公开。核实不了可见性就不复用、不改安装范围。
+                if (existingPrivate == null) {
+                    throw IllegalStateException(
+                        "同名仓库 ${auth.username}/$repoName 已存在，但 GitHub 返回里" +
+                            "缺少 private 可见性字段，无法核实与本次请求的" +
+                            (if (privateRepo) "私有" else "公开") +
+                            "是否一致，已拒绝复用且未做任何修改；请先在 GitHub 上" +
+                            "确认该仓库可见性后再重试，或换仓库名。"
+                    )
+                }
+                if (existingPrivate != privateRepo) {
                     throw IllegalStateException(
                         "同名仓库 ${auth.username}/$repoName 已存在且为" +
                             (if (existingPrivate) "私有" else "公开") +
@@ -153,13 +166,31 @@ class GitHubRepoService @Inject constructor(
         if ((code != 201 && code != 200) || obj == null) {
             throw IllegalStateException(permissionHint(code, obj))
         }
+        // 新建/复用都必须核实实际可见性与请求一致才继续（扩安装
+        // 范围、返回 clone 地址供 push）：private 缺失此前默认按
+        // 请求值回报，请求私有却建出公开仓也会被报成私有。
+        val verifiedPrivate = obj.get("private")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.let { runCatching { it.asBoolean }.getOrNull() }
+        if (verifiedPrivate == null || verifiedPrivate != privateRepo) {
+            throw IllegalStateException(
+                "仓库 ${auth.username}/$repoName " +
+                    (if (created) "已创建" else "已存在") +
+                    "，但 GitHub 返回的可见性" +
+                    (if (verifiedPrivate == null) "缺失、无法核实"
+                    else "为" + (if (verifiedPrivate) "私有" else "公开")) +
+                    "，与本次请求的" + (if (privateRepo) "私有" else "公开") +
+                    "不一致或不可核实，已停止且未扩大 App 安装范围；" +
+                    "请勿 push，先在 GitHub 上确认该仓库可见性，必要时改可见性或删除后重试。"
+            )
+        }
         val repoId = obj.get("id")?.takeIf { !it.isJsonNull }?.let { runCatching { it.asLong }.getOrNull() }
         val note = ensureInstalled(auth, repoId)
         GitHubRepoPort.RepoResult(
             fullName = obj.str("full_name").ifBlank { "${auth.username}/$repoName" },
             cloneUrl = obj.str("clone_url").ifBlank { "https://github.com/${auth.username}/$repoName.git" },
             htmlUrl = obj.str("html_url").ifBlank { "https://github.com/${auth.username}/$repoName" },
-            privateRepo = obj.get("private")?.let { runCatching { it.asBoolean }.getOrNull() } ?: privateRepo,
+            privateRepo = verifiedPrivate,
             created = created,
             note = note
         )

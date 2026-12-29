@@ -190,5 +190,33 @@ class ReadHeadTest(unittest.TestCase):
                 relay._slots.release()
 
 
+class ParsePortTest(unittest.TestCase):
+    """异常端口友好报错：parse_port 返回 None 而不是抛 traceback。"""
+
+    def test_default_and_valid_ports(self):
+        self.assertEqual(relay.parse_port([]), 18080)
+        self.assertEqual(relay.parse_port(["18081"]), 18081)
+        self.assertEqual(relay.parse_port(["0"]), 0)
+        self.assertEqual(relay.parse_port(["65535"]), 65535)
+
+    def test_invalid_ports_rejected_without_raising(self):
+        for args in (["abc"], ["-1"], ["65536"], ["99999"], ["1.5"],
+                     [""], ["18080", "extra"]):
+            self.assertIsNone(relay.parse_port(args), args)
+
+    def test_invalid_upstream_port_is_unconfigured_not_traceback(self):
+        old = os.environ.get("https_proxy")
+        try:
+            os.environ["https_proxy"] = "http://proxy.example:99999"
+            self.assertIsNone(relay.upstream())
+            os.environ["https_proxy"] = "http://proxy.example:notaport"
+            self.assertIsNone(relay.upstream())
+        finally:
+            if old is None:
+                os.environ.pop("https_proxy", None)
+            else:
+                os.environ["https_proxy"] = old
+
+
 if __name__ == "__main__":
     unittest.main()

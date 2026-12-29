@@ -112,7 +112,8 @@ class TerminalSessionManager @Inject constructor(
      * notify=false 的命令结束后 exec shell 保活，runState 仍为 Running
      * （shell 可复用、sendInput 仍可用），但命令已结束，不应再持有
      * 保活 owner。退出标记被监控到、会话结束或标签关闭时移除；
-     * sendInput/writeToTab 复用后台标签时重新加入并登记 owner。
+     * sendInput/writeToTab 回车提交复用后台标签时重新加入并登记 owner
+     * （方向键/半截输入不标记，见两入口）。
      * 监控协程在 IO 线程移除、输入入口在主线程加入，故用并发集合。
      */
     private val commandRunningTabIds: MutableSet<String> = ConcurrentHashMap.newKeySet<String>()
@@ -339,8 +340,12 @@ class TerminalSessionManager @Inject constructor(
     override fun sendInput(id: String, input: String, appendNewline: Boolean): Boolean {
         val tab = runningTab(id) ?: return false
         // 复用后台标签（命令已结束、shell 保活）发新命令前重新登记保活
-        // owner 并标记命令运行中，否则新命令在后台无保活保护。
-        markBackgroundTabActive(tab)
+        // owner 并标记命令运行中，否则新命令在后台无保活保护。仅回车
+        // 提交才算命令运行：submit=false 的半截输入/方向键转义序列
+        // 只是打字导航，标记后无人摘除、保活 owner 永不释放。
+        if (appendNewline || input.contains('\n') || input.contains('\r')) {
+            markBackgroundTabActive(tab)
+        }
         val text = if (appendNewline && !input.endsWith("\n")) input + "\n" else input
         writeToSession(tab.session, text)
         return true
@@ -349,7 +354,12 @@ class TerminalSessionManager @Inject constructor(
     /** 按 id 向标签写入原始文本，不自动追加回车。 */
     override fun writeToTab(id: String, text: String): Boolean {
         val tab = runningTab(id) ?: return false
-        markBackgroundTabActive(tab)
+        // 同 sendInput：含回车才标记运行中保活；方向键等原始转义
+        // 序列不触发（快捷键入口已改走 writeBytesToTab，此处兜底
+        // 其它调用方把导航键当文本写入）。
+        if (text.contains('\n') || text.contains('\r')) {
+            markBackgroundTabActive(tab)
+        }
         writeToSession(tab.session, text)
         return true
     }

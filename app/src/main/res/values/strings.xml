@@ -919,6 +919,7 @@
     <string name="chat_answer_invalid">回答格式不对，未发送；用 /answer 1 或 /answer 1:你的内容</string>
     <string name="chat_external_session_busy">当前会话正在处理中，消息未发送；请等待本轮结束后重试</string>
     <string name="chat_attachment_load_failed">无法读取该历史附件，请稍后重试</string>
+    <string name="chat_attachment_truncated">附件列表过长，未完整显示（原始附件仍保留在会话数据中）</string>
     <string name="chat_attachment_plugin_failed">附件处理失败，请重新选择后重试</string>
     <string name="chat_unsupported_image_type">无法识别图片类型，仅支持 jpg/png/gif/webp</string>
     <string name="chat_default_session_title">新会话</string>

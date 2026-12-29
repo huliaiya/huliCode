@@ -65,6 +65,32 @@ class AgentMessageDaoUiProjectionTest {
     }
 
     @Test
+    fun pagedQuery_oversizedAttachmentsJsonMarksTruncatedInsteadOfVanishing() = runTest {
+        dao.insert(
+            AgentMessageEntity(
+                id = "u1", sessionId = "s", role = "USER", content = "see files", timestamp = 1,
+                attachmentsJson = "[" + "x".repeat(20_001) + "]"
+            )
+        )
+        dao.insert(
+            AgentMessageEntity(
+                id = "u2", sessionId = "s", role = "USER", content = "ok", timestamp = 2,
+                attachmentsJson = """[{"fileName":"a.txt","containerPath":"/tmp/a.txt","localPath":"","mimeType":"text/plain","sizeBytes":1,"isImage":false}]"""
+            )
+        )
+
+        val rows = dao.getMessagesBySessionPaged("s", 30).first()
+
+        // 超限附件不静默消失：标记置位、UI 消息带标记；正常附件照常解码。
+        assertEquals(true, rows[0].attachmentsTruncated)
+        assertTrue(rows[0].attachmentsJson == null)
+        assertEquals(true, rows[0].toUIMessage().attachmentsTruncated)
+        assertEquals(false, rows[1].attachmentsTruncated)
+        assertEquals(listOf("a.txt"), rows[1].toUIMessage().attachments.map { it.fileName })
+        assertEquals(false, rows[1].toUIMessage().attachmentsTruncated)
+    }
+
+    @Test
     fun anchors_returnOnlyContentPreview() = runTest {
         dao.insert(
             AgentMessageEntity(

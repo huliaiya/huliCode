@@ -179,7 +179,13 @@ fun navBarBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Co
 fun topBarContainerColor(): Color =
     navBarBarContainerColor(LocalFloatingTabBarStyle.current, MaterialTheme.colorScheme.surface)
 
-/** 抽屉容器色：永远不透明。抽屉盖在对话内容上，透明底会与下层文字重叠（P0）。 */
+/**
+ * 抽屉容器色：高不透明、非全不透明。玻璃/自定义背景下 alpha=0.94
+ * 磨砂（透出背景图但不透下层文字），还须叠抽屉面层 tint 才保可读
+ * （左抽屉 ChatDrawer、右抽屉 EndModalDrawer 同一面层口径）；
+ * MIUI/默认档 alpha=1 全不透明。抽屉盖在对话内容上，低透明底会与
+ * 下层文字重叠（P0）。
+ */
 @Composable
 fun drawerContainerColor(): Color {
     // 玻璃/自定义背景下抽屉走高不透明磨砂（透出背景图但不透下层文字），
