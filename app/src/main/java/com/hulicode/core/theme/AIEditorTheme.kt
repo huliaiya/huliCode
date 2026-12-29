@@ -279,19 +279,20 @@ fun AIEditorTheme(
             // 深 #277AF7，secondary 浅 #E6E6E6 / 深 #505050（开关未选轨道），
             // secondaryContainer 浅 #F0F0F0 / 深 #434343，outline 浅 #D9D9D9 /
             // 深 #404040，dividerLine 浅 #E0E0E0 / 深 #393939。
+            // 当前 Material3 ColorScheme 无 onSurfaceContainer 参数，容器内容色
+            // 由 onSurface 承担（深色 90% 白、浅色黑，与 miuix 原值一致）。
             if (darkTheme) {
                 themeColors.colorScheme.copy(
                     primary = Color(0xFF277AF7), onPrimary = Color.White,
                     secondary = Color(0xFF505050), onSecondary = Color.White,
                     secondaryContainer = Color(0xFF434343),
                     background = Color.Black, onBackground = Color(0xE6FFFFFF),
-                    surface = Color(0xFF242424), onSurface = Color(0xFFF2F2F2),
+                    surface = Color(0xFF242424), onSurface = Color(0xE6FFFFFF),
                     surfaceVariant = Color(0xFF242424),
                     onSurfaceVariant = Color(0x80FFFFFF),
                     surfaceContainerLowest = Color(0xFF1A1A1A),
                     surfaceContainerLow = Color(0xFF242424),
                     surfaceContainer = Color(0xFF242424),
-                    onSurfaceContainer = Color(0xE6FFFFFF),
                     surfaceContainerHigh = Color(0xFF292929),
                     surfaceContainerHighest = Color(0xFF2D2D2D),
                     outline = Color(0xFF404040), outlineVariant = Color(0xFF393939)
@@ -308,7 +309,6 @@ fun AIEditorTheme(
                     surfaceContainerLowest = Color.White,
                     surfaceContainerLow = Color.White,
                     surfaceContainer = Color.White,
-                    onSurfaceContainer = Color.Black,
                     surfaceContainerHigh = Color(0xFFF0F0F0),
                     surfaceContainerHighest = Color(0xFFE8E8E8),
                     outline = Color(0xFFD9D9D9), outlineVariant = Color(0xFFE0E0E0)
