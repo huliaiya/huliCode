@@ -165,7 +165,7 @@ fun EndModalDrawer(
             if (state.anchored.targetValue != DrawerValue.Open &&
                 !offset.isNaN() && offset < widthPx
             ) {
-                state.anchored.snapTo(DrawerValue.Closed)
+                state.anchored.animateTo(DrawerValue.Closed, tween(durationMillis = 0))
             }
         }
     }
@@ -293,7 +293,7 @@ fun EndModalDrawer(
                         Modifier.clearAndSetSemantics {}
                     } else {
                         Modifier.semantics {
-                            paneTitle = paneTitleText
+                            this.paneTitle = paneTitleText
                             if (isOpenOrOpening) {
                                 dismiss {
                                     scope.launch { state.close() }
