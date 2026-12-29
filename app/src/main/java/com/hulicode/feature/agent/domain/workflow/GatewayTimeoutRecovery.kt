@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.domain.workflow
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -11,14 +12,17 @@ import kotlinx.serialization.json.JsonPrimitive
 // 模型测试是极短请求能过、别人小上下文能用，唯独本会话几十万 token 时 504：
 // 网关在首字节前等上游处理完整大请求超时。原样重发同一大包只会反复撞同一
 // 窗口，必须逐级「瘦身」再发，且体量越大越不能先原样试：
-// - 首发前预瘦身：预测达到大体量就先裁旧工具输出，极端体量先强制压缩，
-//   不等第一次 504 才动手（901k 对话首发即撞网关窗口的教训）；
-// - 504 后三级：裁旧工具输出 -> 激进裁剪（图片/思考/旧正文/工具入参）
-//   -> 强制压缩上下文，每级同时降思考档。
+// - 首发前：预测 >=150k 不看窗口占比（295k 在大窗口下占比 <85% 曾漏压、
+//   又差一点够不到旧 300k 线）直接强制压缩并落库，目标 <=60k、复估验收、
+//   不达标复压；
+// - 504 后零原样重发：每一级都换更小的包（裁工具输出 -> 激进裁剪 ->
+//   强制压缩落库 -> 深压缩 -> 全量最小包），思考档强制 low 落到请求；
+// - 每级发送前复估：仍 >60k 且削减不足两成时不发送、直接跳下一级；
+//   一旦进入恢复，瘦身后跌破阈值也继续升级，不回落到原样重发。
 //
-// 瘦身只决定「何时换更小的请求」，不覆盖用户设置的重试总次数：阶段预算
-// 只决定原样重发几次后换更小的包，总次数累计与剩余计算在 LlmRequestPipeline，
-// 瘦身重发本身也计入总次数。
+// 瘦身重发不计入用户设置的重试总次数（默认 6 次曾被原样重发+瘦身吃光、
+// 轮到压缩时零余量）：压缩级数始终预留；用户自定义次数仍管普通/原样
+// 重试，填 0 表示不自动重发、瘦身也不例外。
 internal object GatewayTimeoutRecovery {
 
     // 预测输入达到此量级才走瘦身恢复；小请求网关错误多为瞬时拥堵，退避重试即可。
@@ -27,11 +31,15 @@ internal object GatewayTimeoutRecovery {
     // （预测 token 还低估 JSON/代码密度）。提前到 40k。
     const val LARGE_CONTEXT_TOKENS = 40_000
 
-    // 达到此量级首发前就激进预瘦身，且 504 后不再原样重发同一大包。
+    // 达到此量级首发前强制压缩落库（不看预算占比，大窗口同样压）。
     const val HUGE_CONTEXT_TOKENS = 150_000
 
-    // 达到此量级首发前预压缩（配合预算占比判定，见 preSlimLevel）。
-    const val EXTREME_CONTEXT_TOKENS = 300_000
+    // 强制压缩的验收目标：压后复估须 <= 此值，不达标换更紧的 hint 复压。
+    // 旧口径按预测三成半给 hint，295k 压到约 103k 仍吃紧且从不验收。
+    const val COMPACT_TARGET_TOKENS = 60_000
+
+    // 复压时逐轮收紧的 contextLimitHint（有效预算还会再扣输出预留）。
+    val COMPACT_HINTS = listOf(COMPACT_TARGET_TOKENS, 42_000, 30_000)
 
     // 瘦身恢复最多五级（裁剪、激进裁剪、压缩、深压缩、全量最小包）；
     // 用完后以最小包继续用用户总次数的剩余次数重试。
@@ -43,17 +51,30 @@ internal object GatewayTimeoutRecovery {
     // 旧工具结果裁剪后保留的字符数（头尾各半，中间标注省略）。
     const val TRIMMED_TOOL_RESULT_CHARS = 800
 
-    fun shouldRecover(predictedInputTokens: Int, recoveriesUsed: Int): Boolean =
-        predictedInputTokens >= LARGE_CONTEXT_TOKENS && recoveriesUsed < MAX_RECOVERIES
+    // [originalPredictedInputTokens] 是本轮进入恢复前的原始体量：一旦大包
+    // 触发恢复，后续即使瘦身跌破阈值也继续升级（此前跌破 80k 就停升级、
+    // 回到原样重发同一包）。recoveriesUsed>0 同样视为已锁定恢复。
+    fun shouldRecover(
+        predictedInputTokens: Int,
+        recoveriesUsed: Int,
+        originalPredictedInputTokens: Int = predictedInputTokens
+    ): Boolean =
+        recoveriesUsed < MAX_RECOVERIES &&
+            (maxOf(predictedInputTokens, originalPredictedInputTokens) >= LARGE_CONTEXT_TOKENS ||
+                recoveriesUsed > 0)
 
-    // 本阶段允许原样重发的次数：体量越大越少，300k+ 直接 0 次，
-    // 第一次 504 就换更小的包，不拿用户重试次数去撞同一网关窗口。
-    // 这只是阶段预算，总次数口径不变。
+    // 大上下文 504 零原样重发：第一次失败就换更小的包，不拿用户重试
+    // 次数去撞同一网关窗口。小上下文不走瘦身，仍按用户次数原样重试。
     fun identicalStageRetries(predictedInputTokens: Int, defaultStageRetries: Int): Int = when {
-        predictedInputTokens >= HUGE_CONTEXT_TOKENS -> 0
-        predictedInputTokens >= LARGE_CONTEXT_TOKENS -> minOf(1, defaultStageRetries)
+        predictedInputTokens >= LARGE_CONTEXT_TOKENS -> 0
         else -> defaultStageRetries
     }
+
+    // 本级瘦身是否削减不足、应跳级不发送：复估仍高于压缩目标且削减
+    // 不到两成时，发送大概率再撞一次 504，直接进下一级。
+    fun needsEscalation(beforeTokens: Int, afterTokens: Int): Boolean =
+        afterTokens > COMPACT_TARGET_TOKENS &&
+            (beforeTokens - afterTokens).coerceAtLeast(0) * 5 < beforeTokens
 
     // 首发前预瘦身级别：0 不动，1 裁旧工具输出，2 激进裁剪 + 降思考，
     // 3 在 2 的基础上先强制压缩。绝对量与预算占比任一命中即升级，
@@ -61,25 +82,32 @@ internal object GatewayTimeoutRecovery {
     fun preSlimLevel(predictedInputTokens: Int, inputBudget: Int): Int {
         val ratio = if (inputBudget > 0) predictedInputTokens.toDouble() / inputBudget else 0.0
         return when {
-            predictedInputTokens >= EXTREME_CONTEXT_TOKENS && ratio >= 0.60 -> 3
-            predictedInputTokens >= HUGE_CONTEXT_TOKENS || ratio >= 0.75 -> 2
+            // >=150k 无条件强制压缩：不要求占比达标，大窗口下 295k 也压。
+            predictedInputTokens >= HUGE_CONTEXT_TOKENS -> 3
+            ratio >= 0.75 -> 2
             predictedInputTokens >= LARGE_CONTEXT_TOKENS || ratio >= 0.50 -> 1
             else -> 0
         }
     }
 
-    // 思考档降 [steps] 档，下限 low；未知/为空保持原样，不擅自给模型加参数。
-    // 已在 low 及以下（minimal/none）保持原样：下限钳制绝不能把 none 升成 low，
-    // 那会让瘦身重试反而比原请求更重。
-    // [forceLowWhenUnknown] 用于激进瘦身：档位未知时服务端默认可能是高档，
-    // 显式压到 low（不支持的模型由 ReasoningResolver 再钳制）。
-    fun lowerEffort(effort: String?, steps: Int = 2, forceLowWhenUnknown: Boolean = false): String? {
+    // 瘦身一律把思考档强制压到 low 并落到请求：已知高档直接降到 low
+    // （不再只降两档，max 降两档仍是 high）；未知/为空同样显式 low，
+    // 服务端默认可能是高档，不下发等于没降（不支持的模型由
+    // ReasoningResolver 再钳制）。已在 low 及以下（minimal/none）保持
+    // 原样：绝不能把 none 升成 low，那会让瘦身重试反而更重。
+    // [steps]/[forceLowWhenUnknown] 保留参数兼容旧调用，语义已统一强制 low。
+    fun lowerEffort(
+        effort: String?,
+        steps: Int = 99,
+        forceLowWhenUnknown: Boolean = true
+    ): String? {
         val current = ReasoningEffort.fromApiValue(effort)
-            ?: return if (forceLowWhenUnknown) ReasoningEffort.LOW.apiValue else effort
-        if (current.ordinal <= ReasoningEffort.LOW.ordinal) return effort
-        val lowered = ReasoningEffort.entries
-            .getOrNull((current.ordinal - steps).coerceAtLeast(ReasoningEffort.LOW.ordinal))
-        return lowered?.apiValue ?: effort
+            ?: return ReasoningEffort.LOW.apiValue
+        return if (current.ordinal <= ReasoningEffort.LOW.ordinal) {
+            effort
+        } else {
+            ReasoningEffort.LOW.apiValue
+        }
     }
 
     // 裁剪旧工具输出：只动最近 [keepRecent] 条之前的工具结果，
@@ -100,7 +128,9 @@ internal object GatewayTimeoutRecovery {
             } else {
                 val source = message.modelResult ?: message.result
                 if (source.length <= maxChars) {
-                    message
+                    // 文本不长也要剥图片：每张按数千 token 计，留着复估不降。
+                    if (message.images.isEmpty()) message
+                    else message.copy(images = emptyList())
                 } else {
                     val half = maxChars / 2
                     val omitted = source.length - maxChars
@@ -120,17 +150,34 @@ internal object GatewayTimeoutRecovery {
 
     // 激进裁剪（预瘦身 2 级 / 504 后第 2 级）：在工具输出裁剪之外，
     // 剥旧图片、清旧思考与签名快照、截旧正文与工具入参长字符串。
-    // 最近 [keepRecentMessages] 条消息原样保留，当前工作现场不动。
-    // 只改本次喂模型的消息副本，不落库。
+    // 最近 [keepRecentMessages] 条只保用户/助手正文：最近的工具结果与
+    // 工具入参（含数组入参）同样裁——大包常就堆在最近一轮工具现场，
+    // 全保护等于裁不动、复估不降。只改喂模型副本，压缩级才落库。
     fun aggressiveTrim(
         messages: List<AgentMessage>,
         keepRecentMessages: Int = 4
     ): Pair<List<AgentMessage>, Int> {
-        val (toolTrimmed, toolChars) = trimOldToolOutputs(messages, keepRecent = 1, maxChars = 400)
+        val (toolTrimmed, toolChars) = trimOldToolOutputs(messages, keepRecent = 0, maxChars = 400)
         var trimmedChars = toolChars
         val cutoff = (toolTrimmed.size - keepRecentMessages.coerceAtLeast(0)).coerceAtLeast(0)
         val result = toolTrimmed.mapIndexed { index, message ->
-            if (index >= cutoff) return@mapIndexed message
+            if (index >= cutoff) {
+                // 保护区内：正文不动，但工具入参（含数组）与图片照裁。
+                return@mapIndexed when (message) {
+                    is AgentMessage.AssistantMessage -> message.copy(
+                        toolCalls = message.toolCalls.map { call ->
+                            call.copy(arguments = call.arguments.mapValues { (_, value) ->
+                                trimArgumentValue(value).also {
+                                    trimmedChars += value.toString().length - it.toString().length
+                                }
+                            })
+                        },
+                        images = emptyList()
+                    )
+                    is AgentMessage.ToolResultMessage -> message.copy(images = emptyList())
+                    is AgentMessage.UserMessage -> message
+                }
+            }
             when (message) {
                 is AgentMessage.UserMessage -> {
                     val content = trimLongText(message.content, 800).also {
@@ -177,6 +224,8 @@ internal object GatewayTimeoutRecovery {
             if (raw.length <= 400) value else JsonPrimitive(trimLongText(raw, 400))
         }
         is JsonObject -> JsonObject(value.mapValues { (_, entry) -> trimArgumentValue(entry) })
+        // 数组入参（文件列表/批量编辑等）此前原样放行，是裁不动的大头。
+        is JsonArray -> JsonArray(value.map { trimArgumentValue(it) })
         else -> value
     }
 }

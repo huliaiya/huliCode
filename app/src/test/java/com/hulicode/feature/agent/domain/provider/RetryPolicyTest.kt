@@ -635,22 +635,24 @@ class RetryPolicyTest {
     @Test
     fun gateway_stageBudget_onlyTriggersSlimming_notTotalCap() {
         val stage = GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE
-        // 大上下文瘦身阶段内：原样重发满阶段预算就抛回上层瘦身
-        assertEquals(stage, effectiveMaxRetries(httpError(504), 1000, gatewayStageRetries = stage))
-        // 已用次数（原样重试 + 瘦身重发）从总次数里扣，阶段预算不变
+        // 大上下文 504 零原样重发：阶段预算恒为 0，第一次失败就抛回上层瘦身
+        assertEquals(0, stage)
+        assertEquals(0, effectiveMaxRetries(httpError(504), 1000, gatewayStageRetries = stage))
+        // 瘦身重发不计入用户次数：已用原样重试从总次数里扣，阶段预算不变
         assertEquals(
-            stage,
+            0,
             effectiveMaxRetries(httpError(504), 1000, gatewayStageRetries = stage, alreadyUsedRetries = 3)
         )
-        // 两级瘦身用完（已用 2+1+2+1=6）后不设阶段预算：剩余次数全部继续重试
+        // 瘦身五级用完后不设阶段预算：用户剩余次数全部继续重试（自定义生效）
+        assertEquals(1000, effectiveMaxRetries(httpError(504), 1000, alreadyUsedRetries = 0))
         assertEquals(994, effectiveMaxRetries(httpError(504), 1000, alreadyUsedRetries = 6))
         // 阶段预算只收紧网关错误，普通错误仍用剩余总次数
         assertEquals(
             997,
             effectiveMaxRetries(httpError(500), 1000, gatewayStageRetries = stage, alreadyUsedRetries = 3)
         )
-        // 用户总次数比阶段预算还小时以总次数为准；用完即停
-        assertEquals(1, effectiveMaxRetries(httpError(504), 1, gatewayStageRetries = stage))
+        // 阶段预算为 0 时用户次数再大也不原样重发大包；用完即停
+        assertEquals(0, effectiveMaxRetries(httpError(504), 1, gatewayStageRetries = stage))
         assertEquals(
             0,
             effectiveMaxRetries(httpError(504), 6, gatewayStageRetries = stage, alreadyUsedRetries = 6)
@@ -775,9 +777,8 @@ class RetryPolicyTest {
     }
 
     /**
-     * 模拟 LlmRequestPipeline 的跨阶段累计：两级瘦身各先原样重试阶段预算次、
-     * 瘦身重发计入总次数，之后用剩余次数继续；总重试恰为用户设置值，
-     * UI 序号 1..N 连续不重置。
+     * 模拟 LlmRequestPipeline 的跨阶段累计：瘦身阶段零原样重发、瘦身重发
+     * 不计入用户次数，瘦身用完后以最小包用满用户设置值原样重试。
      */
     @Test
     fun stream_slimStages_thenContinueWithRemainingConfiguredRetries() = runTest {
@@ -810,14 +811,11 @@ class RetryPolicyTest {
                 )
                 org.junit.Assert.fail("Expected HttpException")
             } catch (_: HttpException) {
-                if (stageBudget != null) {
-                    // 瘦身重发本身计入总次数（与流水线一致）
-                    consumed++
-                    displayed += consumed
-                }
+                // 瘦身重发不计入用户次数（与流水线一致），不消耗 consumed
             }
         }
-        assertEquals(1 + userMaxRetries, attempts)
+        // 两级瘦身各 1 次发送（零原样重发）+ 最小包首次与用户全部重试
+        assertEquals(2 + 1 + userMaxRetries, attempts)
         assertEquals(userMaxRetries, consumed)
         assertEquals((1..userMaxRetries).toList(), displayed)
     }

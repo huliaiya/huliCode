@@ -40,17 +40,18 @@ private const val TAG = "RetryPolicy"
 const val MAX_NETWORK_RETRIES = 6
 
 /**
- * 大上下文网关错误（502/504）每一瘦身阶段内原样重发的次数：原样重发同一大包
- * 只会反复撞同一拥堵窗口，故每阶段先原样试这么多次，仍失败就把错误抛给上层，
- * 由工作流裁剪工具输出/压缩上下文/降思考档后再发。
+ * 大上下文网关错误（502/504）每一瘦身阶段内原样重发的次数：恒为 0。
+ * 原样重发同一大包只会反复撞同一网关窗口，还吃掉用户重试次数、让压缩
+ * 级数轮不到（默认 6 次曾被吃光）；第一次 504 就抛给上层换更小的包。
  *
- * 这只是「何时触发下一级瘦身」的阶段预算，**不是总重试上限**：总次数始终尊重
- * 用户在「偏好设置 → 网络」填的值（填 1000 就是 1000，不再被封顶成 2 或 20），
- * 两级瘦身用完后以瘦身后的请求继续用剩余次数重试。仅当上层明确传入阶段预算
+ * 这只是「何时触发下一级瘦身」的阶段预算，**不是总重试上限**：瘦身重发
+ * 不计入用户次数、压缩级数始终预留；用户在「偏好设置 → 网络」填的值
+ * （填 1000 就是 1000、填 0 不自动重发）管普通/原样重试，瘦身五级
+ * 用完后以最小包继续用剩余次数重试。仅当上层明确传入阶段预算
  * （见 retryStaircase/streamWithStaircaseRetry 的 gatewayStageRetries）时才生效；
  * 小上下文与非对话调用不传，网关错误同样按用户次数原样重试。
  */
-const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 2
+const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 0
 
 /**
  * 已吐字后断流整请求重发的单独上限：已生成的部分大概率已被服务端计费，
@@ -66,7 +67,7 @@ const val BACKGROUND_POST_CONTENT_RESEND_LIMIT = 5
 
 /**
  * 本次调用实际允许的重试次数：用户配置的总次数减去本轮已用次数（[alreadyUsedRetries]，
- * 含此前阶段的原样重试与瘦身重发），不设任何额外封顶。仅当上层传入
+ * 含此前阶段的原样重试；瘦身重发不计入），不设任何额外封顶。仅当上层传入
  * [gatewayStageRetries] 且本次是网关类错误时，再按阶段预算收紧，以便及时触发
  * 下一级瘦身；阶段预算只提前瘦身，不减少总次数。
  */
@@ -1198,7 +1199,7 @@ private fun Throwable.describeForRetryLog(): String {
  * @param gatewayStageRetries 大上下文网关错误（502/504）本阶段原样重发预算：达到后把错误
  *        抛给上层做下一级瘦身（见 [GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE]）。null 表示
  *        不分阶段，网关错误也按 [maxRetries] 原样重试。阶段预算不减少总次数。
- * @param alreadyUsedRetries 本轮此前阶段已消耗的重试次数（原样重试 + 瘦身重发）：
+ * @param alreadyUsedRetries 本轮此前阶段已消耗的用户重试次数（原样重试，瘦身重发不计）：
  *        与 [maxRetries] 一起算剩余次数，退避序号与 UI 展示的第几次也从此续数。
  * @param backoff 重试退避参数（首次等待与单次上限），同样来自「偏好设置 → 网络」。
  * @param jitterRandom 退避 jitter 随机源，见 [exponentialDelayMillis]；测试注入固定值断言精确等待。
@@ -1279,7 +1280,7 @@ suspend fun <T> retryStaircase(
  * @param gatewayStageRetries 大上下文网关错误（502/504）本阶段原样重发预算：达到后把错误
  *        抛给上层做下一级瘦身（见 [GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE]）。null 表示
  *        不分阶段，网关错误也按 [maxRetries] 原样重试。阶段预算不减少总次数。
- * @param alreadyUsedRetries 本轮此前阶段已消耗的重试次数（原样重试 + 瘦身重发）：
+ * @param alreadyUsedRetries 本轮此前阶段已消耗的用户重试次数（原样重试，瘦身重发不计）：
  *        与 [maxRetries] 一起算剩余次数，退避序号与 UI 展示的第几次也从此续数。
  * @param alreadyUsedPostContentResends 本轮此前阶段已消耗的已吐字断流重发次数：
  *        已吐字限次按整轮计数，管线纠正/瘦身进入新阶段时不清零；与

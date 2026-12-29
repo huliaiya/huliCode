@@ -1,6 +1,9 @@
 package com.hulicode.feature.agent.domain.workflow
 
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.tool.ToolCall
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,39 +20,57 @@ class GatewayTimeoutRecoveryTest {
         assertFalse(GatewayTimeoutRecovery.shouldRecover(842_600, 5))
         assertTrue(GatewayTimeoutRecovery.shouldRecover(80_000, 0))
         assertFalse(GatewayTimeoutRecovery.shouldRecover(10_000, 0))
+        // 瘦身跌破阈值也继续升级：原始体量锁定，不回落原样重发
+        assertTrue(GatewayTimeoutRecovery.shouldRecover(30_000, 1, 295_000))
+        assertTrue(GatewayTimeoutRecovery.shouldRecover(30_000, 2))
     }
 
     @Test
-    fun lowerEffort_dropsTwoLevelsNotBelowLow() {
-        assertEquals("high", GatewayTimeoutRecovery.lowerEffort("max"))
-        assertEquals("medium", GatewayTimeoutRecovery.lowerEffort("xhigh"))
+    fun lowerEffort_forcesLowIncludingUnknown() {
+        // 瘦身一律强制 low 落请求：max 不再只降两档到 high
+        assertEquals("low", GatewayTimeoutRecovery.lowerEffort("max"))
+        assertEquals("low", GatewayTimeoutRecovery.lowerEffort("xhigh"))
         assertEquals("low", GatewayTimeoutRecovery.lowerEffort("medium"))
         assertEquals("low", GatewayTimeoutRecovery.lowerEffort("low"))
         // none/minimal 绝不被下限钳制升成 low
         assertEquals("none", GatewayTimeoutRecovery.lowerEffort("none"))
         assertEquals("minimal", GatewayTimeoutRecovery.lowerEffort("minimal"))
-        assertEquals(null, GatewayTimeoutRecovery.lowerEffort(null))
-        assertEquals("unknown", GatewayTimeoutRecovery.lowerEffort("unknown"))
+        // 未知/为空显式 low：服务端默认可能是高档，不下发等于没降
+        assertEquals("low", GatewayTimeoutRecovery.lowerEffort(null))
+        assertEquals("low", GatewayTimeoutRecovery.lowerEffort("unknown"))
+        assertEquals("low", GatewayTimeoutRecovery.lowerEffort("default"))
     }
 
     @Test
-    fun identicalStageRetries_shrinksWithContextSize() {
+    fun identicalStageRetries_zeroForLargeContext() {
         assertEquals(2, GatewayTimeoutRecovery.identicalStageRetries(30_000, 2))
-        assertEquals(1, GatewayTimeoutRecovery.identicalStageRetries(50_000, 2))
-        // 150k+ 第一次 504 就瘦身，不原样重发大包
+        // 大上下文 504 零原样重发，第一次失败就换更小的包
+        assertEquals(0, GatewayTimeoutRecovery.identicalStageRetries(40_000, 2))
         assertEquals(0, GatewayTimeoutRecovery.identicalStageRetries(150_000, 2))
         assertEquals(0, GatewayTimeoutRecovery.identicalStageRetries(901_000, 2))
     }
 
     @Test
-    fun preSlimLevel_escalatesBySizeAndRatio() {
+    fun preSlimLevel_forcesCompactionAt150kRegardlessOfRatio() {
         assertEquals(0, GatewayTimeoutRecovery.preSlimLevel(10_000, 900_000))
         assertEquals(1, GatewayTimeoutRecovery.preSlimLevel(100_000, 900_000))
-        assertEquals(2, GatewayTimeoutRecovery.preSlimLevel(400_000, 900_000))
-        // 901k 对话：首发前预压缩
+        // 295k 在大窗口下占比远低于 85% 也强制压缩（旧死区）
+        assertEquals(3, GatewayTimeoutRecovery.preSlimLevel(295_000, 900_000))
+        assertEquals(3, GatewayTimeoutRecovery.preSlimLevel(150_000, 900_000))
         assertEquals(3, GatewayTimeoutRecovery.preSlimLevel(901_000, 950_000))
         // 小窗口占比高同样升级
         assertEquals(2, GatewayTimeoutRecovery.preSlimLevel(95_000, 100_000))
+    }
+
+    @Test
+    fun needsEscalation_whenStillAboveTargetAndBarelyShrank() {
+        // 仍 >60k 且削减不足两成：跳级不发送
+        assertTrue(GatewayTimeoutRecovery.needsEscalation(295_000, 280_000))
+        assertTrue(GatewayTimeoutRecovery.needsEscalation(100_000, 90_000))
+        // 削减足够或已达目标：发送本级包
+        assertFalse(GatewayTimeoutRecovery.needsEscalation(295_000, 100_000))
+        assertFalse(GatewayTimeoutRecovery.needsEscalation(100_000, 60_000))
+        assertFalse(GatewayTimeoutRecovery.needsEscalation(70_000, 65_000))
     }
 
     @Test
@@ -89,5 +110,39 @@ class GatewayTimeoutRecoveryTest {
         // 最近工具结果原样保留。
         val last = trimmed.last() as AgentMessage.ToolResultMessage
         assertEquals(null, last.modelResult)
+    }
+
+    @Test
+    fun aggressiveTrim_trimsRecentToolResultsAndArrayArguments() {
+        val recentAssistant = AgentMessage.AssistantMessage(
+            content = "继续",
+            toolCalls = listOf(
+                ToolCall(
+                    id = "call-1",
+                    name = "bash",
+                    arguments = mapOf(
+                        "files" to JsonArray(
+                            listOf(JsonPrimitive("x".repeat(5_000)))
+                        )
+                    )
+                )
+            )
+        )
+        val recentTool = AgentMessage.ToolResultMessage(
+            toolName = "bash", result = "y".repeat(10_000)
+        )
+        val (trimmed, trimmedChars) = GatewayTimeoutRecovery.aggressiveTrim(
+            listOf(recentAssistant, recentTool), keepRecentMessages = 2
+        )
+        assertTrue(trimmedChars > 0)
+        val assistant = trimmed.first() as AgentMessage.AssistantMessage
+        // 最近正文保留，但数组入参被裁
+        assertEquals("继续", assistant.content)
+        assertTrue(
+            assistant.toolCalls.first().arguments.getValue("files").toString().length < 3_000
+        )
+        // 最近工具结果同样裁，不再全保护
+        val tool = trimmed.last() as AgentMessage.ToolResultMessage
+        assertTrue((tool.modelResult?.length ?: 0) < 3_000)
     }
 }
