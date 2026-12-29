@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
+import com.hulicode.core.ui.globalCardSurface
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -89,10 +90,13 @@ fun TerminalSettingsSheet(
     var sliderFontSize by remember { mutableFloatStateOf(settings.fontSizeSp.toFloat()) }
     LaunchedEffect(settings.fontSizeSp) { sliderFontSize = settings.fontSizeSp.toFloat() }
 
+    // 全局液态玻璃时走模型弹层同款高不透明磨砂玻璃，全局 MIUI 走
+    // miuix 纯色面（AdaptiveModalBottomSheet 默认全局材质，此处显式
+    // 写明）；此前恒 surface 实心白，整页玻璃唯独终端设置一块白。
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        globalMaterialSheet = true
     ) {
         Column(
             modifier = Modifier
@@ -153,17 +157,14 @@ fun TerminalSettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 settings.packThemeName?.let { name ->
-                    FilterChip(selected = true, onClick = {}, enabled = false, label = { Text(name) })
+                    FilterChip(selected = true, onClick = {}, enabled = false, label = { Text(name) }, colors = terminalChipColors())
                 }
                 TerminalThemePreset.ALL_PRESETS.forEach { preset ->
                     FilterChip(
                         selected = preset.id == settings.themeId,
                         onClick = { onSelectTheme(preset.id) },
                         label = { Text(stringResource(preset.nameRes)) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        colors = terminalChipColors()
                     )
                 }
             }
@@ -229,15 +230,46 @@ fun TerminalSettingsSheet(
                         selected = settings.cursorStyle == style,
                         onClick = { onChangeCursorStyle(style) },
                         label = { Text(label) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        colors = terminalChipColors()
                     )
                 }
             }
         }
     }
+}
+
+
+/**
+ * 终端设置 chips 材质：全局液态玻璃时半透明磨砂面（弹层独立窗口
+ * 无真折射，与模型卡 frostedOverlay 同口径）；全局 MIUI 时 miuix
+ * 中性面、选中 secondaryContainer；都关原样。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun terminalChipColors() = run {
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+    val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current && !miui
+    val scheme = MaterialTheme.colorScheme
+    FilterChipDefaults.filterChipColors(
+        containerColor = when {
+            miui -> scheme.surfaceContainer
+            glass -> scheme.surfaceContainerHigh.copy(alpha = 0.45f)
+            else -> Color.Unspecified
+        },
+        labelColor = scheme.onSurface,
+        selectedContainerColor = when {
+            miui -> scheme.secondaryContainer
+            glass -> scheme.primaryContainer.copy(alpha = 0.55f)
+            else -> scheme.primaryContainer
+        },
+        selectedLabelColor = if (miui) scheme.onSurface else scheme.onPrimaryContainer,
+        disabledContainerColor = when {
+            miui -> scheme.secondaryContainer
+            glass -> scheme.primaryContainer.copy(alpha = 0.55f)
+            else -> Color.Unspecified
+        },
+        disabledLabelColor = if (miui) scheme.onSurface else scheme.onPrimaryContainer
+    )
 }
 
 /** 自定义字体选择区：系统等宽 + 已导入字体，支持导入与删除。 */
@@ -294,19 +326,13 @@ private fun TerminalFontSection(
             selected = currentPath.isBlank(),
             onClick = { onChangeFontPath("") },
             label = { Text(stringResource(R.string.terminal_font_default)) },
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+            colors = terminalChipColors()
         )
         FilterChip(
             selected = currentPath == TerminalFontManager.BUILTIN_PATH,
             onClick = { onChangeFontPath(TerminalFontManager.BUILTIN_PATH) },
             label = { Text(stringResource(R.string.terminal_font_builtin)) },
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+            colors = terminalChipColors()
         )
         fonts.forEach { font ->
             FilterChip(
@@ -326,10 +352,7 @@ private fun TerminalFontSection(
                             }
                     )
                 },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                colors = terminalChipColors()
             )
         }
     }
@@ -372,6 +395,18 @@ private fun TerminalPreviewCard(settings: TerminalSettings) {
     val yellowColor = Color(theme.ansiColors.getOrElse(3) { theme.foreground })
     val fontFamily = rememberPreviewFontFamily(settings.fontPath)
 
+    // 预览内容保留终端主题底色保可读，外框走全局卡面：全局玻璃
+    // 磨砂档、全局 MIUI 纯色面，都关时 surfaceContainer。
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .globalCardSurface(
+                RoundedCornerShape(Radius.md + 6.dp),
+                MaterialTheme.colorScheme.surfaceContainer,
+                frostedOverlay = true
+            )
+            .padding(6.dp)
+    ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(Radius.md),
@@ -456,5 +491,6 @@ private fun TerminalPreviewCard(settings: TerminalSettings) {
                 )
             }
         }
-    }
+        }
+}
 }

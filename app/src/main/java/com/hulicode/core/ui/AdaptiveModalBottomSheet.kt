@@ -99,11 +99,13 @@ fun AdaptiveModalBottomSheet(
     sheetGesturesEnabled: Boolean = true,
     dialogMaxWidth: Dp = 560.dp,
     alwaysBottom: Boolean = false,
-    // 全局材质弹层（模型选择等）：全局液态玻璃时容器走与弹出菜单玻璃
-    // 一致的高不透明主题磨砂面（0.94）+ 高光描边——独立窗口跨窗口
-    // 采样主窗口 Backdrop 不可靠，不冒充真折射，下层文字不透上来；
-    // 全局 MIUI 时 miuix surfaceContainer 纯色面。都关时原样。
-    globalMaterialSheet: Boolean = false,
+    // 全局材质弹层：默认开启，全站底部弹层（模型选择、终端设置等
+    // 85 处调用）统一跟随——全局液态玻璃时容器走与弹出菜单玻璃一致
+    // 的高不透明主题磨砂面（0.94）+ 高光描边，独立窗口跨窗口采样
+    // 主窗口 Backdrop 不可靠，不冒充真折射，下层文字不透上来；
+    // 全局 MIUI 时 miuix surfaceContainer 纯色面。都关时原样，
+    // 调用方自带 containerColor 只在都关时生效。确需例外才传 false。
+    globalMaterialSheet: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val miuiGlobal = com.hulicode.core.theme.LocalMiuiGlobal.current
@@ -179,8 +181,19 @@ fun AdaptiveModalBottomSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(
+                                if (globalMaterialSheet && glassGlobal) Modifier.border(
+                                1.dp,
+                                navBarGlassBorderBrush(
+                                    MaterialTheme.colorScheme.background.luminance() >= 0.5f
+                                ),
+                                RoundedCornerShape(
+                                    maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+                                )
+                                ) else Modifier
+                            )
                             .padding(top = Spacing.md)
-                    ) {
+                ) {
                         content()
                     }
                 }
