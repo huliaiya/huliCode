@@ -65,19 +65,23 @@ private const val SFTP_SWEEP_INTERVAL_MS = 30_000L
 private const val SSH_CONNECT_TIMEOUT_MS = 30_000
 
 /** 沙盒保活周期：每 10 分钟执行一次真实轻量活跃（配合活动租约每 20 分钟续期）。 */
-private const val KEEPALIVE_INTERVAL_MS = 10L * 60_000L
+private const val KEEPALIVE_INTERVAL_MS = 5L * 60_000L
 
 /**
- * 真实轻量活跃命令：uptime 制造平台认可的活跃（exec 计入使用），不再烧 CPU 死循环。
- * 远端 timeout 兜底防卡死，输出丢弃。
+ * 真实活跃命令：平台按 CPU/内存活动判闲置，uptime 这类瞬时命令
+ * 几乎不产生可测活动、exec 后立刻关通道更会被直接杀掉，保活等于没做
+ * （沙盒照样闲置暂停进冷却）。改有界真实负载：约 64MB 数据哈希
+ * （CPU+内存），远端 timeout 兜底，调用方等它跑完再关通道。
  */
-private const val KEEPALIVE_COMMAND = "timeout 15 uptime >/dev/null 2>&1"
+private const val KEEPALIVE_COMMAND =
+    "timeout 25 sh -c 'dd if=/dev/zero bs=1048576 count=64 2>/dev/null | md5sum >/dev/null; " +
+        "head -c 33554432 /dev/urandom | md5sum >/dev/null' && echo hulicode-keepalive-ok"
 
 /** 近 60 秒内有真实 exec/SFTP 业务活动时跳过本轮保活，不与业务负载叠加。 */
 private const val KEEPALIVE_ACTIVITY_WINDOW_MS = 60_000L
 
 /** 保活 channel 操作的本地有界等待：远端命令自带 15 秒 timeout，本地留少量余量防网络挂起。 */
-private const val KEEPALIVE_CHANNEL_TIMEOUT_MS = 20_000L
+private const val KEEPALIVE_CHANNEL_TIMEOUT_MS = 35_000L
 
 /** 仅 InstaBox 官方主机执行沙箱保活：主机名规范化后精确匹配，不用 contains。 */
 private const val INSTABOX_KEEPALIVE_HOST = "ssh.instabox.sh"
@@ -183,6 +187,9 @@ class RemoteSshConnection @Inject constructor(
     /** 连接状态流，供 UI 显示指示器、工作区初始化等待连接就绪。 */
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    /** InstaBox 沙盒保活/冷却状态，供界面提示「冷却至 HH:mm 自动唤醒」。 */
+    val instaBoxStatus: StateFlow<InstaBoxKeepaliveStatus> get() = instaBoxKeepalive.status
+
     private val _pendingHostKey = MutableStateFlow<SshHostKeyPendingException?>(null)
     /** 待用户确认的主机指纹（首次连接或指纹变化）；确认或拒绝后清空。 */
     val pendingHostKey: StateFlow<SshHostKeyPendingException?> = _pendingHostKey.asStateFlow()
@@ -212,6 +219,10 @@ class RemoteSshConnection @Inject constructor(
     /** 最近一次真实业务活动（exec / 终端 / SFTP）的时间戳，单调时钟毫秒；0 表示尚无活动。 */
     @Volatile
     private var lastBusinessActivityMs: Long = 0L
+
+    /** 最近一次真验活成功（探活 exec 回标记/建连完成）单调毫秒。 */
+    @Volatile
+    private var lastVerifiedAliveMs: Long = 0L
 
     /**
      * 显式断开标记：[disconnect]（换服、切后端的清理路径）置位，使待执行的自动重连失效，
@@ -263,7 +274,12 @@ class RemoteSshConnection @Inject constructor(
     private val gitCredentials = RemoteGitCredentials(this, containerInstaller, fileWriter, credentialSource)
 
     suspend fun connect(config: RemoteConnectionConfig) = mutex.withLock {
-        if (isConnected() && this.config == config) return@withLock
+        if (isConnected() && this.config == config) {
+            // 标志位说已连接不算数：验活过期就真探一次，假连接直接走重建，
+            // 不再把半开连接当已连接返回、界面显示已连接却什么都用不了。
+            if (probeIfStale()) return@withLock
+            FileLogger.w(TAG, "SSH 探活失败判定假连接，强制重建")
+        }
         val reconnecting = this.config != null
         if (this.config != config) {
             dismissedHostKey = null
@@ -319,6 +335,7 @@ class RemoteSshConnection @Inject constructor(
                 FileLogger.i(TAG, "SSH 已连接 ${config.host}:${config.port} as ${config.username}")
             }
             _connectionState.value = ConnectionState.CONNECTED
+            lastVerifiedAliveMs = System.nanoTime() / 1_000_000
             _pendingHostKey.value = null
             dismissedHostKey = null
             startSandboxKeepalive()
@@ -492,6 +509,64 @@ class RemoteSshConnection @Inject constructor(
         sshClient?.isConnected == true && sshClient?.isAuthenticated == true
 
     /**
+     * 真探活：exec 一条标记命令并等回显。sshj 的 isConnected 只是本地
+     * 标志，NAT 回收/InstaBox 暂停造成的半开连接恒为 true；只有对端
+     * 真回了数据才算活。失败即关 socket 推 DISCONNECTED，让监督协程
+     * 立即重连，而不是继续显示「已连接」。
+     */
+    suspend fun probeConnected(): Boolean {
+        val client = sshClient ?: return false
+        if (!isConnected()) return false
+        val generation = connectionGeneration
+        val ok = withTimeoutOrNull(SSH_PROBE_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    runInterruptible {
+                        val session = client.startSession()
+                        try {
+                            val cmd = session.exec("printf hulicode-probe-ok")
+                            runCatching { cmd.outputStream.close() }
+                            val out = java.io.BufferedReader(
+                                java.io.InputStreamReader(cmd.inputStream)
+                            ).readText()
+                            out.contains("hulicode-probe-ok")
+                        } finally {
+                            runCatching { session.close() }
+                        }
+                    }
+                }.getOrDefault(false)
+            }
+        } ?: false
+        if (ok && sshClient === client && connectionGeneration == generation) {
+            lastVerifiedAliveMs = System.nanoTime() / 1_000_000
+            return true
+        }
+        if (sshClient === client && connectionGeneration == generation) {
+            FileLogger.w(TAG, "SSH 探活无回复，判定假连接并断开")
+            _connectionState.value = ConnectionState.DISCONNECTED
+            _lastDisconnect.value = SshDisconnectEvent(
+                reason = "PROBE_FAILED",
+                message = "探活无回复，连接已失效",
+                explicit = false
+            )
+            runCatching { client.socket?.close() }
+        }
+        return false
+    }
+
+    /** 验活还新鲜（刚建连/刚探活成功）直接通过，否则真探一次。 */
+    suspend fun probeIfStale(): Boolean {
+        if (!isConnected()) return false
+        val now = System.nanoTime() / 1_000_000
+        if (lastVerifiedAliveMs > 0L && now - lastVerifiedAliveMs < SSH_PROBE_FRESH_MS) return true
+        if (lastBusinessActivityMs > 0L && now - lastBusinessActivityMs < SSH_PROBE_FRESH_MS) {
+            // 刚有业务 exec/SFTP 在跑，不叠加探活 channel；下一轮监督再验。
+            return true
+        }
+        return probeConnected()
+    }
+
+    /**
      * 启动 InstaBox 双通道保活：仅 InstaBox 官方主机生效。
      * ①控制器维护活动租约（PUT 3600s / 每 20 分钟续期）与状态诊断；
      * ②本连接每 [KEEPALIVE_INTERVAL_MS] exec 一条真实轻量命令制造平台认可的活跃。
@@ -556,7 +631,16 @@ class RemoteSshConnection @Inject constructor(
                     runInterruptible {
                         val session = client.startSession()
                         try {
-                            session.exec(KEEPALIVE_COMMAND).close()
+                            val cmd = session.exec(KEEPALIVE_COMMAND)
+                            runCatching { cmd.outputStream.close() }
+                            // 必须等负载真跑完：exec 后立刻关通道会把远端进程
+                            // 直接杀掉，平台测不到 CPU/内存活动，保活白做。
+                            val out = java.io.BufferedReader(
+                                java.io.InputStreamReader(cmd.inputStream)
+                            ).readText()
+                            check(out.contains("hulicode-keepalive-ok")) {
+                                "保活命令未完成"
+                            }
                         } finally {
                             runCatching { session.close() }
                         }
@@ -848,7 +932,18 @@ class RemoteSshConnection @Inject constructor(
      */
     suspend fun tryReconnectIfDisconnected(): Boolean {
         val cfg = config ?: return false
-        if (isConnected()) return true
+        if (isConnected() && probeIfStale()) return true
+        // InstaBox 冷却中：到点前重连只会撞暂停网关形成假连接/报错循环。
+        // 先诊断唤醒（冷却会登记截止时间），冷却未结束就等监督协程到点再连。
+        if (isInstaBoxHost(cfg.host) && instaBoxKeepalive.cooldownRemainingMs() <= 0L) {
+            runCatching { instaBoxKeepalive.diagnoseAndWake(cfg.extractMachineId() ?: "") }
+            val remaining = instaBoxKeepalive.cooldownRemainingMs()
+            if (remaining > 0L) {
+                _connectionState.value = ConnectionState.FAILED
+                FileLogger.i(TAG, "InstaBox 沙盒冷却中，${remaining / 1000}s 后自动唤醒重连")
+                return false
+            }
+        }
         if (explicitlyDisconnected) {
             FileLogger.d(TAG, "目标已显式断开（主动退出或换服），跳过自动重连")
             return false
@@ -887,9 +982,26 @@ class RemoteSshConnection @Inject constructor(
             while (isActive) {
                 if (config != null && isConnected()) {
                     backoffMs = SSH_RECONNECT_INITIAL_BACKOFF_MS
-                    // 已连接：等断开事件即时唤醒，超时则回循环头做定期探活
-                    withTimeoutOrNull(SSH_SUPERVISOR_IDLE_CHECK_MS) {
+                    // 已连接：等断开事件即时唤醒，超时则真探活（此前只回
+                    // 循环头看标志位，半开假连接永远测不出来）。
+                    val woke = withTimeoutOrNull(SSH_SUPERVISOR_IDLE_CHECK_MS) {
                         _connectionState.first { it != ConnectionState.CONNECTED }
+                    }
+                    if (woke == null) probeIfStale()
+                    continue
+                }
+                val cooldownRemaining = instaBoxKeepalive.cooldownRemainingMs()
+                if (config != null && !explicitlyDisconnected && cooldownRemaining > 0L) {
+                    // 冷却期不 hammer 重连：睡到截止（分段睡防时钟变化），
+                    // 到点唤醒沙盒后立即走正常重连。
+                    _connectionState.value = ConnectionState.FAILED
+                    delay(cooldownRemaining.coerceAtMost(30_000L))
+                    if (instaBoxKeepalive.cooldownRemainingMs() <= 0L) {
+                        config?.let { cfg ->
+                            runCatching {
+                                instaBoxKeepalive.diagnoseAndWake(cfg.extractMachineId() ?: "")
+                            }
+                        }
                     }
                     continue
                 }

@@ -208,6 +208,21 @@ fun Modifier.globalCardSurface(
     }
 }
 
+/**
+ * 全站顶栏统一材质：与对话顶栏/输入框同一 [globalCardSurface] 口径。
+ * 全局液态玻璃采样背景真折射、低 tint 透明露出背景图；全局 MIUI
+ * 纯色面；默认档保持近不透明 surface。所有 TopAppBar/整宽顶栏都
+ * 挂本修饰符且容器色设 Transparent，禁止再用 settingsPageBackground
+ * 或 0.97 高不透明色把顶栏刷成一块白底（设置页截图）。
+ */
+@Composable
+fun Modifier.globalTopBarSurface(): Modifier = globalCardSurface(
+    RectangleShape,
+    MaterialTheme.colorScheme.surface.copy(
+        alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.92f)
+    )
+)
+
 /** 全局 MIUI 时卡片圆角照 miuix CardDefaults.CornerRadius 固定 16dp，其余用调用方圆角。 */
 @Composable
 fun globalCardCornerDp(defaultDp: Float): Float =

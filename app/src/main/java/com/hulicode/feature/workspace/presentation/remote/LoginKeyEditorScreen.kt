@@ -1,4 +1,5 @@
 package com.hulicode.feature.workspace.presentation.remote
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -89,11 +90,12 @@ fun LoginKeyEditorScreen(
     }
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 title = {

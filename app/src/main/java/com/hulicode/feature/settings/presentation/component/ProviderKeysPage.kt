@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -127,12 +128,13 @@ internal fun ProviderKeysPage(
     }
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = { Text(stringResource(R.string.provider_multi_key_manage)) },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

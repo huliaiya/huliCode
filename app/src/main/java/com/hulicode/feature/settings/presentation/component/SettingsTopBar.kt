@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 import com.hulicode.core.ui.AppDropdownMenu
 
 import android.content.Intent
@@ -96,6 +97,7 @@ internal fun SettingsTopBar(state: SettingsTopBarState, ui: SettingsUiState) {
     with(state) {
         with(ui) {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Text(
                         text = if (current == SettingsSection.SkillDetail) {
@@ -124,7 +126,7 @@ internal fun SettingsTopBar(state: SettingsTopBarState, ui: SettingsUiState) {
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = com.hulicode.core.ui.topBarContainerColor(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

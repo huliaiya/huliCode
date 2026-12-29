@@ -1,4 +1,5 @@
 package com.hulicode.feature.git.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -100,6 +101,7 @@ fun DiffViewerScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     if (path == null) {
                         Text(

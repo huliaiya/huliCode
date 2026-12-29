@@ -1,4 +1,5 @@
 package com.hulicode.feature.git.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.ClipData
 import androidx.compose.foundation.clickable
@@ -158,9 +159,10 @@ fun GitScreen(
     }
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Column {
                         Text(stringResource(R.string.git_title))
@@ -197,7 +199,7 @@ fun GitScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

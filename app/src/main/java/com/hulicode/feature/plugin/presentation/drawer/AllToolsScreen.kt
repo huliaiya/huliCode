@@ -1,4 +1,5 @@
 package com.hulicode.feature.plugin.presentation.drawer
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -82,6 +83,7 @@ fun AllToolsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Text(
                         text = stringResource(R.string.plugins_all_tools),

@@ -1,4 +1,5 @@
 package com.hulicode.feature.editor.presentation
+import com.hulicode.core.ui.globalTopBarSurface
 import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.foundation.background
@@ -86,9 +87,10 @@ internal fun EditorTopBar(
 ) {
     Column {
         TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
             title = {},
             colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = com.hulicode.core.ui.topBarContainerColor(),
+                containerColor = androidx.compose.ui.graphics.Color.Transparent,
                 titleContentColor = MaterialTheme.colorScheme.onBackground
             ),
             navigationIcon = {

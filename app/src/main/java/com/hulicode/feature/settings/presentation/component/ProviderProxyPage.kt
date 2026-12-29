@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,12 +37,13 @@ internal fun ProviderProxyPage(
     onTestProxy: (String) -> Unit
 ) {
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = { Text(stringResource(R.string.proxy_title)) },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

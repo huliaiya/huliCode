@@ -334,7 +334,11 @@ class WorkspaceRepositoryImpl internal constructor(
             checkCurrent(operation)
             loadSidebarPreferences(operation.instanceId)
             val backend = operation.backend
-            if (synchronized(operationLock) { isInitializedFor(operation, backend) }) return@withLock
+            // 已初始化但远程无可用当前工作区（默认创建曾失败）不能直接
+            // 返回，否则重连后也永远停在无工作区/创建失败提示。
+            val alreadyReady = synchronized(operationLock) { isInitializedFor(operation, backend) } &&
+                (!isBuiltinRemoteSsh(backend) || _current.value?.available == true)
+            if (alreadyReady) return@withLock
             if (isBuiltinRemoteSsh(backend)) {
                 waitForConnection(operation)
                 if (!remoteSshConnection.isConnected() && _current.value?.instanceId == operation.instanceId) {
@@ -435,7 +439,9 @@ class WorkspaceRepositoryImpl internal constructor(
                             val fallbackName = uniqueName(DEFAULT_WORKSPACE, _workspaces.value.map { it.name }.toSet())
                             checkCurrent(operation)
                             val created = createWorkspace(operation, fallbackName)
-                            if (created == null && remoteSshConnection.isConnected()) {
+                            if (created != null) {
+                                publish(operation) { _initError.value = null }
+                            } else if (remoteSshConnection.isConnected()) {
                                 publish(operation) {
                                     _initError.value = context.getString(R.string.workspace_remote_default_create_failed)
                                 }
@@ -461,7 +467,12 @@ class WorkspaceRepositoryImpl internal constructor(
             checkCurrent(operation)
             if (_current.value == null) restoreAndActivate(operation)
             operation.initializedRemoteConfig = remoteSshConnection.config
-            operation.initialized = true
+            // 远程根/默认工作区没就绪时不标记初始化完成：重连回调与
+            // 下次 initialize 会重新确保+创建，而不是把失败状态冻结。
+            val remoteReady = !isBuiltinRemoteSsh(backend) ||
+                (remoteRootReady && _workspaces.value.any { it.available })
+            operation.initialized = remoteReady
+            if (remoteReady) _initError.value = null
         }
     }
 

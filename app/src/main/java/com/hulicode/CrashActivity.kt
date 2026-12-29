@@ -1,4 +1,5 @@
 package com.hulicode
+import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -227,6 +228,7 @@ private fun CrashScreen(
         containerColor = pageBg,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Text(
                         text = stringResource(R.string.crash_title),

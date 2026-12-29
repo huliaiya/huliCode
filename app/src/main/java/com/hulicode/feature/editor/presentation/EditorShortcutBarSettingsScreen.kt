@@ -1,4 +1,5 @@
 package com.hulicode.feature.editor.presentation
+import com.hulicode.core.ui.globalTopBarSurface
 import com.hulicode.core.ui.AppDropdownMenu
 
 import androidx.compose.animation.core.animateDpAsState
@@ -161,12 +162,13 @@ fun EditorShortcutBarSettingsScreen(
     val reorderHint = stringResource(R.string.editor_shortcut_move_handle)
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = { Text(stringResource(R.string.editor_shortcut_bar_title)) },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

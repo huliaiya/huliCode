@@ -41,6 +41,13 @@ internal class RemoteSshWorkspaceAccess(
             }.first { it == ConnectionState.CONNECTED || it == ConnectionState.FAILED }
         }
         checkCurrent()
+        if (state == ConnectionState.CONNECTED) {
+            // CONNECTED 只是标志：真探活，假连接在这里就判定并等重连，
+            // 不让工作区初始化拿假连接去 mkdir 然后报创建失败。
+            if (!remoteSshConnection.probeIfStale()) {
+                remoteSshConnection.tryReconnectIfDisconnected()
+            }
+        }
         if (state == ConnectionState.FAILED) {
             FileLogger.w(WORKSPACE_TAG, "SSH 连接失败，工作区保持空")
         }
@@ -129,23 +136,41 @@ internal class RemoteSshWorkspaceAccess(
         checkCurrent: suspend () -> Unit
     ): Workspace? {
         val cfg = remoteSshConnection.config ?: return null
-        if (!remoteSshConnection.isConnected()) return null
         val wsRoot = pathHomeResolver.expandHome(cfg.remoteWorkspacePath.trimEnd('/'))
         val remotePath = "$wsRoot/$name"
-        checkCurrent()
-        if (execRemoteExit("test -d ${shellQuote(remotePath)}") == 0) {
-            FileLogger.w(WORKSPACE_TAG, "新建工作区失败：已存在 '$name'")
-            return null
+        // 幂等创建：目录已存在就是成功。此前已存在返回 null，默认工作区
+        // 明明在服务器上、列表一时没扫到时，每轮初始化都报「创建默认
+        // 工作区失败」且永远恢复不了。失败重试三轮，轮间探活/重连。
+        repeat(3) { attempt ->
+            checkCurrent()
+            if (!remoteSshConnection.isConnected()) {
+                if (!remoteSshConnection.tryReconnectIfDisconnected()) return null
+            }
+            if (execRemoteExit("test -d ${shellQuote(remotePath)}") == 0) {
+                return Workspace(
+                    name = name,
+                    path = remotePath,
+                    type = WorkspaceType.REMOTE,
+                    backendId = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
+                )
+            }
+            checkCurrent()
+            val mkdirExit = execRemoteExit("mkdir -p ${shellQuote(remotePath)}")
+            if (mkdirExit == 0 || execRemoteExit("test -d ${shellQuote(remotePath)}") == 0) {
+                return Workspace(
+                    name = name,
+                    path = remotePath,
+                    type = WorkspaceType.REMOTE,
+                    backendId = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
+                )
+            }
+            FileLogger.w(WORKSPACE_TAG, "创建远程工作区未就绪: $remotePath attempt=${attempt + 1}/3")
+            if (attempt < 2) {
+                remoteSshConnection.probeConnected()
+                delay(1_500L * (attempt + 1))
+            }
         }
-        checkCurrent()
-        val mkdirExit = execRemoteExit("mkdir -p ${shellQuote(remotePath)}")
-        if (mkdirExit != 0 && execRemoteExit("test -d ${shellQuote(remotePath)}") != 0) return null
-        return Workspace(
-            name = name,
-            path = remotePath,
-            type = WorkspaceType.REMOTE,
-            backendId = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
-        )
+        return null
     }
 
     override suspend fun deleteWorkspace(
@@ -170,13 +195,25 @@ internal class RemoteSshWorkspaceAccess(
     /** 同步执行远程命令并返回 stdout（供工作区列表用）。 */
     private suspend fun execRemote(command: String): String =
         withContext(Dispatchers.IO) {
+            // 无超时 readText 在假连接上永久挂起，工作区初始化就卡死在
+            // 「创建默认工作区失败」再也恢复不了；10 秒超时判定失败，
+            // 并探活把假连接打掉触发重连。
             val session = remoteSshConnection.startExecSession(command)
             try {
-                val output = java.io.BufferedReader(java.io.InputStreamReader(session.inputStream)).readText()
+                val output = withTimeoutOrNull(10_000L) {
+                    kotlinx.coroutines.runInterruptible {
+                        java.io.BufferedReader(java.io.InputStreamReader(session.inputStream)).readText()
+                    }
+                } ?: throw java.io.IOException("远程工作区命令超时")
                 runCatching { session.close() }
                 output
             } catch (e: Exception) {
                 runCatching { session.close() }
+                if (e is java.io.IOException) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        remoteSshConnection.probeConnected()
+                    }
+                }
                 throw e
             }
         }

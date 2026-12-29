@@ -1,4 +1,5 @@
 package com.hulicode.feature.terminal.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.Context
 import android.graphics.Typeface
@@ -212,9 +213,10 @@ fun TerminalScreen(
         topBar = {
             if (!compactForIme) {
                 TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                     title = { Text(stringResource(R.string.terminal_title)) },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = topBarContainerColor(),
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
                         titleContentColor = MaterialTheme.colorScheme.onBackground
                     ),
                     navigationIcon = {
@@ -354,9 +356,10 @@ private fun TabBar(
 
     val barStyle = LocalFloatingTabBarStyle.current
     Surface(
-        color = navBarBarContainerColor(effectiveNavBarStyle(barStyle), MaterialTheme.colorScheme.surface),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
+            .globalTopBarSurface()
             .onSizeChanged { barWidth = it.width }
     ) {
         Row(

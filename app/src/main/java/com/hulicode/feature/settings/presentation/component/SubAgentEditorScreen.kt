@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
@@ -139,9 +140,10 @@ internal fun SubAgentEditorScreen(
     }
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Text(
                         stringResource(
@@ -150,7 +152,7 @@ internal fun SubAgentEditorScreen(
                     )
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {
@@ -399,7 +401,7 @@ internal fun SubAgentEditorScreen(
         AdaptiveModalBottomSheet(
             onDismissRequest = { showEffortSheet = false },
             sheetState = sheetState,
-            containerColor = settingsPageBackground()
+            containerColor = androidx.compose.ui.graphics.Color.Transparent
         ) {
             Column(
                 modifier = Modifier
@@ -440,7 +442,7 @@ internal fun SubAgentEditorScreen(
         AdaptiveModalBottomSheet(
             onDismissRequest = { showModeSheet = false },
             sheetState = sheetState,
-            containerColor = settingsPageBackground()
+            containerColor = androidx.compose.ui.graphics.Color.Transparent
         ) {
             Column(
                 modifier = Modifier
@@ -529,7 +531,7 @@ private fun ToolPickerSheet(
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = settingsPageBackground()
+        containerColor = androidx.compose.ui.graphics.Color.Transparent
     ) {
         Column(
             modifier = Modifier

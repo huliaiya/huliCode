@@ -1,4 +1,5 @@
 package com.hulicode.feature.plugin.presentation.drawer
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -64,6 +65,7 @@ fun ToolDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Text(
                         text = tool.title.resolve(languageTag),
@@ -123,6 +125,7 @@ fun ToolUnavailableScreen(onBack: () -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = {
                     Text(
                         text = stringResource(R.string.plugin_tool_not_found),

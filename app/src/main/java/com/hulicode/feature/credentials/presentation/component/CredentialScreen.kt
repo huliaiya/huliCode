@@ -1,4 +1,5 @@
 package com.hulicode.feature.credentials.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -125,12 +126,13 @@ fun CredentialScreen(
     val quickLoginState by viewModel.quickLogin.collectAsStateWithLifecycle()
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 title = { Text(stringResource(titleRes ?: if (credentialsOnly) R.string.git_tab_credentials else R.string.git_credentials_and_identity)) },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

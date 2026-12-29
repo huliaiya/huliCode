@@ -1,4 +1,5 @@
 package com.hulicode.feature.browser.presentation
+import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -140,9 +141,9 @@ internal fun BrowserTopBar(
 
     val topBarStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     Surface(
-        color = navBarBarContainerColor(topBarStyle, MaterialTheme.colorScheme.surface),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         tonalElevation = if (topBarStyle == FloatingTabBarStyle.LIQUID_GLASS) 0.dp else 1.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().globalTopBarSurface()
     ) {
         Column(
             modifier = Modifier
@@ -342,9 +343,9 @@ internal fun BrowserBottomBar(
     // MIUI 主题色微染面，默认实心 surface。
     val barStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
     Surface(
-        color = navBarBarContainerColor(barStyle, MaterialTheme.colorScheme.surface),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         tonalElevation = if (barStyle == FloatingTabBarStyle.LIQUID_GLASS) 0.dp else 3.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().globalTopBarSurface()
     ) {
         Column(
             modifier = Modifier

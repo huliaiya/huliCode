@@ -151,6 +151,7 @@ internal data class ChatPanelProviderState(
 internal data class ChatPanelConnectionState(
     val activeBackend: ExecutionBackend?,
     val connectionState: ConnectionState?,
+    val sandboxCooldownUntilMs: Long = 0L,
     val isRemote: Boolean,
     val isBuiltinRemoteSsh: Boolean,
     val workspace: Workspace?,
@@ -293,6 +294,7 @@ internal fun rememberChatPanelState(
         ?: remember { mutableStateOf(emptyMap()) })
     val activeBackend = settingsViewModel?.activeBackend?.collectAsStateWithLifecycle()?.value
     val connectionState = settingsViewModel?.connectionState?.collectAsStateWithLifecycle()?.value
+    val sandboxCooldownUntilMs = settingsViewModel?.instaBoxStatus?.collectAsStateWithLifecycle()?.value?.cooldownUntilMs ?: 0L
     val enterToSend = settingsViewModel?.enterToSend?.collectAsStateWithLifecycle()?.value ?: false
     val runMessageDeliveryMode = settingsViewModel?.runMessageDeliveryMode?.collectAsStateWithLifecycle()?.value
         ?: RunMessageDeliveryMode.QUEUE
@@ -447,6 +449,7 @@ internal fun rememberChatPanelState(
         connection = ChatPanelConnectionState(
             activeBackend = activeBackend,
             connectionState = connectionState,
+            sandboxCooldownUntilMs = sandboxCooldownUntilMs,
             isRemote = isRemote,
             isBuiltinRemoteSsh = isBuiltinRemoteSsh,
             workspace = currentWorkspace,

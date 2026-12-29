@@ -205,8 +205,9 @@ class RemoteSshEngine @Inject constructor(
             attempt()
         } catch (e: ExecTransportLost) {
             val original = e.cause ?: IllegalStateException("SSH 传输断开")
-            // 连接仍存活说明不是传输层断开（如远端进程异常），按原样抛出，不重试。
-            if (connection.isConnected()) throw original
+            // 标志位存活不算数：真探活通过才说明不是传输层断开；
+            // 假连接探活失败会推 DISCONNECTED，走下面重连重试。
+            if (connection.isConnected() && connection.probeConnected()) throw original
             if (!RemoteCommandRetryPolicy.canRetry(command, commandStarted = e.started) || !extraRetryGate()) {
                 FileLogger.w(
                     TAG,
@@ -312,7 +313,7 @@ class RemoteSshEngine @Inject constructor(
     override fun defaultShell(): String = "/bin/bash"
 
     override suspend fun ensureInstalled() = connectMutex.withLock {
-        if (connection.isConnected()) {
+        if (connection.isConnected() && connection.probeIfStale()) {
             // 命令前自动注入 git 凭据（默认开）：工作区激活同步漏掉/
             // 重连后未同步时在这里兜底，AI shell git push 不再报
             // could not read Username。已注入时零开销直接返回。

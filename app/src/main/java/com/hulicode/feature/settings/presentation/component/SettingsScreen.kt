@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.Intent
 import android.net.Uri
@@ -658,9 +659,10 @@ fun SettingsScreen(
                     .background(settingsPageBackground())
             ) {
                 TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                     title = { Text(stringResource(R.string.settings_title)) },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = settingsPageBackground(),
+                        containerColor = androidx.compose.ui.graphics.Color.Transparent,
                         titleContentColor = MaterialTheme.colorScheme.onBackground
                     ),
                     navigationIcon = {

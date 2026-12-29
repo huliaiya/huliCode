@@ -1,4 +1,5 @@
 package com.hulicode.feature.backup.presentation
+import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.Intent
 import android.net.Uri
@@ -243,11 +244,12 @@ internal fun BackupScreen(
     }
 
     Scaffold(
-        containerColor = settingsPageBackground(),
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             TopAppBar(
+ modifier = Modifier.globalTopBarSurface(),
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = settingsPageBackground(),
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 title = { Text(stringResource(R.string.settings_backup)) },

@@ -150,6 +150,7 @@ class ContainerSettingsStateHolder @Inject constructor(
 
     /** 远程 SSH 连接状态，供 UI 显示指示器。 */
     val connectionState: StateFlow<ConnectionState> = remoteSshConnection.connectionState
+    val instaBoxStatus get() = remoteSshConnection.instaBoxStatus
 
     /**
      * 当前激活本地容器是否已安装就绪（读 rootfs 标记文件，须在 IO 线程调用）。

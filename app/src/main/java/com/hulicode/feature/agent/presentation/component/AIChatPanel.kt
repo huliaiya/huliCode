@@ -305,6 +305,7 @@ fun AIChatPanel(
                     connectionState = state.connection.connectionState?.takeIf {
                         state.connection.isRemote && state.connection.isBuiltinRemoteSsh
                     },
+                    sandboxCooldownUntilMs = state.connection.sandboxCooldownUntilMs,
                     onReconnect = settingsViewModel?.let { vm -> { vm.reconnectSsh() } },
                     showMenuButton = showMenuButton,
                     terminalActive = terminalActive,
@@ -346,7 +347,7 @@ fun AIChatPanel(
                                 if (state.connection.isRemote && state.connection.isBuiltinRemoteSsh &&
                                     connectionState != null && connectionState != ConnectionState.CONNECTED
                                 ) {
-                                    RemoteConnectingPlaceholder(state = connectionState)
+                                    RemoteConnectingPlaceholder(state = connectionState, sandboxCooldownUntilMs = state.connection.sandboxCooldownUntilMs)
                                 } else if (state.session.messagesLoading) {
                                     // 本地模式读库偏慢时的占位：以前这里什么都不画，切会话会先闪一下空白。
                                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

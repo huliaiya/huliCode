@@ -55,6 +55,7 @@ import com.hulicode.core.theme.ThemeIconRole
 import com.hulicode.core.ui.BetaBuildBadge
 import com.hulicode.core.ui.formatTokenCount
 import com.hulicode.core.ui.globalCardSurface
+import com.hulicode.core.ui.globalTopBarSurface
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
@@ -87,6 +88,7 @@ internal fun ChatHeader(
     currentMode: AgentMode,
     onToggleMode: (AgentMode) -> Unit,
     connectionState: com.hulicode.feature.execution.domain.ConnectionState? = null,
+    sandboxCooldownUntilMs: Long = 0L,
     onReconnect: (() -> Unit)? = null,
     showMenuButton: Boolean = true,
     terminalActive: Boolean = false,
@@ -103,12 +105,7 @@ internal fun ChatHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .globalCardSurface(
-                RoundedCornerShape(0.dp),
-                MaterialTheme.colorScheme.surface.copy(
-                    alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.92f)
-                )
-            )
+            .globalTopBarSurface()
             .statusBarsPadding()
     ) {
             Row(
@@ -190,7 +187,7 @@ internal fun ChatHeader(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    ConnectionIndicator(state = connectionState, onReconnect = onReconnect)
+                    ConnectionIndicator(state = connectionState, onReconnect = onReconnect, sandboxCooldownUntilMs = sandboxCooldownUntilMs)
                     TokenStats(
                         inputTokens = inputTokens,
                         outputTokens = outputTokens
@@ -338,7 +335,8 @@ private fun WorkbenchMenuItem(
 @Composable
 private fun ConnectionIndicator(
     state: com.hulicode.feature.execution.domain.ConnectionState,
-    onReconnect: (() -> Unit)?
+    onReconnect: (() -> Unit)?,
+    sandboxCooldownUntilMs: Long = 0L
 ) {
     val (dotColor, text) = when (state) {
         com.hulicode.feature.execution.domain.ConnectionState.CONNECTED ->
@@ -361,7 +359,10 @@ private fun ConnectionIndicator(
                 .background(dotColor)
         )
         Text(
-            text = text,
+            text = if (sandboxCooldownUntilMs > System.currentTimeMillis()) {
+                "沙盒冷却至 " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                    .format(java.util.Date(sandboxCooldownUntilMs)) + "，自动唤醒"
+            } else text,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -396,9 +397,13 @@ private fun TokenStats(inputTokens: Int, outputTokens: Int) {
 
 @Composable
 internal fun RemoteConnectingPlaceholder(
-    state: com.hulicode.feature.execution.domain.ConnectionState
+    state: com.hulicode.feature.execution.domain.ConnectionState,
+    sandboxCooldownUntilMs: Long = 0L
 ) {
-    val text = when (state) {
+    val text = if (sandboxCooldownUntilMs > System.currentTimeMillis()) {
+        "InstaBox 沙盒冷却中，" + java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(sandboxCooldownUntilMs)) + " 后自动唤醒并重连"
+    } else when (state) {
         com.hulicode.feature.execution.domain.ConnectionState.CONNECTING -> stringResource(R.string.chat_connecting_remote)
         com.hulicode.feature.execution.domain.ConnectionState.FAILED -> stringResource(R.string.chat_remote_connect_failed)
         com.hulicode.feature.execution.domain.ConnectionState.DISCONNECTED -> stringResource(R.string.chat_no_remote_connection)

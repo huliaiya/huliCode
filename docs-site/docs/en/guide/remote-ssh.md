@@ -147,3 +147,6 @@ If the connection drops unexpectedly during command execution, the app auto-reco
 The InstaBox SSH token is stored encrypted with the system Keystore in the connection credentials (legacy records that kept the token as a plaintext username are migrated and encrypted at startup); backups without secrets do not carry the token.
 
 Remote server stats collection is on by default and can be turned off via general.remoteSystemStatsEnabled.
+
+
+SSH liveness is verified with a real exec probe every 15 seconds; half-open connections are dropped and reconnected automatically instead of showing as connected. InstaBox keepalive renews the activity lease every 15 minutes and runs a bounded CPU/memory workload every 5 minutes. Max-runtime cooldown cannot be bypassed: the chat header shows the cooldown end time, reconnect attempts pause during cooldown, and the sandbox is woken and reconnected automatically when it ends.
