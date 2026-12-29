@@ -1,6 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
 
-import android.widget.Toast
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -32,7 +31,6 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.isDynamicColorSupported
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.R
-import com.hulicode.core.ui.LoginNotOpenEntry
 import com.hulicode.core.ui.McpPill
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.feature.settings.domain.model.AppThemeMode
@@ -108,7 +106,6 @@ internal fun SettingsMenu(
 ) {
     val pluginLanguageTag = currentLanguageTag()
     val context = LocalContext.current
-    val loginNotOpen = stringResource(R.string.login_not_open)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val normalizedQuery = searchQuery.trim()
     // 索引缓存：此前每次重组（打字、滚动状态变化等）都全量重建
@@ -136,10 +133,6 @@ internal fun SettingsMenu(
                     onOpenLanguageSheet = { latestOnOpenLanguage() },
                     onOpenManual = { latestOnOpenManual() },
                     onRerunOnboarding = { latestOnRerunOnboarding() },
-                    // 与菜单顶部登录入口一致：暂未开放，只提示
-                    onOpenLoginEntry = {
-                        Toast.makeText(context, loginNotOpen, Toast.LENGTH_SHORT).show()
-                    },
                     providers = providers,
                     pluginPages = pluginPages,
                     pluginLanguageTag = pluginLanguageTag,
@@ -173,7 +166,6 @@ internal fun SettingsMenu(
             .padding(bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
-        LoginNotOpenEntry(modifier = Modifier.padding(top = Spacing.sm))
         ModelSearchField(
             query = searchQuery,
             onQueryChange = { searchQuery = it },

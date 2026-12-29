@@ -143,8 +143,6 @@ internal data class SettingsCatalogArgs(
     val onOpenLanguageSheet: () -> Unit,
     val onOpenManual: () -> Unit,
     val onRerunOnboarding: () -> Unit,
-    /** 登录入口占位点击（暂未开放提示）；为空时搜索条目点击无动作。 */
-    val onOpenLoginEntry: (() -> Unit)? = null,
     /** 已配置供应商：供应商名与模型名动态进入搜索索引。 */
     val providers: List<AIProviderConfig> = emptyList(),
     val pluginPages: List<PluginPage>,
@@ -319,14 +317,6 @@ internal fun settingsSearchItems(
     groupEntry(R.string.settings_category_permissions, "权限与后台 permissions background", SettingsSection.Permissions.titleRes) { onOpen(SettingsSection.Permissions, null) }
     groupEntry(R.string.settings_category_data, "数据与诊断 data diagnostics", SettingsSection.SessionManagement.titleRes) { onOpen(SettingsSection.SessionManagement, null) }
     groupEntry(R.string.settings_category_help, "帮助与关于 help about", R.string.settings_user_guide, args.onOpenManual)
-
-    // 登录入口占位（暂未开放）：与菜单顶部入口一致，点击只提示
-    items += SettingsSearchItem(
-        title = resolveString(R.string.login_entry_title),
-        subtitle = resolveString(R.string.login_not_open),
-        keywords = "登录 账号 注册 sign in login account denglu dl zhanghao zh",
-        onClick = { args.onOpenLoginEntry?.invoke() }
-    )
 
     // 弹层内部项：点击打开对应弹层
     sheetEntry(R.string.terminal_show_plugin_tabs, R.string.terminal_show_plugin_tabs_desc, R.string.terminal_settings_title, "终端 插件运行 标签 terminal plugin tabs", args.onOpenTerminalSettingsSheet)
