@@ -286,7 +286,23 @@ class AppControlCoverageTest {
             "\"save_prompt\"", "\"delete_prompt\"",
             "\"save_group_agent\"", "\"delete_group_agent\"",
             // 会话仓库绑定/删会话/切会话模型强确认。
-            "\"set_session_repo\"", "\"delete_session\"", "\"set_session_model\""
+            "\"set_session_repo\"", "\"delete_session\"", "\"set_session_model\"",
+            // 实体类写操作强确认详情委托各 handler（IM/远程/容器/备份/
+            // 记忆/技能与子代理定义/群聊/缓存/日志），不得降级普通确认。
+            "\"save_im_bridge\"", "\"delete_im_bridge\"",
+            "\"set_im_bridge_enabled\"", "\"save_remote_connection\"",
+            "\"delete_remote_connection\"", "\"test_remote_connection\"",
+            "\"save_container_profile\"", "\"delete_container_profile\"",
+            "\"save_backup_target\"", "\"delete_backup_target\"",
+            "\"save_memory\"", "\"delete_memory\"",
+            "\"save_skill_definition\"", "\"delete_skill_definition\"",
+            "\"save_subagent_definition\"", "\"delete_subagent_definition\"",
+            "\"save_group_chat\"", "\"delete_group_chat\"",
+            "\"clear_storage_cache\"", "\"clear_logs\"",
+            "imRemoteActions.sensitiveDetail",
+            "containerBackupActions.sensitiveDetail",
+            "memoryDefinitionActions.sensitiveDetail",
+            "groupStorageActions.sensitiveDetail"
         ).forEach { token ->
             assertTrue("敏感清单缺少 $token", token in toolSource)
         }

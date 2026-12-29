@@ -70,7 +70,10 @@ object AppControlActions {
         "list_plugins", "list_providers", "list_skills", "list_tools",
         "list_subagents", "list_permission_rules", "list_container_profiles", "list_models",
         "list_theme_packs", "list_prompts", "list_group_agents",
-        "get_session_repo", "list_sessions"
+        "get_session_repo", "list_sessions",
+        "list_im_bridges", "list_remote_connections", "list_backup_targets",
+        "list_memories", "list_group_chats", "get_storage_usage",
+        "get_token_usage", "list_logs"
     )
 
     /** 联网只读（插件商店索引）：AUTO 下放行，非 AUTO 仍按网络读确认。 */

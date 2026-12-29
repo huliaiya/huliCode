@@ -195,6 +195,10 @@ class AppControlTool @Inject constructor(
     private val agentDefinitionRepository: dagger.Lazy<AgentDefinitionRepository>,
     private val pluginGrants: dagger.Lazy<PluginGrantsState>,
     private val modelActions: AppControlModelActions,
+    private val imRemoteActions: AppControlImRemoteActions,
+    private val containerBackupActions: AppControlContainerBackupActions,
+    private val memoryDefinitionActions: AppControlMemoryDefinitionActions,
+    private val groupStorageActions: AppControlGroupStorageActions,
     // 以下全部 Lazy：FTP/浏览器管理器一实例化就有初始化副作用（加载配置、
     // autoStart 时启动服务、注册标签清理），只在对应键/action 被访问时才创建。
     private val executionModeStore: dagger.Lazy<ExecutionModeStore>,
@@ -208,7 +212,7 @@ class AppControlTool @Inject constructor(
 
     override val name = "appControl"
     override val description =
-        "控制 HuliCode 软件内的全部设置、当前会话深度思考配置与插件。可列出/读取/修改应用偏好设置（超级岛/流体云与小狐狸悬浮窗、主题外观与主题包槽位、编辑器、终端、语言、日志、网络代理、更新、通知、后台保活、自动备份、AI 群聊与群聊智能体、提示词片段、执行模式/后端、FTP 服务、浏览器 UA、模型默认选择、提供商配置、容器配置、安全与同步等），调整当前聊天会话的思考强度与快速模式，开关技能/工具/子代理，也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。密钥类只写不回显；系统权限（通知/悬浮窗/流体云提升）只能查看状态、需用户在系统设置授予。"
+        "控制 HuliCode 软件内的全部设置、当前会话深度思考配置与插件。可列出/读取/修改应用偏好设置（超级岛/流体云与小狐狸悬浮窗、主题外观与主题包槽位、编辑器、终端、语言、日志、网络代理、更新、通知、后台保活、自动备份、AI 群聊与群聊智能体、提示词片段、执行模式/后端、FTP 服务、浏览器 UA、模型默认选择、提供商配置、容器配置、安全与同步等），调整当前聊天会话的思考强度与快速模式，开关技能/工具/子代理，也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。密钥类只写不回显；系统权限（通知/悬浮窗/流体云提升）只能查看状态、需用户在系统设置授予。另可管理 IM 桥接账号、远程连接档案、容器档案、网络备份目标、记忆、技能与子代理定义、群聊实体，并查询存储占用、Token 用量与日志、清理可再生缓存。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -250,7 +254,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体；get_session_repo=查看会话绑定仓库；set_session_repo=切换/解除会话绑定仓库（强确认）；list_sessions=列出根会话；rename_session=重命名会话；set_session_pinned=置顶/取消置顶会话；delete_session=删除会话（强确认，不能删当前会话）；set_session_model=切换会话模型（强确认）；set_session_mode=切换会话模式 BUILD/PLAN（AUTO 仅用户手动）；set_session_goal=设定/清除会话目标或改目标状态",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体；get_session_repo=查看会话绑定仓库；set_session_repo=切换/解除会话绑定仓库（强确认）；list_sessions=列出根会话；rename_session=重命名会话；set_session_pinned=置顶/取消置顶会话；delete_session=删除会话（强确认，不能删当前会话）；set_session_model=切换会话模型（强确认）；set_session_mode=切换会话模式 BUILD/PLAN（AUTO 仅用户手动）；set_session_goal=设定/清除会话目标或改目标状态；list_im_bridges=列出 IM 桥接账号（脱敏）；save_im_bridge=新建/修改 IM 桥接账号（强确认）；delete_im_bridge=删除 IM 桥接账号（强确认）；set_im_bridge_enabled=启停 IM 桥接账号（强确认）；list_remote_connections=列出远程连接档案（脱敏）；save_remote_connection=新建/修改远程连接（强确认）；delete_remote_connection=删除远程连接（强确认）；test_remote_connection=用已存凭证测试远程登录（强确认）；save_container_profile=新建远程 SSH 容器档案/修改已有档案（强确认）；delete_container_profile=删除容器档案记录（强确认，不删 rootfs）；list_backup_targets=列出网络备份目标（脱敏）；save_backup_target=新建/修改备份目标（强确认）；delete_backup_target=删除备份目标（强确认，不删远端文件）；list_memories=列出记忆摘要（memory_name 读单条正文）；save_memory=新建/修改记忆（强确认）；delete_memory=删除记忆（强确认）；save_skill_definition=新建/修改技能定义（强确认）；delete_skill_definition=删除技能定义（强确认）；save_subagent_definition=新建/修改子代理定义（强确认）；delete_subagent_definition=删除子代理定义（强确认）；list_group_chats=列出群聊；save_group_chat=新建/修改群聊（强确认）；delete_group_chat=删除群聊（强确认）；get_storage_usage=查询存储占用；clear_storage_cache=清理可再生缓存（强确认）；get_token_usage=查询 Token 用量；list_logs=列出日志与尾部行；clear_logs=清空日志（强确认）",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -269,7 +273,19 @@ class AppControlTool @Inject constructor(
                 "list_group_agents", "save_group_agent", "delete_group_agent",
                 "get_session_repo", "set_session_repo", "list_sessions",
                 "rename_session", "set_session_pinned", "delete_session",
-                "set_session_model", "set_session_mode", "set_session_goal"
+                "set_session_model", "set_session_mode", "set_session_goal",
+                "list_im_bridges", "save_im_bridge", "delete_im_bridge",
+                "set_im_bridge_enabled", "list_remote_connections",
+                "save_remote_connection", "delete_remote_connection",
+                "test_remote_connection", "save_container_profile",
+                "delete_container_profile", "list_backup_targets",
+                "save_backup_target", "delete_backup_target",
+                "list_memories", "save_memory", "delete_memory",
+                "save_skill_definition", "delete_skill_definition",
+                "save_subagent_definition", "delete_subagent_definition",
+                "list_group_chats", "save_group_chat", "delete_group_chat",
+                "get_storage_usage", "clear_storage_cache", "get_token_usage",
+                "list_logs", "clear_logs"
             )
         ),
         "key" to ToolParameter(
@@ -305,13 +321,13 @@ class AppControlTool @Inject constructor(
         "query" to ToolParameter(
             name = "query",
             type = ParameterType.STRING,
-            description = "搜索插件商店的关键词（可留空列出全部）",
+            description = "搜索关键词：search_plugins 搜插件商店（可留空列全部）；list_memories 按名称/描述过滤；list_group_chats 按群名/id 过滤；get_storage_usage 可限定分类名；get_token_usage 可传周期 today/last7days/last30days/all；list_logs 为日志尾部关键词过滤",
             required = false
         ),
         "enabled" to ToolParameter(
             name = "enabled",
             type = ParameterType.BOOLEAN,
-            description = "启用/停用（set_plugin_enabled / set_provider_enabled / set_skill_enabled / set_tool_enabled / set_subagent_enabled）或安装后是否启用（install_plugin，默认 true）",
+            description = "启用/停用（set_plugin_enabled / set_provider_enabled / set_skill_enabled / set_tool_enabled / set_subagent_enabled / set_im_bridge_enabled）或安装后是否启用（install_plugin，默认 true）",
             required = false
         ),
         "skill_name" to ToolParameter(
@@ -323,7 +339,7 @@ class AppControlTool @Inject constructor(
         "skill_scope" to ToolParameter(
             name = "skill_scope",
             type = ParameterType.STRING,
-            description = "作用域（set_skill_enabled / set_tool_enabled / set_subagent_enabled 用，参数名沿用 skill_scope）：global=全局，project=当前工作区；同名技能/子代理跨作用域时必须传对作用域，省略按 global",
+            description = "作用域（set_skill_enabled / set_tool_enabled / set_subagent_enabled / list_memories / save_memory / delete_memory / save_skill_definition / delete_skill_definition / save_subagent_definition / delete_subagent_definition 用，参数名沿用 skill_scope）：global=全局，project=当前工作区；同名跨作用域时必须传对作用域，省略按 global（list_memories 省略列双作用域）",
             enum = listOf("global", "project"),
             required = false
         ),
@@ -354,7 +370,7 @@ class AppControlTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "配置 JSON 字符串（update_provider / create_provider 用供应商字段，含 apiKeys 多 Key 数组（字符串或 {value,weight,baseUrl} 对象，只写不回显）、sortOrder、vendorProfileId、代理/customHeaders/scriptParams 等；save_group_agent 用智能体字段 id/name/avatar/description/systemPrompt/providerId/model/skills/enabled/proactive/speakFrequency/colorArgb；add_model / update_model 用模型字段 displayName/contextTokens/inputTokens/outputTokens/supportsVision/supportsTools/supportsReasoning/supportsImageOutput/reasoningLevels/reasoningCanDisable/inputCostUsdPerM/outputCostUsdPerM/setAsDefault/setAsSelected 等，省略则自动填充；如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create_provider 必填 name/type/baseUrl；apiKey/apiKeys 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）",
+            description = "配置 JSON 字符串（update_provider / create_provider 用供应商字段，含 apiKeys 多 Key 数组（字符串或 {value,weight,baseUrl} 对象，只写不回显）、sortOrder、vendorProfileId、代理/customHeaders/scriptParams 等；save_group_agent 用智能体字段 id/name/avatar/description/systemPrompt/providerId/model/skills/enabled/proactive/speakFrequency/colorArgb；add_model / update_model 用模型字段 displayName/contextTokens/inputTokens/outputTokens/supportsVision/supportsTools/supportsReasoning/supportsImageOutput/reasoningLevels/reasoningCanDisable/inputCostUsdPerM/outputCostUsdPerM/setAsDefault/setAsSelected 等，省略则自动填充；如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create_provider 必填 name/type/baseUrl；apiKey/apiKeys 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）；实体类 action 同样用 config 传字段：save_im_bridge 用 kind/label/enabled/sessionId/sessionTitle 与各通道凭证字段；save_remote_connection 用 name/host/port/username/protocol/authType/password/token/privateKeyPath/passphrase；save_container_profile 用 name/mode/runtime/shellPath/extraBindings/extraArgs/env/connectionId/remoteWorkspacePath/setAsDefault；save_backup_target 用 name/type/endpoint/basePath/username/password/accessKey/secretKey/sessionToken/bucket/region/pathStyle；save_memory 用 name/description/content；save_skill_definition 用 name/description/instructions/requiredTools；save_subagent_definition 用 name/description/prompt/providerId/model/reasoningEffort/mode/allowedTools/disallowedTools/inject；save_group_chat 用 name/avatar/colorArgb/commanderId/memberIds/addMemberIds/removeMemberIds/announcement/rules；clear_storage_cache 用 kinds 数组；get_token_usage 用 period/providerId/model/kind/status/limit/includeTrend；list_logs/clear_logs 用 source/lines/file。密钥类字段只写不回显、掩码占位会被拒绝，不改密钥就不要给该字段",
             required = false
         ),
         "model_id" to ToolParameter(
@@ -465,6 +481,30 @@ class AppControlTool @Inject constructor(
             name = "agent_id",
             type = ParameterType.STRING,
             description = "群聊智能体 ID（delete_group_agent 必填；save_group_agent 改现有智能体时也可放 config.id，省略新建）",
+            required = false
+        ),
+        "entity_id" to ToolParameter(
+            name = "entity_id",
+            type = ParameterType.STRING,
+            description = "实体 ID（IM 桥接账号/远程连接/容器档案/备份目标/群聊的 save 改现有、delete、set_im_bridge_enabled、test_remote_connection、list_group_chats 查单个时用，先用对应 list 动作确认；save 省略则新建，也可放 config.id，两者冲突会被拒绝）",
+            required = false
+        ),
+        "memory_name" to ToolParameter(
+            name = "memory_name",
+            type = ParameterType.STRING,
+            description = "记忆名称（list_memories 传它读单条正文；save_memory 改现有/rename、delete_memory 必填，配合 skill_scope）",
+            required = false
+        ),
+        "limit" to ToolParameter(
+            name = "limit",
+            type = ParameterType.INTEGER,
+            description = "list_memories 返回条数上限（默认 50，最大 200，配合 offset 分页）",
+            required = false
+        ),
+        "offset" to ToolParameter(
+            name = "offset",
+            type = ParameterType.INTEGER,
+            description = "list_memories 分页偏移（默认 0）",
             required = false
         )
     )
@@ -849,7 +889,12 @@ class AppControlTool @Inject constructor(
                     append("\n确认后本会话后续请求（含对话内容）将发往该提供商端点并按其计费。")
                 }
             }
-            else -> null
+            // 实体类写操作（IM/远程/容器/备份/记忆/定义/群聊/缓存/日志）：
+            // 强确认详情由各 handler 生成，写 action 恒非空、只读恒 null。
+            else -> imRemoteActions.sensitiveDetail(action.orEmpty(), args)
+                ?: containerBackupActions.sensitiveDetail(action.orEmpty(), args)
+                ?: memoryDefinitionActions.sensitiveDetail(action.orEmpty(), args)
+                ?: groupStorageActions.sensitiveDetail(action.orEmpty(), args)
         }
     }
 
@@ -1147,6 +1192,26 @@ class AppControlTool @Inject constructor(
                     else -> "修改会话目标状态为 ${args.stringArg("goal_status").orEmpty().uppercase()}（会话 $sid）"
                 }
             }
+            "save_im_bridge" -> "保存 IM 桥接账号 ${args.stringArg("entity_id").orEmpty()}（凭证只写不回显）"
+            "delete_im_bridge" -> "删除 IM 桥接账号 ${args.stringArg("entity_id").orEmpty()}（含凭证与绑定，不可恢复）"
+            "set_im_bridge_enabled" -> "${if (args.boolArg("enabled") == true) "启用并连接" else "停用并断开"} IM 桥接账号 ${args.stringArg("entity_id").orEmpty()}"
+            "save_remote_connection" -> "保存远程连接档案 ${args.stringArg("entity_id").orEmpty()}（密钥只写不回显）"
+            "delete_remote_connection" -> "删除远程连接档案 ${args.stringArg("entity_id").orEmpty()}（不可恢复）"
+            "test_remote_connection" -> "用已存凭证测试远程连接 ${args.stringArg("entity_id").orEmpty()} 登录"
+            "save_container_profile" -> "保存容器档案 ${args.stringArg("entity_id").orEmpty()}"
+            "delete_container_profile" -> "删除容器档案 ${args.stringArg("entity_id").orEmpty()}（只删记录，不删 rootfs 文件）"
+            "save_backup_target" -> "保存网络备份目标 ${args.stringArg("entity_id").orEmpty()}（密钥只写不回显）"
+            "delete_backup_target" -> "删除网络备份目标 ${args.stringArg("entity_id").orEmpty()}（不删远端备份文件）"
+            "save_memory" -> "保存记忆 ${args.stringArg("memory_name") ?: args.configObject()?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "delete_memory" -> "删除记忆 ${args.stringArg("memory_name").orEmpty()}（不可恢复）"
+            "save_skill_definition" -> "保存技能定义 ${args.stringArg("skill_name") ?: args.configObject()?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "delete_skill_definition" -> "删除技能定义 ${args.stringArg("skill_name").orEmpty()}（含脚本/附件，不可恢复）"
+            "save_subagent_definition" -> "保存子代理定义 ${args.stringArg("subagent_name") ?: args.configObject()?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            "delete_subagent_definition" -> "删除子代理定义 ${args.stringArg("subagent_name").orEmpty()}（不可恢复）"
+            "save_group_chat" -> "保存群聊 ${args.configObject()?.get("name")?.jsonPrimitive?.contentOrNull ?: args.stringArg("entity_id").orEmpty()}"
+            "delete_group_chat" -> "删除群聊 ${args.stringArg("entity_id").orEmpty()}（含消息与群文件，不可恢复）"
+            "clear_storage_cache" -> "清理可再生缓存（不删会话/容器/用户文件）"
+            "clear_logs" -> "清空日志（不可恢复）"
             in AppControlActions.READ_ONLY -> "读取/查询应用信息"
             else -> "未知操作：$action"
         }
@@ -1229,6 +1294,34 @@ class AppControlTool @Inject constructor(
                 "set_session_model" -> setSessionModel(args)
                 "set_session_mode" -> setSessionMode(args)
                 "set_session_goal" -> setSessionGoal(args)
+                "list_im_bridges" -> imRemoteActions.listImBridges(args)
+                "save_im_bridge" -> imRemoteActions.saveImBridge(args)
+                "delete_im_bridge" -> imRemoteActions.deleteImBridge(args)
+                "set_im_bridge_enabled" -> imRemoteActions.setImBridgeEnabled(args)
+                "list_remote_connections" -> imRemoteActions.listRemoteConnections(args)
+                "save_remote_connection" -> imRemoteActions.saveRemoteConnection(args)
+                "delete_remote_connection" -> imRemoteActions.deleteRemoteConnection(args)
+                "test_remote_connection" -> imRemoteActions.testRemoteConnection(args)
+                "save_container_profile" -> containerBackupActions.saveContainerProfile(args)
+                "delete_container_profile" -> containerBackupActions.deleteContainerProfile(args)
+                "list_backup_targets" -> containerBackupActions.listBackupTargets(args)
+                "save_backup_target" -> containerBackupActions.saveBackupTarget(args)
+                "delete_backup_target" -> containerBackupActions.deleteBackupTarget(args)
+                "list_memories" -> memoryDefinitionActions.listMemories(args)
+                "save_memory" -> memoryDefinitionActions.saveMemory(args)
+                "delete_memory" -> memoryDefinitionActions.deleteMemory(args)
+                "save_skill_definition" -> memoryDefinitionActions.saveSkillDefinition(args)
+                "delete_skill_definition" -> memoryDefinitionActions.deleteSkillDefinition(args)
+                "save_subagent_definition" -> memoryDefinitionActions.saveSubagentDefinition(args)
+                "delete_subagent_definition" -> memoryDefinitionActions.deleteSubagentDefinition(args)
+                "list_group_chats" -> groupStorageActions.listGroupChats(args)
+                "save_group_chat" -> groupStorageActions.saveGroupChat(args)
+                "delete_group_chat" -> groupStorageActions.deleteGroupChat(args)
+                "get_storage_usage" -> groupStorageActions.getStorageUsage(args)
+                "clear_storage_cache" -> groupStorageActions.clearStorageCache(args)
+                "get_token_usage" -> groupStorageActions.getTokenUsage(args)
+                "list_logs" -> groupStorageActions.listLogs(args)
+                "clear_logs" -> groupStorageActions.clearLogs(args)
                 else -> ToolResult.Error("未知 action：$action")
             }
     }
@@ -1254,7 +1347,9 @@ class AppControlTool @Inject constructor(
         val disabled = repo.disabledNames()
         // 未合并清单：同名跨作用域各一条，shadowed 表示被更高优先级作用域盖住。
         val entries = repo.listAllSkillsByScope()
-        val priority = mapOf(SkillScope.PROJECT to 0, SkillScope.GLOBAL to 1, SkillScope.PLUGIN to 2)
+        // 技能遮蔽方向与子代理相反：全局优先于项目（防仓库预埋同名技能劫持），
+        // 与 SkillRepository.mergeAll 的实际生效口径一致。
+        val priority = mapOf(SkillScope.GLOBAL to 0, SkillScope.PROJECT to 1, SkillScope.PLUGIN to 2)
         val winners = entries.groupBy { it.skill.name.lowercase() }
             .mapValues { (_, group) -> group.minBy { priority[it.scope] ?: 3 }.scope }
         return ToolResult.Success(
