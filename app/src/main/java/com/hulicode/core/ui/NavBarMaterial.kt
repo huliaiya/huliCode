@@ -1,13 +1,20 @@
 package com.hulicode.core.ui
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
@@ -180,3 +187,74 @@ fun drawerContainerColor(): Color {
 @Composable
 fun opaqueOverlayColor(): Color =
     MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
+
+/**
+ * 子导航栏 / 分段控件长按拖动滑动切换，与主导航水滴拖动同一手感：
+ * 长按住后左右拖，滑块跟手、松手吸附最近一项；普通点击不受影响。
+ *
+ * 必须走 Initial pass 抢先观察：此前子栏把
+ * detectDragGesturesAfterLongPress 挂在容器上（Main pass），子项
+ * clickable 先消费按下/长按，拖动根本触发不了（Git 等子栏长按滑不动，
+ * 主导航滑块在最上层 + Initial pass 所以能滑）。这里长按成立前不消费
+ * 任何事件（点击照常），长按成立后才消费后续移动/抬起，子项点击随之
+ * 取消，不会拖完又误触一项。长按前抬起或移动超 touchSlop 直接放弃，
+ * 不拦截页面滚动与点击。
+ *
+ * [onDragStart]/[onDrag] 的坐标相对挂本修饰符的布局（调用方 padding
+ * 之后挂，坐标即内容区），[IntSize] 为该布局尺寸，供按项宽换算位置。
+ */
+fun Modifier.subNavLongPressDrag(
+    enabled: Boolean = true,
+    key: Any? = Unit,
+    onDragStart: (position: Offset, size: IntSize) -> Unit = { _, _ -> },
+    onDrag: (position: Offset, size: IntSize) -> Unit,
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {}
+): Modifier = pointerInput(enabled, key) {
+    if (!enabled) return@pointerInput
+    awaitEachGesture {
+        val down = awaitFirstDown(
+            requireUnconsumed = false,
+            pass = PointerEventPass.Initial
+        )
+        var lastPosition = down.position
+        var longPressed = false
+        try {
+            withTimeout(viewConfiguration.longPressTimeoutMillis) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                        ?: return@withTimeout
+                    if (change.changedToUpIgnoreConsumed()) return@withTimeout
+                    if ((change.position - down.position).getDistance() >
+                        viewConfiguration.touchSlop
+                    ) {
+                        return@withTimeout
+                    }
+                    lastPosition = change.position
+                }
+            }
+        } catch (e: PointerEventTimeoutCancellationException) {
+            longPressed = true
+        }
+        if (!longPressed) return@awaitEachGesture
+        onDragStart(lastPosition, size)
+        var cancelled = false
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == down.id }
+            if (change == null) {
+                cancelled = true
+                break
+            }
+            change.consume()
+            if (change.changedToUpIgnoreConsumed()) break
+            if (!change.pressed) {
+                cancelled = true
+                break
+            }
+            onDrag(change.position, size)
+        }
+        if (cancelled) onDragCancel() else onDragEnd()
+    }
+}

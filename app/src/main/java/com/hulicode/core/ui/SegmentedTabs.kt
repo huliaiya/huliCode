@@ -3,6 +3,7 @@ package com.hulicode.core.ui
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,15 +23,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.hulicode.core.theme.semanticColors
 
 /**
@@ -46,6 +52,9 @@ import com.hulicode.core.theme.semanticColors
  * 透底成一块偏移的灰矩形（侧栏「会话 / 文件」曾因此看起来错位盖字）。
  * 滑块位移按分段 fraction 动画再乘当前段宽，容器宽度变化（抽屉动画 /
  * 旋转 / 分屏）时不从旧宽度位置追赶错位。
+ *
+ * 长按后可左右拖动滑块滑动切换（与主导航水滴同手感，三风格含全局
+ * 液态玻璃开启时一致），拖动中实时切到最近段、松手吸附；普通点击不变。
  *
  * [enabled] == false 时锁定当前选中段：整体置灰且不可点击（用于创建后
  * 不可更改的选项，如容器的本地/远程模式），滑块仍停留在选中位置。
@@ -77,6 +86,18 @@ fun SegmentedTabs(
 
     val liquid = style == FloatingTabBarStyle.LIQUID_GLASS
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
+    val latestSelected by rememberUpdatedState(safeSelected)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    var dragFraction by remember { mutableFloatStateOf(Float.NaN) }
+    val isDragging = !dragFraction.isNaN()
+    fun handleDrag(positionX: Float, trackWidthPx: Int) {
+        if (labels.size <= 1 || trackWidthPx <= 0) return
+        val fraction = (positionX / (trackWidthPx.toFloat() / labels.size) - 0.5f)
+            .coerceIn(0f, labels.lastIndex.toFloat())
+        dragFraction = fraction
+        val target = fraction.roundToInt().coerceIn(0, labels.lastIndex)
+        if (target != latestSelected) latestOnSelect(target)
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
@@ -91,12 +112,24 @@ fun SegmentedTabs(
                     .navBarBorder(style, trackShape)
             )
             .padding(3.dp)
+            .subNavLongPressDrag(
+                enabled = enabled && labels.size > 1,
+                key = labels,
+                onDragStart = { position, size -> handleDrag(position.x, size.width) },
+                onDrag = { position, size -> handleDrag(position.x, size.width) },
+                onDragEnd = { dragFraction = Float.NaN },
+                onDragCancel = { dragFraction = Float.NaN }
+            )
             .alpha(if (enabled) 1f else 0.55f)
     ) {
         val segmentWidth = if (labels.isEmpty()) maxWidth else maxWidth / labels.size
         val thumbFraction by animateFloatAsState(
-            targetValue = safeSelected.toFloat(),
-            animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow),
+            targetValue = if (isDragging) dragFraction else safeSelected.toFloat(),
+            animationSpec = if (isDragging) {
+                tween(0)
+            } else {
+                spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
+            },
             label = "segmented-thumb"
         )
         if (labels.isNotEmpty()) {
@@ -105,6 +138,11 @@ fun SegmentedTabs(
                     .offset(x = segmentWidth * thumbFraction)
                     .width(segmentWidth)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        // 与主导航水滴拖动一致的微放大，松手恢复。
+                        scaleX = if (isDragging) 1.05f else 1f
+                        scaleY = if (isDragging) 0.98f else 1f
+                    }
                     .then(
                         if (liquid) {
                             Modifier.liquidGlassSurface(

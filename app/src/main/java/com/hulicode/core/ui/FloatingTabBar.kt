@@ -8,7 +8,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +50,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -111,16 +109,47 @@ private fun StyledFloatingTabBar(
 ) {
     val miui = style == FloatingTabBarStyle.MIUI
     val capsuleHeight = 54.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.6f)
+    val latestSelected by rememberUpdatedState(selected)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    var dragFraction by remember { mutableFloatStateOf(Float.NaN) }
+    val isDragging = !dragFraction.isNaN()
+    val thumbFraction by animateFloatAsState(
+        targetValue = if (isDragging) {
+            dragFraction
+        } else {
+            selected.coerceIn(0, (items.size - 1).coerceAtLeast(0)).toFloat()
+        },
+        animationSpec = if (isDragging) {
+            tween(0)
+        } else {
+            spring(dampingRatio = 0.76f, stiffness = 380f)
+        },
+        label = "subtab-thumb"
+    )
+    fun handleDrag(positionX: Float, trackWidthPx: Int) {
+        if (items.size <= 1 || trackWidthPx <= 0) return
+        val fraction = (positionX / (trackWidthPx.toFloat() / items.size) - 0.5f)
+            .coerceIn(0f, items.lastIndex.toFloat())
+        dragFraction = fraction
+        val target = fraction.roundToInt().coerceIn(0, items.lastIndex)
+        if (target != latestSelected) latestOnSelect(target)
+    }
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Row(
+        val capsuleWidth = floatingSubTabBarWidth(maxWidth, items.size)
+        val itemWidth = if (items.isEmpty()) {
+            0.dp
+        } else {
+            ((capsuleWidth - 8.dp) / items.size).coerceAtLeast(0.dp)
+        }
+        Box(
             modifier = Modifier
                 .padding(bottom = 6.dp)
-                .width(floatingSubTabBarWidth(maxWidth, items.size))
+                .width(capsuleWidth)
                 .height(capsuleHeight)
                 .shadow(
                     elevation = 14.dp,
@@ -132,9 +161,38 @@ private fun StyledFloatingTabBar(
                 .background(navBarContainerColor(style, MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)))
                 .navBarBorder(style, RoundedCornerShape(50))
                 .padding(4.dp)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically
+                .subNavLongPressDrag(
+                    enabled = items.size > 1,
+                    key = items,
+                    onDragStart = { position, size -> handleDrag(position.x, size.width) },
+                    onDrag = { position, size -> handleDrag(position.x, size.width) },
+                    onDragEnd = { dragFraction = Float.NaN },
+                    onDragCancel = { dragFraction = Float.NaN }
+                )
         ) {
+            // 滑动滑块（此前每项各自 pill 背景，长按拖动时无跟手水滴）：
+            // 与液态玻璃版同款跟手 + 松手弹簧吸附，材质仍走本风格 pill 色。
+            if (items.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = itemWidth * thumbFraction)
+                        .width(itemWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = if (isDragging) 1.05f else 1f
+                            scaleY = if (isDragging) 0.98f else 1f
+                        }
+                        .clip(RoundedCornerShape(50))
+                        .background(navBarPillColor(style, selected = true))
+                        .navBarPillBorder(style, RoundedCornerShape(50), selected = true)
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             items.forEachIndexed { index, item ->
                 val isSelected = index == selected
                 val interaction = remember(index) { MutableInteractionSource() }
@@ -142,10 +200,6 @@ private fun StyledFloatingTabBar(
                 val pressScale by animateFloatAsState(
                     targetValue = if (pressed) 0.92f else 1f,
                     label = "subtab-press"
-                )
-                val pillColor by animateColorAsState(
-                    targetValue = navBarPillColor(style, isSelected),
-                    label = "subtab-pill"
                 )
                 val contentColor =
                     if (isSelected) MaterialTheme.colorScheme.primary
@@ -159,7 +213,6 @@ private fun StyledFloatingTabBar(
                             scaleY = pressScale
                         }
                         .clip(RoundedCornerShape(50))
-                        .background(pillColor)
                         .selectable(
                             selected = isSelected,
                             interactionSource = interaction,
@@ -190,6 +243,7 @@ private fun StyledFloatingTabBar(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
+            }
             }
         }
     }
@@ -282,47 +336,66 @@ fun FloatingTabBar(
                 .graphicsLayer { alpha = contentAlpha }
                 .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false)
                 .padding(4.dp)
-                .pointerInput(items) {
-                    detectDragGesturesAfterLongPress(
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val x = change.position.x
-                            val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
-                            if (tabWidth > 0f && items.size > 1) {
-                                val minX = tabBounds.values.minOfOrNull { it.left } ?: 0f
-                                val maxX = (tabBounds.values.maxOfOrNull { it.right } ?: tabWidth) - tabWidth
-                                val totalDistance = (maxX - minX).coerceAtLeast(1f)
-                                val boundedX = (x - tabWidth / 2f).coerceIn(minX, maxX)
-                                val progress = (boundedX - minX) / totalDistance
-                                val targetPageFloat = (progress * items.lastIndex).coerceIn(0f, items.lastIndex.toFloat())
-
-                                coroutineScope.launch {
-                                    val page = targetPageFloat.roundToInt().coerceIn(0, items.lastIndex)
-                                    val offsetFraction = (targetPageFloat - page).coerceIn(-0.5f, 0.5f)
-                                    pagerState.scrollToPage(page, offsetFraction)
-                                }
-                            }
-                        },
-                        onDragEnd = {
+                // 长按拖动走 Initial pass 共享手势（subNavLongPressDrag）：
+                // 此前 detectDragGesturesAfterLongPress 挂容器 Main pass，
+                // 被子项 clickable 吞掉，Git 等子栏长按根本滑不动。
+                .subNavLongPressDrag(
+                    enabled = items.size > 1,
+                    key = items,
+                    onDragStart = { position, _ ->
+                        val x = position.x
+                        val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
+                        if (tabWidth > 0f && items.size > 1) {
+                            val minX = tabBounds.values.minOfOrNull { it.left } ?: 0f
+                            val maxX = (tabBounds.values.maxOfOrNull { it.right } ?: tabWidth) - tabWidth
+                            val totalDistance = (maxX - minX).coerceAtLeast(1f)
+                            val boundedX = (x - tabWidth / 2f).coerceIn(minX, maxX)
+                            val progress = (boundedX - minX) / totalDistance
+                            val targetPageFloat = (progress * items.lastIndex).coerceIn(0f, items.lastIndex.toFloat())
                             coroutineScope.launch {
-                                val targetPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction).roundToInt()
-                                pagerState.animateScrollToPage(
-                                    page = targetPage.coerceIn(0, items.lastIndex),
-                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
-                                )
-                            }
-                        },
-                        onDragCancel = {
-                            coroutineScope.launch {
-                                val targetPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction).roundToInt()
-                                pagerState.animateScrollToPage(
-                                    page = targetPage.coerceIn(0, items.lastIndex),
-                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
-                                )
+                                val page = targetPageFloat.roundToInt().coerceIn(0, items.lastIndex)
+                                val offsetFraction = (targetPageFloat - page).coerceIn(-0.5f, 0.5f)
+                                pagerState.scrollToPage(page, offsetFraction)
                             }
                         }
-                    )
-                }
+                    },
+                    onDrag = { position, _ ->
+                        val x = position.x
+                        val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
+                        if (tabWidth > 0f && items.size > 1) {
+                            val minX = tabBounds.values.minOfOrNull { it.left } ?: 0f
+                            val maxX = (tabBounds.values.maxOfOrNull { it.right } ?: tabWidth) - tabWidth
+                            val totalDistance = (maxX - minX).coerceAtLeast(1f)
+                            val boundedX = (x - tabWidth / 2f).coerceIn(minX, maxX)
+                            val progress = (boundedX - minX) / totalDistance
+                            val targetPageFloat = (progress * items.lastIndex).coerceIn(0f, items.lastIndex.toFloat())
+
+                            coroutineScope.launch {
+                                val page = targetPageFloat.roundToInt().coerceIn(0, items.lastIndex)
+                                val offsetFraction = (targetPageFloat - page).coerceIn(-0.5f, 0.5f)
+                                pagerState.scrollToPage(page, offsetFraction)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        coroutineScope.launch {
+                            val targetPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction).roundToInt()
+                            pagerState.animateScrollToPage(
+                                page = targetPage.coerceIn(0, items.lastIndex),
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
+                            )
+                        }
+                    },
+                    onDragCancel = {
+                        coroutineScope.launch {
+                            val targetPage = (pagerState.currentPage + pagerState.currentPageOffsetFraction).roundToInt()
+                            pagerState.animateScrollToPage(
+                                page = targetPage.coerceIn(0, items.lastIndex),
+                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f)
+                            )
+                        }
+                    }
+                )
         ) {
             val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
 
@@ -469,6 +542,7 @@ fun FloatingTabBar(
 
     val tabBounds = remember { mutableStateMapOf<Int, Rect>() }
     val currentSelected by rememberUpdatedState(selected)
+    val latestOnSelect by rememberUpdatedState(onSelect)
     val density = LocalDensity.current
 
     var dragX by remember { mutableFloatStateOf(Float.NaN) }
@@ -511,28 +585,37 @@ fun FloatingTabBar(
                 .graphicsLayer { alpha = contentAlpha }
                 .liquidGlassSurface(RoundedCornerShape(50), tintAlpha = 0.22f, alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current, strongRefraction = false)
                 .padding(4.dp)
-                .pointerInput(items) {
-                    detectDragGesturesAfterLongPress(
-                        onDragStart = { start ->
-                            val w = tabBounds.values.firstOrNull()?.width ?: 0f
-                            dragX = start.x - w / 2f
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            val x = change.position.x
-                            val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
-                            if (tabWidth > 0f) {
-                                val minX = tabBounds.values.minOfOrNull { it.left } ?: 0f
-                                val maxX = (tabBounds.values.maxOfOrNull { it.right } ?: tabWidth) - tabWidth
-                                dragX = (x - tabWidth / 2f).coerceIn(minX, maxX)
-                            }
-                            val target = items.indices.minByOrNull { abs((tabBounds[it]?.center?.x ?: x) - x) }
-                            if (target != null && target != currentSelected) onSelect(target)
-                        },
-                        onDragEnd = { dragX = Float.NaN },
-                        onDragCancel = { dragX = Float.NaN }
-                    )
-                }
+                // 同 Pager 版：Initial pass 共享长按拖动手势，子项
+                // clickable 吞不掉，水滴跟手、拖过最近项即切换。
+                .subNavLongPressDrag(
+                    enabled = items.size > 1,
+                    key = items,
+                    onDragStart = { start, _ ->
+                        val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
+                        if (tabWidth > 0f) {
+                            val minX = tabBounds.values.minOfOrNull { it.left } ?: 0f
+                            val maxX = (tabBounds.values.maxOfOrNull { it.right } ?: tabWidth) - tabWidth
+                            dragX = (start.x - tabWidth / 2f).coerceIn(minX, maxX)
+                        }
+                        val target = items.indices.minByOrNull {
+                            abs((tabBounds[it]?.center?.x ?: start.x) - start.x)
+                        }
+                        if (target != null && target != currentSelected) latestOnSelect(target)
+                    },
+                    onDrag = { position, _ ->
+                        val x = position.x
+                        val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
+                        if (tabWidth > 0f) {
+                            val minX = tabBounds.values.minOfOrNull { it.left } ?: 0f
+                            val maxX = (tabBounds.values.maxOfOrNull { it.right } ?: tabWidth) - tabWidth
+                            dragX = (x - tabWidth / 2f).coerceIn(minX, maxX)
+                        }
+                        val target = items.indices.minByOrNull { abs((tabBounds[it]?.center?.x ?: x) - x) }
+                        if (target != null && target != currentSelected) latestOnSelect(target)
+                    },
+                    onDragEnd = { dragX = Float.NaN },
+                    onDragCancel = { dragX = Float.NaN }
+                )
         ) {
             val tabWidth = tabBounds.values.firstOrNull()?.width ?: 0f
 
