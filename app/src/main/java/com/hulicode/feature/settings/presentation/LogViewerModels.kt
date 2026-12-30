@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.JankLogger
 import com.hulicode.core.util.LogLevel
 import com.hulicode.core.util.LogRedactor
 import com.hulicode.core.util.TombstoneParser
@@ -28,7 +29,8 @@ import java.util.zip.ZipOutputStream
 enum class LogSourceTab {
     APP,
     AI,
-    CRASH
+    CRASH,
+    JANK
 }
 
 /** 前端查看时的等级过滤（不影响后台实际落盘等级）。 */
@@ -544,12 +546,13 @@ internal object LogViewerHelper {
         return createShareIntent(context, outFile, "text/plain", outFile.name)
     }
 
-    /** 把当前所有应用日志、AI 会话日志与崩溃追踪打包成一个 zip，并生成分享 Intent。 */
+    /** 一键导出：把应用日志、AI 请求日志、崩溃追踪与卡顿日志打包成一个 zip，并生成分享 Intent。 */
     fun buildShareAllZipIntent(context: Context): Intent? {
         val appLogs = FileLogger.listLogFiles()
         val crashLogs = FileLogger.listCrashTraceFiles()
         val aiLogs = AILogger.listLogFiles()
-        if (appLogs.isEmpty() && crashLogs.isEmpty() && aiLogs.isEmpty()) return null
+        val jankLogs = JankLogger.listLogFiles()
+        if (appLogs.isEmpty() && crashLogs.isEmpty() && aiLogs.isEmpty() && jankLogs.isEmpty()) return null
 
         val shareDir = prepareShareDir(context)
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -557,6 +560,7 @@ internal object LogViewerHelper {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
             appLogs.forEach { writeZipEntry(zos, "app/${it.name}", it) }
             aiLogs.forEach { writeZipEntry(zos, "ai/${it.name}", it) }
+            jankLogs.forEach { writeZipEntry(zos, "jank/${it.name}", it) }
             crashLogs.forEach { file ->
                 // .pb 是原生崩溃转储，可能含进程内存里的令牌：只分享脱敏后的解析文本，
                 // 原始二进制不进分享包；普通文本追踪逐行脱敏后写入。

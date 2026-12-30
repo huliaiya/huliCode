@@ -72,8 +72,11 @@ object AILogger {
     private var logDir: File? = null
 
     /**
-     * 最低记录等级阈值：与 [FileLogger] 同步，仅在 [LogLevel.DEBUG] 及以下（VERBOSE / DEBUG）
-     * 时落盘完整 AI 请求/响应/SSE；INFO 及以上跳过写入，零磁盘与序列化开销。
+     * 最低记录等级阈值：与 [FileLogger] 同步。请求摘要（时间/供应商/模型/地址/成败）
+     * **任何等级都落盘**（含 NONE），保证 AI 请求页永远有记录可查；完整请求/响应正文与
+     * 原始 SSE 只在 [LogLevel.DEBUG] 及以下（VERBOSE / DEBUG）落盘，INFO 及以上只记摘要，
+     * 不序列化正文、无正文磁盘开销。此前 INFO（正式版默认）/NONE 下整条不记，用户看到的
+     * 永远是空页。
      */
     @Volatile
     var minLevel: LogLevel = LogLevel.VERBOSE
@@ -87,7 +90,7 @@ object AILogger {
         minLevel = level
     }
 
-    /** 是否允许记录 AI 请求日志：仅 DEBUG / VERBOSE 开启，INFO 及以上关闭。 */
+    /** 是否记录完整正文：仅 DEBUG / VERBOSE。摘要不受此开关影响，任何等级都记。 */
     fun isLoggingEnabled(): Boolean = minLevel.ordinal <= LogLevel.DEBUG.ordinal
 
     /** 初始化日志目录。重复调用安全。 */
@@ -113,7 +116,7 @@ object AILogger {
      *   会让 REQUEST 与 RESPONSE/ERROR 的编号错配——响应晚到时读到的是最新计数器值。
      */
     fun logRequest(sessionId: String?, provider: String, model: String, method: String, url: String, body: Any?): Int {
-        if (!isLoggingEnabled()) return 0
+        val fullBody = isLoggingEnabled()
         val n = counter(sessionId).incrementAndGet()
         appendToSession(sessionId) { w ->
             w.write("\n")
@@ -121,8 +124,12 @@ object AILogger {
             w.write("\n")
             w.write("${now()}  REQUEST #$n   [$provider / $model]\n")
             w.write("$method ${LogRedactor.redact(url)}\n")
-            w.write("--- request body ---\n")
-            writeBody(w, body)
+            if (fullBody) {
+                w.write("--- request body ---\n")
+                writeBody(w, body)
+            } else {
+                w.write("--- request body omitted (summary only, level=$minLevel; set DEBUG for full body) ---\n")
+            }
             w.write("\n")
         }
         return n
@@ -130,11 +137,16 @@ object AILogger {
 
     /** 记录一次非流式响应对象（用 Gson 序列化为 JSON）。[seq] 必须来自对应 [logRequest] 的返回值。 */
     fun logResponse(sessionId: String?, provider: String, body: Any?, seq: Int) {
-        if (!isLoggingEnabled() || seq <= 0) return
+        if (seq <= 0) return
+        val fullBody = isLoggingEnabled()
         appendToSession(sessionId) { w ->
             w.write("${now()}  RESPONSE #$seq   [$provider]\n")
-            w.write("--- response body ---\n")
-            writeBody(w, body)
+            if (fullBody) {
+                w.write("--- response body ---\n")
+                writeBody(w, body)
+            } else {
+                w.write("--- response body omitted (summary only, level=$minLevel) ---\n")
+            }
             w.write("\n")
         }
     }
@@ -146,12 +158,16 @@ object AILogger {
      * 追加 `--- error response body ---` 段落记录完整原文（脱敏后），不截断。
      */
     fun logError(sessionId: String?, provider: String, throwable: Throwable, seq: Int) {
-        if (!isLoggingEnabled() || seq <= 0) return
+        if (seq < 0) return
+        val fullBody = isLoggingEnabled()
         appendToSession(sessionId) { w ->
             w.write("${now()}  ERROR #$seq   [$provider]\n")
             w.write("${throwable.javaClass.name}: ${LogRedactor.redact(throwable.message ?: "")}\n")
             val rawBody = (throwable as? UpstreamErrorBodyCarrier)?.upstreamErrorBody
-            if (!rawBody.isNullOrBlank()) {
+            if (!fullBody && !rawBody.isNullOrBlank()) {
+                w.write("--- error response body omitted (summary only, level=$minLevel) ---\n")
+            }
+            if (fullBody && !rawBody.isNullOrBlank()) {
                 w.write("--- error response body ---\n")
                 w.write(redactString(rawBody, null))
                 w.write("\n")
@@ -166,26 +182,32 @@ object AILogger {
      * @param seq 必须来自对应 [logRequest] 的返回值。
      */
     fun beginRawSse(sessionId: String?, provider: String, seq: Int): RawSseLog =
-        RawSseLog(sessionId, provider, seq, enabled = isLoggingEnabled() && seq > 0)
+        RawSseLog(sessionId, provider, seq, enabled = seq > 0, fullBody = isLoggingEnabled())
 
     /** 一次流式响应的原始 SSE 日志缓冲句柄，累积到阈值即分批落盘。 */
     class RawSseLog internal constructor(
         private val sessionId: String?,
         private val provider: String,
         private val seq: Int,
-        private val enabled: Boolean
+        private val enabled: Boolean,
+        private val fullBody: Boolean = true
     ) {
         private val buffer = StringBuilder()
         private var headerWritten = false
 
         fun append(line: String) {
-            if (!enabled) return
+            if (!enabled || !fullBody) return
             buffer.append(redactString(line, null)).append('\n')
             if (buffer.length >= SSE_FLUSH_CHARS) flush()
         }
 
         fun finish() {
             if (!enabled) return
+            if (!fullBody) {
+                headerWritten = true
+                writeChunk(header() + "--- raw SSE omitted (summary only, level=$minLevel) ---\n")
+                return
+            }
             if (buffer.isEmpty() && !headerWritten) {
                 headerWritten = true
                 writeChunk(header() + "(空响应)\n")

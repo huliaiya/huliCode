@@ -117,6 +117,7 @@ internal fun TextLogsViewport(
                     when {
                         hasActiveFilter -> R.string.log_no_match
                         state.source == LogSourceTab.CRASH -> R.string.log_crash_empty
+                        state.source == LogSourceTab.JANK -> R.string.log_jank_empty
                         else -> R.string.settings_log_no_files
                     }
                 ),

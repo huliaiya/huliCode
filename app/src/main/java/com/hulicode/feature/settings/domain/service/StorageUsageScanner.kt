@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.JankLogger
 import com.hulicode.core.util.compareVersions as compareCoreVersions
 import com.hulicode.core.util.parseVersionTag
 import com.hulicode.feature.agent.domain.repository.MessageRepository
@@ -91,7 +92,7 @@ class StorageUsageScanner @Inject constructor(
             CleanupKind.Caches -> clearDirContentsExcept(context.cacheDir, UPDATE_DIR) +
                 clearDirContents(context.codeCacheDir)
             CleanupKind.UpdatePackages -> deleteUpdatePackages(updatePackageDir())
-            CleanupKind.Logs -> FileLogger.clearLogs() + AILogger.clearLogs()
+            CleanupKind.Logs -> FileLogger.clearLogs() + AILogger.clearLogs() + JankLogger.clearLogs()
             CleanupKind.ToolOutput -> clearDirContents(toolOutputStore.outputDir)
             CleanupKind.VisionSessions -> clearDirContents(visionSessionStore.sessionDir)
         }
@@ -237,11 +238,13 @@ class StorageUsageScanner @Inject constructor(
     private fun logsEntry(): StorageEntry {
         val appLogs = runCatching { FileLogger.listLogFiles().sumOf { it.length() } }.getOrDefault(0L)
         val aiLogs = runCatching { AILogger.listLogFiles().sumOf { it.length() } }.getOrDefault(0L)
+        val jankLogs = runCatching { JankLogger.listLogFiles().sumOf { it.length() } }.getOrDefault(0L)
         val details = buildList {
             if (appLogs > 0) add(StorageDetail(context.getString(R.string.storage_logs_app), appLogs))
             if (aiLogs > 0) add(StorageDetail(context.getString(R.string.storage_logs_ai), aiLogs))
+            if (jankLogs > 0) add(StorageDetail(context.getString(R.string.log_source_jank), jankLogs))
         }
-        return StorageEntry(StorageCategory.Logs, appLogs + aiLogs, details)
+        return StorageEntry(StorageCategory.Logs, appLogs + aiLogs + jankLogs, details)
     }
 
     private fun cacheEntry(cancelled: () -> Boolean): StorageEntry {

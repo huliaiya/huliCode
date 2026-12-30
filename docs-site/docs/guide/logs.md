@@ -7,6 +7,9 @@ App 出问题时，日志是最直接的线索。「设置 → 数据与诊断 �
 进去默认定位到今天的日志，页面上能做这些事：
 
 - **日志等级**：顶部设置行显示当前等级，点击从底部面板选择（Verbose / Debug / Info / Warn / Error / None）。遇到 bug 时建议调成 `Debug`，日常保持 `Info`。正式版默认是 `Info`，过滤掉调试噪音。
+- **四类日志**：底部切换应用日志 / AI 请求 / 崩溃追踪 / 卡顿日志。AI 请求摘要（时间、供应商、模型、地址、成败）**任何等级都记录**（含 None），完整请求/响应正文与原始 SSE 只在 Debug/Verbose 记录，Info 及以上只记摘要。卡顿日志自动捕捉帧间隔超 120ms 与主线程堵超 1.5 秒（附堵塞当下的主线程堆栈），不受日志等级影响。
+- **一键导出**：筛选行右侧「一键导出」把应用、AI 请求、崩溃、卡顿四类日志打包成 zip 分享（逐行脱敏）；顶栏分享菜单也可分享当前文件。
+- **让 AI 看日志**：对话里让 AI 用 appControl 的 `list_logs` 即可读四类日志尾部（`source` 选 app/ai/crash/jank，`lines` 行数，`file` 指定文件，`query` 关键词过滤），脱敏且有界，适合直接让 AI 分析崩溃与卡顿。
 - **切换文件**：点「日志文件」行从底部弹出日期列表，默认选中今天。
 - **搜索与复制**：关键字实时过滤，右上角一键复制当前筛选结果。
 - **彩色分级**：Verbose 灰、Debug 蓝、Info 绿、Warn 橙、Error 红。
@@ -18,7 +21,9 @@ App 出问题时，日志是最直接的线索。「设置 → 数据与诊断 �
 ## 日志文件在哪
 
 ```
-/storage/emulated/0/Android/data/com.hulicode/files/logs/
+/storage/emulated/0/Android/data/com.hulicode/files/logs/        应用日志与崩溃追踪（crash-traces/）
+/storage/emulated/0/Android/data/com.hulicode/files/ai-logs/     AI 请求日志（按会话）
+/storage/emulated/0/Android/data/com.hulicode/files/jank-logs/   卡顿日志（按天）
 ```
 
 无需 root 权限，用手机自带的文件管理器即可打开。

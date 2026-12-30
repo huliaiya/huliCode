@@ -39,7 +39,9 @@ import com.hulicode.feature.settings.presentation.LogSearchMode
 import com.hulicode.feature.settings.presentation.LogSourceTab
 import com.hulicode.feature.settings.presentation.LogViewerUiState
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Activity
 import compose.icons.feathericons.AlertCircle
+import compose.icons.feathericons.Download
 import compose.icons.feathericons.Cpu
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.X
@@ -66,7 +68,8 @@ internal fun LogViewerSection(
     onClearMcpFilter: () -> Unit,
     onLoadEarlier: () -> Unit,
     onLoadAiDetail: (Int) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onExportAll: () -> Unit = {}
 ) {
     var showFileSheet by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -80,7 +83,7 @@ internal fun LogViewerSection(
         derivedStateOf {
             when (state.source) {
                 LogSourceTab.AI -> aiListState.isScrollInProgress
-                LogSourceTab.APP, LogSourceTab.CRASH -> textListState.isScrollInProgress
+                LogSourceTab.APP, LogSourceTab.CRASH, LogSourceTab.JANK -> textListState.isScrollInProgress
             }
         }
     }
@@ -114,7 +117,7 @@ internal fun LogViewerSection(
                 state.aiBlockDetails[block.seq]?.rawText
                     ?: "#${block.seq} [${block.providerModel}] ${block.requestTime} ${block.methodUrl}"
             }
-            LogSourceTab.APP, LogSourceTab.CRASH -> {
+            LogSourceTab.APP, LogSourceTab.CRASH, LogSourceTab.JANK -> {
                 val linesToCopy = if (query.isNotBlank() && searchMode == LogSearchMode.FIND) {
                     filteredEntries.filter { it.raw.contains(query, ignoreCase = true) }
                 } else {
@@ -233,13 +236,37 @@ internal fun LogViewerSection(
                         )
                     }
 
-                    LogSourceTab.CRASH -> Spacer(Modifier.weight(1f))
+                    LogSourceTab.CRASH, LogSourceTab.JANK -> Spacer(Modifier.weight(1f))
                 }
 
                 CompactCopyButton(
                     text = copyPayload,
                     enabled = copyPayload.isNotEmpty()
                 )
+                // 一键导出全部诊断日志（应用/AI 请求/崩溃/卡顿打包 zip 分享），不用进顶栏菜单。
+                Surface(
+                    onClick = onExportAll,
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            FeatherIcons.Download,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.log_export_all),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
 
             // ── 4. 圆角卡片日志视口 ──
@@ -307,7 +334,8 @@ internal fun LogViewerSection(
             items = listOf(
                 FloatingTabItem(FeatherIcons.FileText, stringResource(R.string.log_source_app)),
                 FloatingTabItem(FeatherIcons.Cpu, stringResource(R.string.log_source_ai)),
-                FloatingTabItem(FeatherIcons.AlertCircle, stringResource(R.string.log_source_crash))
+                FloatingTabItem(FeatherIcons.AlertCircle, stringResource(R.string.log_source_crash)),
+                FloatingTabItem(FeatherIcons.Activity, stringResource(R.string.log_source_jank))
             ),
             maskColor = settingsPageBackground(),
             isScrolling = tabsScrolling,

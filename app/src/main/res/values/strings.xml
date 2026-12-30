@@ -843,6 +843,9 @@
     <string name="log_source_app">应用日志</string>
     <string name="log_source_ai">AI 请求</string>
     <string name="log_source_crash">崩溃追踪</string>
+    <string name="log_source_jank">卡顿日志</string>
+    <string name="log_export_all">一键导出</string>
+    <string name="log_jank_empty">暂无卡顿记录（帧间隔超 120ms 或主线程堵超 1.5 秒会自动记录）</string>
     <string name="log_filter_all">全部</string>
     <string name="log_filter_error">Error</string>
     <string name="log_filter_warn_plus">Warn+</string>
@@ -873,7 +876,7 @@
     <string name="log_clear_current">清空当前分类日志</string>
     <string name="log_clear_all">清空全部日志</string>
     <string name="log_clear_current_confirm">确定要删除当前分类下的所有日志文件吗？此操作不可恢复。</string>
-    <string name="log_clear_all_confirm">确定要删除全部应用日志、AI 请求日志和崩溃追踪文件吗？此操作不可恢复。</string>
+    <string name="log_clear_all_confirm">确定要删除全部应用日志、AI 请求日志、崩溃追踪和卡顿日志文件吗？此操作不可恢复。</string>
     <string name="log_cleared">已清空日志</string>
     <string name="log_delete_file">删除此文件</string>
     <string name="log_delete_file_confirm">确认删除？</string>
@@ -884,7 +887,7 @@
     <string name="log_crash_empty">暂无崩溃追踪记录</string>
     <string name="log_ai_empty">暂无 AI 请求日志</string>
     <string name="log_stack_lines">%1$d 行堆栈</string>
-    <string name="log_ai_level_hint">仅 DEBUG 或 VERBOSE 等级下记录新的 AI 请求（当前为 %1$s）</string>
+    <string name="log_ai_level_hint">AI 请求摘要任何等级都记录；完整正文仅 DEBUG/VERBOSE（当前为 %1$s，点此切换）</string>
 
     <!-- ? -->
     <string name="sync_unknown_connection">未知连接</string>

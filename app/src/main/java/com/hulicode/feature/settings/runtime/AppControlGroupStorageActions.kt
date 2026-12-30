@@ -2,6 +2,7 @@ package com.hulicode.feature.settings.runtime
 
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.JankLogger
 import com.hulicode.core.util.LogRedactor
 import com.hulicode.feature.agent.domain.repository.LlmCallRecordRepository
 import com.hulicode.feature.agent.domain.tool.ToolResult
@@ -47,7 +48,7 @@ import kotlinx.serialization.json.put
  * 群本身没有群级默认模型字段：默认模型是全局群聊设置
  * （groupChat.defaultSelection），save_group_chat 不接受模型字段。
  * 存储清理只调用扫描器既有的可清理项，绝不删会话/容器/工作区/用户文件。
- * AI 会话日志含完整请求/响应正文，只列文件清单、不回尾部内容。
+ * 四类日志（应用/AI 请求/崩溃/卡顿）AI 都可读尾部：有界（行数/字节/总量封顶）且逐行脱敏。
  */
 @Singleton
 class AppControlGroupStorageActions @Inject constructor(
@@ -670,19 +671,13 @@ class AppControlGroupStorageActions @Inject constructor(
             return ToolResult.Error(e.message ?: "list_logs config 不合法")
         }
         if (source !in LOG_SOURCES) {
-            return ToolResult.Error("config.source 不支持：$source（可选 all/app/ai/crash）")
+            return ToolResult.Error("config.source 不支持：$source（可选 all/app/ai/crash/jank）")
         }
         if (lines !in 0..MAX_LOG_LINES) {
             return ToolResult.Error("config.lines 需在 0..$MAX_LOG_LINES：$lines")
         }
         if (fileName != null && (fileName.contains('/') || fileName.contains('\\'))) {
             return ToolResult.Error("config.file 只能是日志文件名，不能含路径")
-        }
-        if (lines > 0 && source == "ai") {
-            return ToolResult.Error(
-                "AI 会话日志含完整请求/响应正文，只列文件清单不回内容；" +
-                    "看尾部请用 source=app 或 source=crash"
-            )
         }
 
         val appFiles = if (source == "all" || source == "app") FileLogger.listLogFiles() else emptyList()
@@ -692,16 +687,19 @@ class AppControlGroupStorageActions @Inject constructor(
         } else {
             emptyList()
         }
+        val jankFiles = if (source == "all" || source == "jank") JankLogger.listLogFiles() else emptyList()
 
-        // 尾部目标：指定文件须在对应清单内（防路径穿越）；未指定取最新
-        // 应用日志（source=crash 时取最新崩溃追踪）。
+        // 尾部目标：指定文件须在对应清单内（防路径穿越）；未指定按 source 取最新
+        // （all 取最新应用日志）。四类日志都可读，尾部有界且逐行脱敏。
         val tailFile: File? = when {
             lines == 0 -> null
-            fileName != null -> (appFiles + crashFiles).firstOrNull { it.name == fileName }
+            fileName != null -> (appFiles + aiFiles + crashFiles + jankFiles).firstOrNull { it.name == fileName }
                 ?: return ToolResult.Error(
-                    "日志文件不在清单中：$fileName（AI 会话日志不回内容，先 list_logs 不带 lines 确认文件名）"
+                    "日志文件不在清单中：$fileName（先 list_logs 不带 lines 确认文件名）"
                 )
+            source == "ai" -> aiFiles.maxByOrNull { it.lastModified() }
             source == "crash" -> crashFiles.firstOrNull()
+            source == "jank" -> jankFiles.lastOrNull()
             else -> appFiles.lastOrNull()
         }
         val keyword = args.stringArg("query")?.trim()?.lowercase()
@@ -724,20 +722,22 @@ class AppControlGroupStorageActions @Inject constructor(
                 addFiles("app", appFiles)
                 addFiles("ai", aiFiles)
                 addFiles("crash", crashFiles)
+                addFiles("jank", jankFiles)
             })
             put("appLogFileCount", appFiles.size)
             put("aiLogFileCount", aiFiles.size)
             put("crashTraceFileCount", crashFiles.size)
-            put("totalBytes", (appFiles + aiFiles + crashFiles).sumOf { it.length() })
+            put("jankLogFileCount", jankFiles.size)
+            put("totalBytes", (appFiles + aiFiles + crashFiles + jankFiles).sumOf { it.length() })
             if (tailFile != null && tailLines != null) {
                 put("tailFile", tailFile.name)
                 keyword?.let { put("tailKeyword", it) }
                 put("tailLines", JsonArray(tailLines.map { JsonPrimitive(it) }))
                 put("tailLineCount", tailLines.size)
             } else if (lines > 0) {
-                put("tailNote", "暂无可读的应用日志/崩溃追踪文件")
+                put("tailNote", "暂无可读的日志文件")
             }
-            put("note", "尾部行已脱敏并截断；AI 会话日志只列清单")
+            put("note", "尾部行已脱敏并截断；四类日志（app/ai/crash/jank）都可读，source 指定类别、file 指定文件、query 过滤关键词")
         })
     }
 
@@ -779,7 +779,7 @@ class AppControlGroupStorageActions @Inject constructor(
             return ToolResult.Error(e.message ?: "clear_logs config 不合法")
         }
         if (source !in LOG_SOURCES) {
-            return ToolResult.Error("config.source 不支持：$source（可选 all/app/ai/crash）")
+            return ToolResult.Error("config.source 不支持：$source（可选 all/app/ai/crash/jank）")
         }
         // 清空接口内部排队并等完成（当天日志句柄先关），在 IO 线程调用。
         val freed = withContext(Dispatchers.IO) {
@@ -787,6 +787,7 @@ class AppControlGroupStorageActions @Inject constructor(
                 if (source == "all" || source == "app") put("app", FileLogger.clearLogs())
                 if (source == "all" || source == "ai") put("ai", AILogger.clearLogs())
                 if (source == "all" || source == "crash") put("crash", FileLogger.clearCrashTraces())
+                if (source == "all" || source == "jank") put("jank", JankLogger.clearLogs())
             }
         }
         return ToolResult.Success(buildJsonObject {
@@ -797,6 +798,7 @@ class AppControlGroupStorageActions @Inject constructor(
             put("remainingAppLogFiles", FileLogger.listLogFiles().size)
             put("remainingAiLogFiles", AILogger.listLogFiles().size)
             put("remainingCrashTraceFiles", FileLogger.listCrashTraceFiles().size)
+            put("remainingJankLogFiles", JankLogger.listLogFiles().size)
             put("note", "当前日志文件删后后续写入会新建；不影响会话与设置")
         })
     }
@@ -926,6 +928,10 @@ class AppControlGroupStorageActions @Inject constructor(
                 val files = FileLogger.listCrashTraceFiles()
                 add("崩溃追踪 ${files.size} 个文件、约 ${files.sumOf { it.length() }} 字节")
             }
+            if (source == "all" || source == "jank") {
+                val files = JankLogger.listLogFiles()
+                add("卡顿日志 ${files.size} 个文件、约 ${files.sumOf { it.length() }} 字节")
+            }
         }
         return "⚠ 清空日志（source=$source）：将删除" + parts.joinToString("、") +
             "，不可恢复；后续写入会新建日志文件，不影响会话与设置。"
@@ -1043,7 +1049,7 @@ class AppControlGroupStorageActions @Inject constructor(
             "period", "providerId", "model", "kind", "status", "limit", "includeTrend"
         )
         val LOG_CONFIG_KEYS = setOf("source", "lines", "file")
-        val LOG_SOURCES = setOf("all", "app", "ai", "crash")
+        val LOG_SOURCES = setOf("all", "app", "ai", "crash", "jank")
 
         val CLEANUP_KIND_ALIASES = mapOf(
             "caches" to CleanupKind.Caches,

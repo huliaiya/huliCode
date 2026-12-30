@@ -19,7 +19,8 @@ internal fun LogSection(
     onClearMcpFilter: () -> Unit,
     onLoadEarlier: () -> Unit,
     onLoadAiDetail: (Int) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onExportAll: () -> Unit = {}
 ) {
     LogViewerSection(
         current = current,
@@ -33,6 +34,7 @@ internal fun LogSection(
         onClearMcpFilter = onClearMcpFilter,
         onLoadEarlier = onLoadEarlier,
         onLoadAiDetail = onLoadAiDetail,
-        onRefresh = onRefresh
+        onRefresh = onRefresh,
+        onExportAll = onExportAll
     )
 }

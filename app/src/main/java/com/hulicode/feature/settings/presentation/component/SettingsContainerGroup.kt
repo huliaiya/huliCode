@@ -1,6 +1,10 @@
 package com.hulicode.feature.settings.presentation.component
 
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import com.hulicode.R
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.util.LogLevel
@@ -54,6 +58,7 @@ internal fun SettingsContainerGroupBody(
     state: SettingsContainerState,
     ui: SettingsUiState
 ) {
+    val exportContext = LocalContext.current
     with(state) {
         with(ui) {
             when (current) {
@@ -141,7 +146,20 @@ internal fun SettingsContainerGroupBody(
                     onClearMcpFilter = { logViewer.refreshLogs(filterServerName = null) },
                     onLoadEarlier = { logViewer.loadEarlierLogs() },
                     onLoadAiDetail = { logViewer.loadAiBlockDetail(it) },
-                    onRefresh = { logViewer.refreshLogs(silent = true) }
+                    onRefresh = { logViewer.refreshLogs(silent = true) },
+                    onExportAll = {
+                        val context = exportContext
+                        logViewer.prepareShareAllLogs(
+                            onReady = { intent ->
+                                context.startActivity(
+                                    Intent.createChooser(intent, context.getString(R.string.log_share_chooser))
+                                )
+                            },
+                            onError = { msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
                 )
                 else -> {}
             }

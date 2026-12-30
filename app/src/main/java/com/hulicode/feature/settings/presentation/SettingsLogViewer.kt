@@ -5,6 +5,7 @@ import android.content.Intent
 import com.hulicode.R
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.JankLogger
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -117,7 +118,7 @@ internal class SettingsLogViewer(
             filterTag = current.filterTag,
             levelFilter = current.levelFilter,
             preferredFileName = current.selectedFileName,
-            maxVisibleLines = if (current.source == LogSourceTab.APP) {
+            maxVisibleLines = if (current.source == LogSourceTab.APP || current.source == LogSourceTab.JANK) {
                 current.maxVisibleLines + LogViewerUiState.LOG_LINES_PAGE_STEP
             } else {
                 current.maxVisibleLines
@@ -163,6 +164,7 @@ internal class SettingsLogViewer(
                     LogSourceTab.APP -> FileLogger.deleteLogFile(fileName)
                     LogSourceTab.AI -> AILogger.deleteLogFile(fileName)
                     LogSourceTab.CRASH -> FileLogger.deleteCrashTraceFile(fileName)
+                    LogSourceTab.JANK -> JankLogger.deleteLogFile(fileName)
                 }
             }
             val nextPreferred = if (current.selectedFileName == fileName) null else current.selectedFileName
@@ -189,11 +191,13 @@ internal class SettingsLogViewer(
                         LogSourceTab.APP -> FileLogger.clearLogs()
                         LogSourceTab.AI -> AILogger.clearLogs()
                         LogSourceTab.CRASH -> FileLogger.clearCrashTraces()
+                        LogSourceTab.JANK -> JankLogger.clearLogs()
                     }
                 } else {
                     FileLogger.clearLogs()
                     AILogger.clearLogs()
                     FileLogger.clearCrashTraces()
+                    JankLogger.clearLogs()
                 }
             }
             loadLogs(
@@ -226,6 +230,7 @@ internal class SettingsLogViewer(
                         LogSourceTab.APP -> FileLogger.listLogFiles().firstOrNull { it.name == fileName }
                         LogSourceTab.AI -> AILogger.listLogFiles().firstOrNull { it.name == fileName }
                         LogSourceTab.CRASH -> FileLogger.listCrashTraceFiles().firstOrNull { it.name == fileName }
+                        LogSourceTab.JANK -> JankLogger.listLogFiles().firstOrNull { it.name == fileName }
                     } ?: error(context.getString(R.string.settings_log_no_files))
                     LogViewerHelper.buildShareSingleFileIntent(
                         context = context,
@@ -298,6 +303,10 @@ internal class SettingsLogViewer(
                         )
                         LogSourceTab.CRASH -> loadCrashLogsState(
                             preferredFileName = preferredFileName
+                        )
+                        LogSourceTab.JANK -> loadJankLogsState(
+                            preferredFileName = preferredFileName,
+                            maxVisibleLines = maxVisibleLines
                         )
                     }
                 }.getOrElse { e ->
@@ -427,6 +436,42 @@ internal class SettingsLogViewer(
             totalLines = allBlocks.size,
             shownLines = visibleBlocks.size,
             hasMoreEarlier = allBlocks.size > visibleBlocks.size
+        )
+    }
+
+    private fun loadJankLogsState(preferredFileName: String?, maxVisibleLines: Int): LogViewerUiState {
+        val rawFiles = JankLogger.listLogFiles()
+        val files = rawFiles.reversed().map { file ->
+            LogFileItem(
+                fileName = file.name,
+                displayName = file.name.removePrefix("jank-").removeSuffix(".txt"),
+                sizeBytes = file.length(),
+                lastModified = file.lastModified()
+            )
+        }
+        val todayName = "jank-${java.time.LocalDate.now()}.txt"
+        val selected = rawFiles.firstOrNull { it.name == preferredFileName }
+            ?: rawFiles.firstOrNull { it.name == todayName }
+            ?: rawFiles.lastOrNull()
+        if (selected == null) {
+            return LogViewerUiState(source = LogSourceTab.JANK, files = files, maxVisibleLines = maxVisibleLines)
+        }
+        val tail = LogViewerHelper.readFilteredAppLogTail(
+            file = selected,
+            mcpServerName = null,
+            levelFilter = LogLevelFilter.ALL,
+            tagFilter = null,
+            maxLines = maxVisibleLines
+        )
+        return LogViewerUiState(
+            source = LogSourceTab.JANK,
+            files = files,
+            selectedFileName = selected.name,
+            maxVisibleLines = maxVisibleLines,
+            content = tail.visibleLines.joinToString("\n"),
+            totalLines = tail.totalLines,
+            shownLines = tail.visibleLines.size,
+            hasMoreEarlier = tail.hasMoreEarlier
         )
     }
 

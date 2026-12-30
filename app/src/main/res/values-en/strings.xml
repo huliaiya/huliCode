@@ -844,6 +844,9 @@
     <string name="log_source_app">App Logs</string>
     <string name="log_source_ai">AI Requests</string>
     <string name="log_source_crash">Crash Traces</string>
+    <string name="log_source_jank">Jank Logs</string>
+    <string name="log_export_all">Export All</string>
+    <string name="log_jank_empty">No jank recorded yet (frames over 120ms or main-thread blocks over 1.5s are recorded automatically)</string>
     <string name="log_filter_all">All</string>
     <string name="log_filter_error">Error</string>
     <string name="log_filter_warn_plus">Warn+</string>
@@ -874,7 +877,7 @@
     <string name="log_clear_current">Clear Current Category</string>
     <string name="log_clear_all">Clear All Logs</string>
     <string name="log_clear_current_confirm">Delete all log files in the current category? This cannot be undone.</string>
-    <string name="log_clear_all_confirm">Delete all app logs, AI request logs, and crash traces? This cannot be undone.</string>
+    <string name="log_clear_all_confirm">Delete all app logs, AI request logs, crash traces, and jank logs? This cannot be undone.</string>
     <string name="log_cleared">Logs cleared</string>
     <string name="log_delete_file">Delete file</string>
     <string name="log_delete_file_confirm">Confirm?</string>
@@ -885,7 +888,7 @@
     <string name="log_crash_empty">No crash traces recorded</string>
     <string name="log_ai_empty">No AI request logs yet</string>
     <string name="log_stack_lines">%1$d stack lines</string>
-    <string name="log_ai_level_hint">AI requests are only logged at DEBUG or VERBOSE (current: %1$s)</string>
+    <string name="log_ai_level_hint">AI request summaries are always logged; full bodies only at DEBUG/VERBOSE (current: %1$s, tap to change)</string>
 
     <!-- ? -->
     <string name="sync_unknown_connection">Unknown connection</string>

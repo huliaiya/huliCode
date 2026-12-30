@@ -489,6 +489,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.hulicode.core.util.JankLogger.start()
         // 远程模式回到前台时，若 SSH 断了立即触发重连，不等 supervisor 轮询
         val backend = executionModeHolder.currentBackend()
         if (backend.id == com.hulicode.feature.execution.domain.ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID &&
@@ -501,6 +502,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        com.hulicode.core.util.JankLogger.stop()
         lastStoppedElapsedMs = SystemClock.elapsedRealtime()
         com.hulicode.core.net.NetworkStatus.updateBackground(true)
         browserManager.setAppForeground(false)

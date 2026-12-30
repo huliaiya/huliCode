@@ -7,6 +7,9 @@ When the app misbehaves, logs are the most direct clue. View them in-app under "
 It opens at today's log by default; the page offers:
 
 - **Log level**: the top settings row shows the current level; tap to choose from the bottom panel (Verbose / Debug / Info / Warn / Error / None). Set `Debug` when hitting bugs, keep `Info` daily. Release builds default to `Info`, filtering debug noise.
+- **Four log kinds**: switch at the bottom between App Logs / AI Requests / Crash Traces / Jank Logs. AI request summaries (time, provider, model, URL, success/failure) are **always recorded at every level** (including None); full request/response bodies and raw SSE are only recorded at Debug/Verbose, summary-only at Info and above. Jank logs automatically capture frames over 120ms and main-thread blocks over 1.5s (with the main-thread stack at capture time), regardless of log level.
+- **Export all**: the "Export All" button beside the filters packs app, AI request, crash, and jank logs into a redacted zip to share; the top-bar share menu can also share the current file.
+- **Let the AI read logs**: ask the AI to use appControl `list_logs` to read tails of all four kinds (`source` = app/ai/crash/jank, `lines`, `file`, `query` keyword), redacted and bounded — handy for having the AI analyze crashes and jank directly.
 - **Switch file**: tap the "Log file" row for a date list from the bottom, today selected by default.
 - **Search and copy**: keywords filter in real time; one-tap copy of current filtered results at the top right.
 - **Color levels**: Verbose gray, Debug blue, Info green, Warn orange, Error red.
@@ -18,7 +21,9 @@ To avoid large-log jank, in-app shows only the last portion of the current file 
 ## Where Log Files Live
 
 ```
-/storage/emulated/0/Android/data/com.hulicode/files/logs/
+/storage/emulated/0/Android/data/com.hulicode/files/logs/        app logs and crash traces (crash-traces/)
+/storage/emulated/0/Android/data/com.hulicode/files/ai-logs/     AI request logs (per session)
+/storage/emulated/0/Android/data/com.hulicode/files/jank-logs/   jank logs (per day)
 ```
 
 No root needed; open with the phone's built-in file manager.
