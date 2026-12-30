@@ -176,7 +176,9 @@ class MigrationTest {
     /**
      * 迁移 73：存量账号供应商（旧 id/旧网关主机且带令牌）改写为免费预设
      * 并清令牌；无令牌同名条目、已钉扎免费条目（用户后填的 Key）、
-     * 仿冒主机一律不动。
+     * 仿冒主机一律不动。73/74 已发布冻结、第二条 UPDATE 会误清 aiapi
+     * 付费条目，靠打开前 [PaidProviderRescue] 快照 + 76 号迁移恢复，
+     * 本用例按 AgentModule 的真实顺序先快照再打开。
      */
     @Test
     fun migrate_72_to_73_rewritesLegacyGatewayProvidersWithTokenOnly() {
@@ -219,11 +221,16 @@ class MigrationTest {
             insertProvider(
                 this, "pinned-free", "https://aiapi.huliaiya.icu", "enc-user-key", "hulicode"
             )
-            // aiapi 同址付费条目选中 huli-free + 付费 Key：不清 Key，
-            // 否则更新后用户必须重新填（73/74/75 顺序执行也救不回）。
+            // aiapi 同址付费条目选中 huli-free + 付费 Key：冻结的 73/74
+            // 会误清，靠打开前快照 + 76 号恢复，否则更新后必须重新填。
             insertProvider(
-                this, "paid-aiapi", "https://aiapi.huliaiya.icu", "enc-paid-key", null,
+                this, "paid-aiapi", "https://aiapi.huliaiya.icu", "enc-paid-key", "hulicode",
                 model = "huli-free"
+            )
+            execSQL(
+                "UPDATE ai_providers SET scriptParams = 'enc-script', proxyEnabled = 1, " +
+                    "proxyHost = '127.0.0.1', proxyPort = 7890, " +
+                    "proxyPassword = 'enc-proxy' WHERE id = 'paid-aiapi'"
             )
             // 仿冒主机 + 令牌：不动。
             insertProvider(
@@ -231,13 +238,20 @@ class MigrationTest {
             )
         }.close()
 
+        // AgentModule 真实顺序：Room 打开（触发 73/74/75/76）前先快照付费行。
+        val rescued = PaidProviderRescue.snapshotBeforeFrozenCleanup(
+            context.getDatabasePath(dbName), currentVersion = 72
+        )
+        assertEquals("应快照到 1 条 aiapi 付费供应商", 1, rescued)
+
         val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
             .addMigrations(*MigrationLoader.loadMigrations(context))
             .build()
         val rows = mutableMapOf<String, Map<String, String?>>()
         db.openHelper.writableDatabase.query(
             "SELECT id, name, apiKey, baseUrl, defaultModel, models, selectedModel, " +
-                "customHeaders, vendor_profile_id, maxConcurrentRequests FROM ai_providers"
+                "customHeaders, vendor_profile_id, maxConcurrentRequests, scriptParams, " +
+                "proxyEnabled, proxyHost, proxyPort, proxyPassword FROM ai_providers"
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 rows[cursor.getString(0)] = mapOf(
@@ -249,11 +263,21 @@ class MigrationTest {
                     "selectedModel" to cursor.getString(6),
                     "customHeaders" to cursor.getString(7),
                     "vendor" to cursor.getString(8),
-                    "maxConcurrent" to cursor.getInt(9).toString()
+                    "maxConcurrent" to cursor.getInt(9).toString(),
+                    "scriptParams" to cursor.getString(10),
+                    "proxyEnabled" to cursor.getInt(11).toString(),
+                    "proxyHost" to cursor.getString(12),
+                    "proxyPort" to cursor.getInt(13).toString(),
+                    "proxyPassword" to cursor.getString(14)
                 )
             }
         }
+        val rescueTableLeft = db.openHelper.writableDatabase.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            arrayOf<Any>(PaidProviderRescue.RESCUE_TABLE)
+        ).use { cursor -> cursor.moveToFirst() }
         db.close()
+        assertTrue("76 号迁移恢复后应删掉快照表", !rescueTableLeft)
 
         for (id in listOf("huli-gateway", "legacy-host")) {
             val row = rows.getValue(id)
@@ -269,8 +293,15 @@ class MigrationTest {
         }
         assertEquals("old", rows.getValue("huli-gateway-notoken")["name"])
         assertEquals("enc-user-key", rows.getValue("pinned-free")["apiKey"])
+        // 付费行被冻结的 73/74 误清后由 76 号按快照恢复，档案转自定义。
         assertEquals("enc-paid-key", rows.getValue("paid-aiapi")["apiKey"])
         assertEquals("huli-free", rows.getValue("paid-aiapi")["selectedModel"])
+        assertEquals("enc-script", rows.getValue("paid-aiapi")["scriptParams"])
+        assertEquals("1", rows.getValue("paid-aiapi")["proxyEnabled"])
+        assertEquals("127.0.0.1", rows.getValue("paid-aiapi")["proxyHost"])
+        assertEquals("7890", rows.getValue("paid-aiapi")["proxyPort"])
+        assertEquals("enc-proxy", rows.getValue("paid-aiapi")["proxyPassword"])
+        assertEquals(null, rows.getValue("paid-aiapi")["vendor"])
         assertEquals("old-model", rows.getValue("pinned-free")["defaultModel"])
         assertEquals("enc-token", rows.getValue("lookalike")["apiKey"])
         assertEquals(

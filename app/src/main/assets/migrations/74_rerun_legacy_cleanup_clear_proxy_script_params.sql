@@ -89,14 +89,12 @@ WHERE (
     OR lower(`apiKeys`) LIKE '%|http://huli-gateway.huli-1ec.workers.dev%'
     OR lower(`apiKeys`) LIKE '%|https://%@huli-gateway.huli-1ec.workers.dev%'
   );
--- 免费条目驻留秘密清理：免费主机 + 免费模型 + 空 Key 的条目驻留脚本参数/
--- 面板脚本/代理或地址带 userinfo/查询变体时，清掉并收敛到预设原址。
--- aiapi 同址双通道：填了 Key（SVIP 等付费 Key）是付费通道，哪怕选中
--- huli-free 也一律不清 Key/代理/脚本参数——此前无条件清 Key 导致用户
--- 更新后付费 Key 消失、必须重新填。已跑过旧版迁移的设备不会重跑，
--- 本修正只救尚未升级到本版本的设备（73/74/75 顺序执行，75 救不回）。
+-- 免费条目驻留秘密清理：免费主机 + 免费模型却带 Key/多 Key/脚本参数/
+-- 面板脚本或地址带 userinfo/查询变体时，清掉并收敛到预设原址。
 UPDATE `ai_providers` SET
+  `apiKey` = '',
   `multiKeyEnabled` = 0,
+  `apiKeys` = '',
   `baseUrl` = 'https://aiapi.huliaiya.icu',
   `balanceScriptPath` = '',
   `scriptParams` = '',
@@ -106,8 +104,7 @@ UPDATE `ai_providers` SET
   `proxyUsername` = '',
   `proxyPassword` = '',
   `vendor_profile_id` = 'hulicode'
-WHERE `apiKey` = '' AND `apiKeys` = ''
-  AND (`defaultModel` = 'huli-free' OR `selectedModel` = 'huli-free')
+WHERE (`defaultModel` = 'huli-free' OR `selectedModel` = 'huli-free')
   AND (
     lower(`baseUrl`) = 'https://aiapi.huliaiya.icu'
     OR lower(`baseUrl`) LIKE 'https://aiapi.huliaiya.icu/%'
@@ -117,7 +114,7 @@ WHERE `apiKey` = '' AND `apiKeys` = ''
     OR lower(`baseUrl`) LIKE 'https://%@aiapi.huliaiya.icu%'
   )
   AND (
-    `scriptParams` <> ''
+    `apiKey` <> '' OR `apiKeys` <> '' OR `scriptParams` <> ''
     OR `balanceScriptPath` <> ''
     OR `proxyEnabled` <> 0 OR `proxyHost` <> '' OR `proxyPort` <> 0
     OR `proxyUsername` <> '' OR `proxyPassword` <> ''

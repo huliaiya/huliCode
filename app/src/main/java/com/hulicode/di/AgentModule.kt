@@ -84,6 +84,7 @@ import javax.inject.Singleton
 
 import com.hulicode.core.db.DatabaseOpenGuard
 import com.hulicode.core.db.MigrationLoader
+import com.hulicode.core.db.PaidProviderRescue
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.notification.AgentEventInjector
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
@@ -176,6 +177,9 @@ object AgentModule {
                     "数据库升级前备份失败，已阻断打开以免无备份迁移（原库未动）"
                 )
             }
+            // 已发布迁移 73/74 会误清 aiapi 付费条目的 Key（文件冻结不可改）：
+            // 备份完成后、Room 触发迁移前快照付费行，76 号迁移恢复。
+            PaidProviderRescue.snapshotBeforeFrozenCleanup(dbFile, currentVersion)
         }
         // 强制打开以在此处触发迁移。瞬时错误（磁盘满/锁/IO）绝不隔离重建：
         // 有限重试后上抛，原库完好保留，下次启动环境恢复即可自愈；只有确定性
