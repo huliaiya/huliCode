@@ -250,12 +250,19 @@ class RemoteSshConnection @Inject constructor(
     private var sftpSshClient: SSHClient? = null
 
     /** 一条可复用的 SFTP channel 及其最近使用时间（毫秒，单调时钟）。 */
-    private class SftpChannel(val client: SFTPClient) {
+    private class SftpChannel(
+        val client: SFTPClient,
+        /** 创建时的连接代次与所属 transport：换服/断开后旧通道绝不复用。 */
+        val generation: Long,
+        val transport: SSHClient
+    ) {
         var lastUsedAt: Long = 0L
     }
 
     private val mutex = Mutex()
     private val reconnectMutex = Mutex()
+    /** 探活串行化：监督/connect/界面并发探活只开一条 session。 */
+    private val probeMutex = Mutex()
     private val sftpLock = Mutex()
     private val docsSyncMutex = Mutex()
 
@@ -368,14 +375,28 @@ class RemoteSshConnection @Inject constructor(
     /** Git 凭据的注入、撤销与命令环境前缀，见 [RemoteGitCredentials]。 */
     private val gitCredentials = RemoteGitCredentials(this, containerInstaller, fileWriter, credentialSource)
 
-    suspend fun connect(config: RemoteConnectionConfig) = mutex.withLock {
+    /**
+     * 建连。[respectExplicitDisconnect] 为真时（自动重连路径）若在排队
+     * 等锁期间用户已显式断开，直接放弃并返回 false，不把显式断开意图
+     * 覆盖掉短暂连上；手动连接传 false，清除显式断开标记。
+     */
+    suspend fun connect(
+        config: RemoteConnectionConfig,
+        respectExplicitDisconnect: Boolean = false
+    ): Boolean = mutex.withLock {
+        if (respectExplicitDisconnect && explicitlyDisconnected) {
+            FileLogger.d(TAG, "自动重连排队期间已显式断开，放弃建连")
+            return@withLock false
+        }
         if (isConnected() && this.config == config) {
             // 标志位说已连接不算数：验活过期就真探一次，假连接直接走重建，
             // 不再把半开连接当已连接返回、界面显示已连接却什么都用不了。
-            if (probeIfStale()) return@withLock
+            if (probeIfStale()) return@withLock true
             FileLogger.w(TAG, "SSH 探活失败判定假连接，强制重建")
         }
-        if (isInstaBoxHost(config.host) && instaBoxKeepalive.cooldownRemainingMs() > 0L) {
+        // 冷却只挡登记的那台沙盒：换另一台沙盒/普通服务器不受旧冷却影响。
+        if (isInstaBoxHost(config.host) &&
+            instaBoxKeepalive.cooldownRemainingFor(config.extractMachineId()) > 0L) {
             // 已知冷却中绝不建连：网关可能接受认证却拒绝 exec，
             // 连上也只是假「已连接」。等监督协程到点唤醒再连。
             _connectionState.value = ConnectionState.FAILED
@@ -386,7 +407,7 @@ class RemoteSshConnection @Inject constructor(
             dismissedHostKey = null
             _pendingHostKey.value = null
         }
-        disconnectInternal()
+        disconnectInternal(explicit = false)
         this.config = config
         explicitlyDisconnected = false
         _connectionState.value = ConnectionState.CONNECTING
@@ -459,6 +480,7 @@ class RemoteSshConnection @Inject constructor(
                 runCatching { onReconnected?.invoke() }
                     .onFailure { FileLogger.w(TAG, "连接恢复后同步工作区状态失败", it) }
             }
+            true
         } catch (e: CancellationException) {
             inFlightConnectClient.set(null)
             _connectionState.value = ConnectionState.FAILED
@@ -486,7 +508,7 @@ class RemoteSshConnection @Inject constructor(
         cancelInFlightConnect()
         mutex.withLock {
             explicitlyDisconnected = true
-            disconnectInternal()
+            disconnectInternal(explicit = true)
             dismissedHostKey = null
             _pendingHostKey.value = null
         }
@@ -504,7 +526,7 @@ class RemoteSshConnection @Inject constructor(
         }
     }
 
-    private suspend fun disconnectInternal() {
+    private suspend fun disconnectInternal(explicit: Boolean) {
         FileLogger.d(TAG, "开始清理旧 SSH 连接")
         val hadClient = sshClient != null
         // 断开/换服前尽力删除远程 ~/.hulicode 下注入的 git 凭据文件：
@@ -538,14 +560,22 @@ class RemoteSshConnection @Inject constructor(
             _lastDisconnect.value = SshDisconnectEvent(
                 reason = LOCAL_DISCONNECT_REASON,
                 message = null,
-                explicit = true
+                // 重连/换服前的内部清理不是用户显式断开，别误报。
+                explicit = explicit
             )
         }
         FileLogger.d(TAG, "旧 SSH 连接已清理")
     }
 
     private fun publishPendingHostKey() {
-        val pending = hostKeyVerifier.peekPending() ?: return
+        // 按当前配置 host/port 取待确认指纹：SFTP transport/旧服务器
+        // 迟到的 pending 不得弹到新配置上让用户确认错服务器。
+        val cfg = config
+        val pending = if (cfg != null) {
+            hostKeyVerifier.peekPending(cfg.host, cfg.port)
+        } else {
+            hostKeyVerifier.peekPending()
+        } ?: return
         val identity = hostKeyIdentity(pending)
         if (identity == dismissedHostKey) return
         val current = _pendingHostKey.value
@@ -630,9 +660,9 @@ class RemoteSshConnection @Inject constructor(
      * 真回了数据才算活。失败即关 socket 推 DISCONNECTED，让监督协程
      * 立即重连，而不是继续显示「已连接」。
      */
-    suspend fun probeConnected(): Boolean {
-        val client = sshClient ?: return false
-        if (!isConnected()) return false
+    suspend fun probeConnected(): Boolean = probeMutex.withLock {
+        val client = sshClient ?: return@withLock false
+        if (!isConnected()) return@withLock false
         val generation = connectionGeneration
         val ok = withTimeoutOrNull(SSH_PROBE_TIMEOUT_MS) {
             withContext(Dispatchers.IO) {
@@ -659,7 +689,7 @@ class RemoteSshConnection @Inject constructor(
         } ?: false
         if (ok && sshClient === client && connectionGeneration == generation) {
             lastVerifiedAliveMs = System.nanoTime() / 1_000_000
-            return true
+            return@withLock true
         }
         if (sshClient === client && connectionGeneration == generation) {
             FileLogger.w(TAG, "SSH 探活无回复，判定假连接并断开")
@@ -670,8 +700,12 @@ class RemoteSshConnection @Inject constructor(
                 explicit = false
             )
             runCatching { client.socket?.close() }
+            // 探活失败同步停保活协程，避免它继续往死连接 exec；
+            // 重连成功后 startSandboxKeepalive 会重新拉起。
+            keepaliveJob?.cancel()
+            keepaliveJob = null
         }
-        return false
+        false
     }
 
     /** 验活还新鲜（刚建连/刚探活成功）直接通过，否则真探一次。 */
@@ -827,6 +861,8 @@ class RemoteSshConnection @Inject constructor(
 
     /** 租用一条 SFTP 通道；无空闲通道且已达上限时挂起等待。 */
     internal suspend fun acquireSftp(): SftpLease {
+        // 显式断开后不得用存量 config 偷偷重建 SFTP transport。
+        if (explicitlyDisconnected) throw java.io.IOException("SSH 已显式断开")
         noteBusinessActivity()
         return SftpLease(obtainSftpChannel().client) { releaseSftpChannel(it) }
     }
@@ -866,11 +902,26 @@ class RemoteSshConnection @Inject constructor(
             val decision = sftpPoolLock.withLock { decideAcquire(dead) }
             dead.forEach { channel -> runCatching { channel.client.close() } }
             when (decision) {
-                is AcquireDecision.Reuse -> return decision.channel
+                is AcquireDecision.Reuse -> {
+                    // 判定与返回之间换服：旧通道作废重试，不串服。
+                    if (decision.channel.generation == connectionGeneration &&
+                        decision.channel.transport === sftpSshClient &&
+                        !explicitlyDisconnected) {
+                        return decision.channel
+                    }
+                    invalidateSftpChannel(decision.channel.client)
+                }
                 AcquireDecision.Create -> tryCreateSftpChannel()?.let { return it }
                 is AcquireDecision.Wait -> {
                     try {
-                        decision.deferred.await()?.let { return it }
+                        decision.deferred.await()?.let { handed ->
+                            if (handed.generation == connectionGeneration &&
+                                handed.transport === sftpSshClient &&
+                                !explicitlyDisconnected) {
+                                return handed
+                            }
+                            invalidateSftpChannel(handed.client)
+                        }
                     } catch (e: CancellationException) {
                         // 在池锁内原子处理取消：要么 waiter 仍在队列（未被移交，直接移除），
                         // 要么 releaseSftpChannel 已把 waiter 移除并完成移交——此时取回通道并归还，
@@ -900,7 +951,9 @@ class RemoteSshConnection @Inject constructor(
     private fun decideAcquire(dead: MutableList<SftpChannel>): AcquireDecision {
         while (sftpIdle.isNotEmpty()) {
             val channel = sftpIdle.removeLast()
-            if (isSftpChannelOpen(channel.client)) {
+            // 换服/断开后旧代次或旧 transport 的通道绝不复用（串服）。
+            if (channel.generation == connectionGeneration &&
+                channel.transport === sftpSshClient && isSftpChannelOpen(channel.client)) {
                 channel.lastUsedAt = System.nanoTime() / 1_000_000
                 return AcquireDecision.Reuse(channel)
             }
@@ -918,9 +971,14 @@ class RemoteSshConnection @Inject constructor(
 
     /** 新建一条 channel 并纳入池；创建期间池被清空或上限被调小时返回 null，由调用方重试。 */
     private suspend fun tryCreateSftpChannel(): SftpChannel? {
+        val generationAtStart = connectionGeneration
         val channel = try {
             val transport = ensureSftpTransport()
-            SftpChannel(withContext(Dispatchers.IO) { transport.newSFTPClient() })
+            SftpChannel(
+                withContext(Dispatchers.IO) { transport.newSFTPClient() },
+                generationAtStart,
+                transport
+            )
         } catch (e: Throwable) {
             sftpPoolLock.withLock {
                 sftpCreating--
@@ -930,7 +988,12 @@ class RemoteSshConnection @Inject constructor(
         }
         val accepted = sftpPoolLock.withLock {
             sftpCreating--
-            if (sftpAll.size >= sftpChannelLimit) {
+            // 创建期间换服/断开：旧 transport 的新通道不得进新池。
+            if (channel.generation != connectionGeneration ||
+                channel.transport !== sftpSshClient || explicitlyDisconnected) {
+                sftpWaiters.removeFirstOrNull()?.complete(null)
+                false
+            } else if (sftpAll.size >= sftpChannelLimit) {
                 false
             } else {
                 channel.lastUsedAt = System.nanoTime() / 1_000_000
@@ -951,7 +1014,9 @@ class RemoteSshConnection @Inject constructor(
         var closeAfter = false
         sftpPoolLock.withLock {
             val channel = sftpAll.firstOrNull { it.client === client } ?: return@withLock
-            if (!isSftpChannelOpen(client) || sftpAll.size > sftpChannelLimit) {
+            if (!isSftpChannelOpen(client) || sftpAll.size > sftpChannelLimit ||
+                channel.generation != connectionGeneration ||
+                channel.transport !== sftpSshClient) {
                 sftpAll.remove(channel)
                 sftpWaiters.removeFirstOrNull()?.complete(null)
                 closeAfter = true
@@ -969,6 +1034,7 @@ class RemoteSshConnection @Inject constructor(
 
     /** 取得可用的 SFTP transport，失效时重建；重建会一并清空其上的通道。 */
     private suspend fun ensureSftpTransport(): SSHClient = sftpLock.withLock {
+        if (explicitlyDisconnected) throw java.io.IOException("SSH 已显式断开")
         val cfg = config ?: throw IllegalStateException("SSH 未配置")
         sftpSshClient
             ?.takeIf { it.isConnected && it.isAuthenticated }
@@ -983,6 +1049,12 @@ class RemoteSshConnection @Inject constructor(
             } finally {
                 inFlightSftpClient.set(null)
             }
+        }
+        // 建连期间换服/显式断开：这条 transport 属于旧配置，关闭不用。
+        if (config != cfg || explicitlyDisconnected) {
+            runCatching { client.socket?.close() }
+            runCatching { client.disconnect() }
+            throw java.io.IOException("SSH 配置已切换，SFTP 建连作废")
         }
         sftpSshClient = client
         startSftpSweeper()
@@ -1052,7 +1124,7 @@ class RemoteSshConnection @Inject constructor(
         if (isConnected() && probeIfStale()) return true
         // 已知冷却中直接返回：此前冷却剩余 >0 时整段诊断被跳过、照样
         // 走下面建连，撞暂停网关形成假连接/工作区创建失败循环。
-        if (isInstaBoxHost(cfg.host) && instaBoxKeepalive.cooldownRemainingMs() > 0L) {
+        if (isInstaBoxHost(cfg.host) && instaBoxKeepalive.cooldownRemainingFor(cfg.extractMachineId()) > 0L) {
             _connectionState.value = ConnectionState.FAILED
             return false
         }
@@ -1065,7 +1137,7 @@ class RemoteSshConnection @Inject constructor(
             } catch (e: Exception) {
                 FileLogger.w(TAG, "InstaBox 诊断唤醒失败: ${e.message}")
             }
-            val remaining = instaBoxKeepalive.cooldownRemainingMs()
+            val remaining = instaBoxKeepalive.cooldownRemainingFor(cfg.extractMachineId())
             if (remaining > 0L) {
                 _connectionState.value = ConnectionState.FAILED
                 FileLogger.i(TAG, "InstaBox 沙盒冷却中，${remaining / 1000}s 后自动唤醒重连")
@@ -1081,9 +1153,9 @@ class RemoteSshConnection @Inject constructor(
             if (isConnected() && probeIfStale()) return@withLock true
             _connectionState.value = ConnectionState.CONNECTING
             try {
-                connect(cfg)
-                FileLogger.i(TAG, "SSH 重连成功（前台触发）")
-                true
+                val connected = connect(cfg, respectExplicitDisconnect = true)
+                if (connected) FileLogger.i(TAG, "SSH 重连成功（前台触发）")
+                connected
             } catch (e: CancellationException) {
                 _connectionState.value = ConnectionState.FAILED
                 throw e
@@ -1118,13 +1190,18 @@ class RemoteSshConnection @Inject constructor(
                     if (woke == null) probeIfStale()
                     continue
                 }
-                val cooldownRemaining = instaBoxKeepalive.cooldownRemainingMs()
+                val supervisorCfg = config
+                val cooldownRemaining = if (supervisorCfg != null && isInstaBoxHost(supervisorCfg.host)) {
+                    instaBoxKeepalive.cooldownRemainingFor(supervisorCfg.extractMachineId())
+                } else {
+                    0L
+                }
                 if (config != null && !explicitlyDisconnected && cooldownRemaining > 0L) {
                     // 冷却期不 hammer 重连：睡到截止（分段睡防时钟变化），
                     // 到点唤醒沙盒后立即走正常重连。
                     _connectionState.value = ConnectionState.FAILED
                     delay(cooldownRemaining.coerceAtMost(30_000L))
-                    if (instaBoxKeepalive.cooldownRemainingMs() <= 0L) {
+                    if (instaBoxKeepalive.cooldownRemainingFor(supervisorCfg?.extractMachineId()) <= 0L) {
                         val cfg = config
                         if (cfg != null) {
                             try {
@@ -1139,9 +1216,16 @@ class RemoteSshConnection @Inject constructor(
                     continue
                 }
                 if (config == null || explicitlyDisconnected) {
-                    // 未配置或主动退出：不自动重连，等状态回到 CONNECTED（手动重连或换服后）再恢复监督
+                    // 未配置或主动退出：不自动重连，等手动重连/换服再恢复监督。
+                    // 带超时轮询而非死等 CONNECTED：手动重连失败（FAILED）
+                    // 且显式标记已清时也要恢复自动重连，此前会永久卡住。
                     backoffMs = SSH_RECONNECT_INITIAL_BACKOFF_MS
-                    _connectionState.first { it == ConnectionState.CONNECTED }
+                    withTimeoutOrNull(30_000L) {
+                        _connectionState.first {
+                            it == ConnectionState.CONNECTED ||
+                                (config != null && !explicitlyDisconnected)
+                        }
+                    }
                     continue
                 }
                 // 连接意外断开：立即重连，失败后指数退避

@@ -24,8 +24,14 @@ class BackgroundSettingsRepository @Inject constructor(
 ) {
     companion object {
         const val DEFAULT_ALPHA = 0.15f
-        /** 顶层水印模式下透明度上限：超过会盖住文字影响可读性。 */
-        const val MAX_ALPHA = 0.2f
+        /**
+         * 背景不透明度上限 1：滑块百分比即实际不透明度，100% 为背景图
+         * 完全显示、0% 完全透明。此前上限压到 0.2 且滑块 100% 只等于
+         * 20% 不透明度，与「背景不透明度」字面语义不符，用户拉满也看
+         * 不到完整背景。存量值本就是实际 alpha，视觉不变、只是百分比
+         * 显示回到真实值（旧 75% 显示 = 实际 15%）。
+         */
+        const val MAX_ALPHA = 1f
         /** 最小透明度：0 表示完全透明（背景不可见）。 */
         const val MIN_ALPHA = 0f
 
