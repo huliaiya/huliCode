@@ -22,6 +22,7 @@ import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.tool.toTransportString
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -292,6 +293,9 @@ class StatefulAgentWorkflow @Inject constructor(
                 effects.add(AgentSideEffect.CallLlm)
             }
             is AgentAction.ContinueAfterInterjection -> {
+                // 插话重发同样计入单轮迭代预算：此前不计数，持续插话可把
+                // 单轮拖成无界重发（消息/请求次数无上限，最终 OOM/ANR）。
+                newState = state.copy(iterations = state.iterations + 1)
                 effects.add(AgentSideEffect.CallLlm)
             }
             is AgentAction.InterjectionInterrupted -> {
@@ -346,19 +350,36 @@ class StatefulAgentWorkflow @Inject constructor(
      */
     private suspend fun <T> interruptOnInterjection(
         sessionId: String?,
+        afterSeq: Long,
         block: suspend () -> T
     ): T {
         if (sessionId == null) return block()
         return coroutineScope {
-            val deferred = async { block() }
+            // 结果经独立 outcome 回传，不能直接 await 被取消的 async：
+            // 已取消 Deferred 的 await 必抛 CancellationException，流水线
+            // catch 插话后正常 return 的 InterjectionInterrupted 会被丢弃，
+            // 部分正文不进上下文、迭代不计数、恢复计数不回写，每次插话
+            // 都走无预算的 Continue 重发。outcome 无父 Job，block 在取消后
+            // 收尾 return 时仍可 complete。
+            val outcome = CompletableDeferred<T>()
+            val deferred = async {
+                try {
+                    outcome.complete(block())
+                } catch (error: Throwable) {
+                    outcome.completeExceptionally(error)
+                }
+            }
             val watcher = launch {
-                interjectionQueue.awaitPending(sessionId)
+                interjectionQueue.awaitPendingAfter(sessionId, afterSeq)
                 deferred.cancel(InterjectionInterrupt())
             }
             try {
-                deferred.await()
+                outcome.await()
             } finally {
                 watcher.cancel()
+                // 父协程停止时 outcome.await 抛取消，这里把取消传给 block；
+                // 正常完成时 deferred 已结束，cancel 无副作用。
+                deferred.cancel()
             }
         }
     }
@@ -506,6 +527,10 @@ class StatefulAgentWorkflow @Inject constructor(
                         // 生成阶段插入会打断当前生成随即重发（见 interruptOnInterjection），
                         // 工具阶段插入不打断工具，本批跑完走到这里时同样在此注入。
                         val sid = currentContext.sessionId
+                        // watcher 基线在 peek 前取：已待读的本轮注入，基线之后
+                        // 新入队的才打断本次请求，restore 放回的旧插话不误伤。
+                        val interjectionBaselineSeq =
+                            sid?.let { interjectionQueue.currentSeq() } ?: 0L
                         val pendingInterjections = sid?.let { interjectionQueue.peek(it) }.orEmpty()
                         if (pendingInterjections.isNotEmpty()) {
                             val knownIds = state.messages.mapTo(HashSet()) { message ->
@@ -572,7 +597,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         val sentMessageCount = state.messages.size
                         var lastUsage: AgentEvent.ContextUsage? = null
                         val result = try {
-                            interruptOnInterjection(sid) {
+                            interruptOnInterjection(sid, interjectionBaselineSeq) {
                                 llmPipeline.call(
                             state = state,
                             context = currentContext,
@@ -599,8 +624,12 @@ class StatefulAgentWorkflow @Inject constructor(
                             // 输出并返回 InterjectionInterrupted）：直接带插话重发。
                             // 取消原因在子协程链里可能被包装成普通 CancellationException，
                             // 以「父协程活跃且确有待读插话」兜底判定，用户停止照常传播。
-                            val byInterjection = interrupted is InterjectionInterrupt ||
-                                (sid != null && interjectionQueue.pendingCount(sid) > 0)
+                            // 只认确切的插话取消原因（含包装链）：此前以
+                            // pendingCount>0 兜底会把恰逢插话入队的 provider
+                            // 超时误判为插话，吞掉超时绕过重试上限无界重发。
+                            val byInterjection = generateSequence<Throwable>(interrupted) {
+                                it.cause
+                            }.any { it is InterjectionInterrupt }
                             if (!currentCoroutineContext().isActive || !byInterjection) {
                                 throw interrupted
                             }

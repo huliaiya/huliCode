@@ -162,6 +162,8 @@ class LlmRequestPipeline @Inject constructor(
         const val MAX_OVERFLOW_RECOVERIES = 3
         /** 等收集方落库完成信号的上限；正常落库远快于此，超时说明收集方漏完成。 */
         const val PERSISTED_AWAIT_TIMEOUT_MS = 30_000L
+        /** 插话部分输出发送上限：缓冲满/收集方卡住时不无界挂死整轮。 */
+        const val PARTIAL_EMIT_TIMEOUT_MS = 5_000L
     }
 
     suspend fun call(
@@ -478,6 +480,9 @@ class LlmRequestPipeline @Inject constructor(
         var nextAction: AgentAction? = null
         var messageUsageForEvent: ContextTokenEstimator.TokenUsageResolution? = null
         var messageUsageStatus: String? = null
+        // 提交点：最终 AssistantText 已发出后插话只入队等下一次请求注入，
+        // 不得再发同 id 部分消息覆盖已落库的 toolCalls/签名/附件。
+        var finalAssistantEmitted = false
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
@@ -1163,6 +1168,7 @@ class LlmRequestPipeline @Inject constructor(
                             generationWindowMillis = stream.generationWindowMillis(callDurationMillis)
                         )
                     )
+                    finalAssistantEmitted = true
                     // 收集方漏完成信号时不能永久卡死整轮：超时后继续，
                     // 落库保序由收集方正常完成信号保证，超时仅作防死锁兜底。
                     withTimeoutOrNull(PERSISTED_AWAIT_TIMEOUT_MS) { persisted.await() }
@@ -1197,11 +1203,37 @@ class LlmRequestPipeline @Inject constructor(
             ]?.parent?.isActive ?: true
             if (!parentActive) throw interrupted
             callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            if (finalAssistantEmitted) {
+                // 流已完成、最终消息（含 toolCalls）已发出，插话恰在等落库
+                // 确认时到达：按正常响应收尾，工具照常执行，插话留在队列
+                // 由下一次 CallLlm 注入。此前无条件再发同 id 部分消息，
+                // 覆盖落库的 toolCalls/签名/附件并整段重生成。
+                val final = stream.finalResponse
+                nextAction = nextAction ?: if (final != null) {
+                    AgentAction.LlmResponse(
+                        if (stream.reasoning.isNotEmpty()) {
+                            final.copy(reasoning = stream.reasoning.toString())
+                        } else {
+                            final
+                        },
+                        messageId = responseMessageId
+                    )
+                } else {
+                    AgentAction.InterjectionInterrupted(
+                        stream.text.toString(),
+                        stream.reasoning.toString(),
+                        responseMessageId
+                    )
+                }
+            } else {
             callError = "interjection_interrupt"
             // 已取消协程里挂起发送/等落库会立刻抛 CancellationException，
-            // 部分输出落库须在 NonCancellable 里完成。
+            // 部分输出落库须在 NonCancellable 里完成；但发送必须有界：
+            // channel 缓冲满时无界挂起会让停止也停不掉（NonCancellable
+            // 不响应父取消）卡死到 ANR，通道已关闭时抛错还会逃逸。
+            // 超时/关闭只丢这条部分气泡，部分正文仍经 nextAction 进上下文。
             val (partial, reasoning) = withContext(NonCancellable) {
-            stream.flush()
+            runCatching { stream.flush() }
             val partial = stream.text.toString()
             val reasoning = stream.reasoning.toString()
             if (partial.isNotBlank() || reasoning.isNotBlank()) {
@@ -1220,22 +1252,27 @@ class LlmRequestPipeline @Inject constructor(
                 messageUsageStatus = "cancelled"
                 // 不等落库确认就重发：事件已入 channel，收集方按序落库保序，
                 // 本轮上下文走内存 state 不读库；等 persisted 只推迟首字节。
-                sendEvent(
-                    AgentEvent.AssistantText(
-                        content = partial,
-                        toolCalls = emptyList(),
-                        reasoning = reasoning,
-                        inputTokens = messageUsage.inputTokens,
-                        outputTokens = messageUsage.outputTokens,
-                        messageId = responseMessageId,
-                        persisted = CompletableDeferred(),
-                        ttfbMillis = stream.ttfbElapsed?.toInt()
-                    )
-                )
+                runCatching {
+                    withTimeoutOrNull(PARTIAL_EMIT_TIMEOUT_MS) {
+                        sendEvent(
+                            AgentEvent.AssistantText(
+                                content = partial,
+                                toolCalls = emptyList(),
+                                reasoning = reasoning,
+                                inputTokens = messageUsage.inputTokens,
+                                outputTokens = messageUsage.outputTokens,
+                                messageId = responseMessageId,
+                                persisted = CompletableDeferred(),
+                                ttfbMillis = stream.ttfbElapsed?.toInt()
+                            )
+                        )
+                    }
+                }
             }
             partial to reasoning
             }
             nextAction = AgentAction.InterjectionInterrupted(partial, reasoning, responseMessageId)
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
@@ -1491,6 +1528,10 @@ class LlmRequestPipeline @Inject constructor(
         val outputToolCalls = usage?.toolCalls.orEmpty()
         val status = when {
             callCompleted -> "success"
+            // 插话打断是取消不是错误：与 catch 里已算好的 cancelled usage
+            // 同口径复用，此前算成 error 导致 finally 对全部历史全量重估，
+            // 长上下文插话瞬间内存/CPU 峰值叠加易 OOM 闪退。
+            callError == "interjection_interrupt" -> "cancelled"
             callError != null -> "error"
             else -> "cancelled"
         }

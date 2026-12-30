@@ -184,6 +184,19 @@ class InterjectionQueue @Inject constructor() {
         version.first { pendingCount(sessionId) > 0 }
     }
 
+    /** 当前最大已分配序号：CallLlm 在 peek/ack 前取作 watcher 基线。 */
+    fun currentSeq(): Long = seqGenerator.get()
+
+    /**
+     * 只等基线之后新入队的插话。已 peek/ack 的、以及 claim 失败被 restore
+     * 放回的旧插话 seq 都不大于基线，不会误打断刚启动的请求（此前
+     * restore 递增 version 会唤醒正在运行的 watcher 取消无关请求）；
+     * 它们在下一次 CallLlm 的 peek 时照常注入。
+     */
+    suspend fun awaitPendingAfter(sessionId: String, afterSeq: Long) {
+        version.first { peek(sessionId).any { it.seq > afterSeq } }
+    }
+
     /**
      * 原子认领待补发插话（运行已结束、无下一次模型请求可注入时由运行器补发一轮）。
      * 认领即移除，避免补发轮次的首次模型请求又 peek 到同一批重复注入；
