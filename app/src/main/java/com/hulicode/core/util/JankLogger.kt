@@ -43,6 +43,8 @@ object JankLogger {
     /** 主线程心跳超过该时长未执行，判定被堵并抓栈。 */
     private const val MAIN_BLOCK_MS = 1_500L
     private const val MIN_RECORD_INTERVAL_MS = 2_000L
+    private const val FRAME_BURST_MS = 500L
+    private const val FRAME_BURST_PAUSE_MS = 1_500L
 
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "jank-logger").apply { isDaemon = true }
@@ -63,11 +65,20 @@ object JankLogger {
     @Volatile
     private var blockReportedForBeat = 0L
     private val lastRecordMsAtomic = java.util.concurrent.atomic.AtomicLong(0L)
+    /** 节流窗口内被合并掉的卡顿次数，下次落盘时附带，避免低估持续卡顿。 */
+    private val suppressedCount = java.util.concurrent.atomic.AtomicInteger(0)
     private var watchdogThread: Thread? = null
 
+    // 帧采样改为突发式：连续采样 [FRAME_BURST_MS] 后暂停
+    // [FRAME_BURST_PAUSE_MS]。此前每帧无条件 repost，前台常驻时
+    // Choreographer 以 60~120Hz 持续唤醒主线程，卡顿监测本身
+    // 就在耗电抢帧；突发采样仍能抓持续卡顿，长阻塞由看门狗兜底。
+    private var burstStartNanos = 0L
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!running.get()) return
+            if (burstStartNanos == 0L) burstStartNanos = frameTimeNanos
             val last = lastFrameNanos
             lastFrameNanos = frameTimeNanos
             if (last != 0L) {
@@ -76,7 +87,15 @@ object JankLogger {
                     record("FRAME_JANK frameMs=$deltaMs")
                 }
             }
-            Choreographer.getInstance().postFrameCallback(this)
+            if (frameTimeNanos - burstStartNanos >= FRAME_BURST_MS * 1_000_000L) {
+                burstStartNanos = 0L
+                lastFrameNanos = 0L
+                mainHandler.postDelayed({
+                    if (running.get()) Choreographer.getInstance().postFrameCallback(this)
+                }, FRAME_BURST_PAUSE_MS)
+            } else {
+                Choreographer.getInstance().postFrameCallback(this)
+            }
         }
     }
 
@@ -94,6 +113,7 @@ object JankLogger {
         if (logDir == null) return
         if (!running.compareAndSet(false, true)) return
         lastFrameNanos = 0L
+        burstStartNanos = 0L
         lastHeartbeatMs = System.currentTimeMillis()
         blockReportedForBeat = 0L
         Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -107,7 +127,9 @@ object JankLogger {
     fun stop() {
         if (!running.compareAndSet(true, false)) return
         Choreographer.getInstance().removeFrameCallback(frameCallback)
+        mainHandler.removeCallbacksAndMessages(null)
         lastFrameNanos = 0L
+        burstStartNanos = 0L
         watchdogThread?.interrupt()
         watchdogThread = null
     }
@@ -146,7 +168,10 @@ object JankLogger {
             // 原子节流：帧回调（主线程）与看门狗线程并发 record 时不重复记。
             while (true) {
                 val last = lastRecordMsAtomic.get()
-                if (nowMs - last < MIN_RECORD_INTERVAL_MS) return
+                if (nowMs - last < MIN_RECORD_INTERVAL_MS) {
+                    suppressedCount.incrementAndGet()
+                    return
+                }
                 if (lastRecordMsAtomic.compareAndSet(last, nowMs)) break
             }
         } else {
@@ -157,8 +182,10 @@ object JankLogger {
             val runtime = Runtime.getRuntime()
             val heapMb = (runtime.totalMemory() - runtime.freeMemory()) / 1024 / 1024
             val maxMb = runtime.maxMemory() / 1024 / 1024
+            val suppressed = suppressedCount.getAndSet(0)
+            val suppressedNote = if (suppressed > 0) " suppressed=$suppressed" else ""
             val line = "${timestampFormat.format(java.time.Instant.ofEpochMilli(nowMs))} WARN [Jank] " +
-                "${LogRedactor.redact(message)} heap=${heapMb}/${maxMb}MB\n"
+                "${LogRedactor.redact(message)}$suppressedNote heap=${heapMb}/${maxMb}MB\n"
             runCatching {
                 val file = File(dir, "jank-${fileNameFormat.format(java.time.Instant.ofEpochMilli(nowMs))}.txt")
                 if (file.length() > MAX_FILE_BYTES) {

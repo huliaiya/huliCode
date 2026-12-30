@@ -151,12 +151,23 @@ internal fun SettingsContainerGroupBody(
                         val context = exportContext
                         logViewer.prepareShareAllLogs(
                             onReady = { intent ->
-                                context.startActivity(
-                                    Intent.createChooser(intent, context.getString(R.string.log_share_chooser))
-                                )
+                                // chooser 本身也要带读授权标志，且启动失败
+                                // （无可用接收应用等）要提示而不是静默/崩溃。
+                                runCatching {
+                                    val chooser = Intent.createChooser(
+                                        intent, context.getString(R.string.log_share_chooser)
+                                    ).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    context.startActivity(chooser)
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.log_share_failed, it.message ?: ""),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
                             },
                             onError = { msg ->
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
                         )
                     }

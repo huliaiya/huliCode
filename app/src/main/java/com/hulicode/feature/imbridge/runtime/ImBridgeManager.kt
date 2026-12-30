@@ -94,6 +94,7 @@ import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -163,6 +164,8 @@ class ImBridgeManager @Inject constructor(
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
     private val botQrLogins = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
+    /** 每账号入站处理并发计数：平台洪泛/重复回调时有界丢弃，不无界堆协程吃内存。 */
+    private val inboundInFlight = ConcurrentHashMap<String, AtomicInteger>()
     private val replyLocks = ConcurrentHashMap<String, Mutex>()
     private val groupRunJobs = ConcurrentHashMap<String, Job>()
     private val replyCountByMsg = ConcurrentHashMap<String, Int>()
@@ -288,7 +291,7 @@ class ImBridgeManager @Inject constructor(
         }
         val errors = views.mapNotNull { view -> view.runtime.error.takeIf { it.isNotBlank() } }.distinct()
         val pending = listOf(pendingTool, pendingQuestion, pendingPlan).count { it != null }
-        _snapshot.value = ImBridgeSnapshot(
+        val next = ImBridgeSnapshot(
             status = overallStatus(),
             error = errors.joinToString("；"),
             accounts = views,
@@ -297,6 +300,8 @@ class ImBridgeManager @Inject constructor(
             typingHint = config.typingHint,
             pendingApprovals = pending
         )
+        // 内容未变不重发：通道状态回调再频繁也不能靠新对象高频触发全 UI 重组。
+        if (_snapshot.value != next) _snapshot.value = next
     }
 
     // ── 账号管理 ──────────────────────────────────────────────────────────
@@ -368,8 +373,12 @@ class ImBridgeManager @Inject constructor(
 
     suspend fun removeAccount(accountId: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
-        stopAccount(accountId)
-        cancelLogin(accountId)
+        // 与启停同一把账号锁串行：删除时若有连接正在排队/进行，必须等它停干净，
+        // 不能删完账号通道又被拉起来（此前删企微机器人还要重启才流畅）。
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock {
+            stopAccount(accountId)
+            cancelLogin(accountId)
+        }
         store.clearWeixinCredential(accountId)
         store.clearWecomCredential(accountId)
         store.saveTelegramToken(accountId, "")
@@ -414,7 +423,11 @@ class ImBridgeManager @Inject constructor(
                 if (it.id == accountId) it.copy(enabled = false) else it
             })
         }
-        stopAccount(accountId)
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock {
+            stopAccount(accountId)
+            // 禁用也要停扫码登录：否则扫码完成会把已禁用账号重新启用并连接。
+            cancelLogin(accountId)
+        }
         updateRuntime(accountId) { it.copy(status = AccountStatus.IDLE, error = "", running = false, connected = false) }
         return true to "已断开"
     }
@@ -426,7 +439,10 @@ class ImBridgeManager @Inject constructor(
     }
 
     suspend fun disconnectAccount(accountId: String) {
-        stopAccount(accountId)
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock {
+            stopAccount(accountId)
+            cancelLogin(accountId)
+        }
         updateRuntime(accountId) { it.copy(status = AccountStatus.STOPPED, connected = false, running = false) }
     }
 
@@ -459,8 +475,10 @@ class ImBridgeManager @Inject constructor(
 
     suspend fun logoutAccount(accountId: String): Pair<Boolean, String> {
         val account = config.accounts.firstOrNull { it.id == accountId } ?: return false to "账号不存在"
-        stopAccount(accountId)
-        cancelLogin(accountId)
+        accountActionMutex.getOrPut(accountId) { Mutex() }.withLock {
+            stopAccount(accountId)
+            cancelLogin(accountId)
+        }
         when (account.kind) {
             ChannelKind.WEIXIN -> store.clearWeixinCredential(accountId)
             ChannelKind.WECOM -> store.clearWecomCredential(accountId)
@@ -751,6 +769,9 @@ class ImBridgeManager @Inject constructor(
             launchInbound(account.id, message)
         }
         wecomBotChannels[account.id] = channel
+        updateRuntime(account.id) {
+            it.copy(status = AccountStatus.CONNECTING, error = "", running = true, connected = false, hasCredential = true)
+        }
         channel.start()
         return StartResult(true, "正在连接「${account.label}」")
     }
@@ -875,16 +896,27 @@ class ImBridgeManager @Inject constructor(
             "stopped" -> AccountStatus.STOPPED
             else -> AccountStatus.IDLE
         }
-        updateRuntime(accountId) { old ->
-            old.copy(
-                status = status,
-                error = if (status == AccountStatus.ERROR || state == "disconnected" || state == "idle") detail.orEmpty() else "",
-                connected = state == "connected",
-                running = channel != null && state != "stopped" && state != "idle",
-                connectedAt = if (state == "connected" && old.connectedAt == 0L) System.currentTimeMillis() else old.connectedAt,
-                botId = if (qq != null) qq.selfId else old.botId,
-                botName = if (qq != null) qq.botName else old.botName
-            )
+        val error = if (status == AccountStatus.ERROR || state == "disconnected" || state == "idle") detail.orEmpty() else ""
+        val connected = state == "connected"
+        val running = channel != null && state != "stopped" && state != "idle"
+        val old = runtimeOf(accountId)
+        // 相同状态不重复落 runtime/publish：重连抖动时状态回调不能高频刷 UI。
+        val unchanged = old.status == status && old.error == error &&
+            old.connected == connected && old.running == running &&
+            (qq == null || (old.botId == qq.selfId && old.botName == qq.botName)) &&
+            !(connected && old.connectedAt == 0L)
+        if (!unchanged) {
+            updateRuntime(accountId) { current ->
+                current.copy(
+                    status = status,
+                    error = error,
+                    connected = connected,
+                    running = running,
+                    connectedAt = if (connected && current.connectedAt == 0L) System.currentTimeMillis() else current.connectedAt,
+                    botId = if (qq != null) qq.selfId else current.botId,
+                    botName = if (qq != null) qq.botName else current.botName
+                )
+            }
         }
         if (state == "connected" && qq != null && qq.botName.isNotBlank()) {
             val name = qq.botName
@@ -1293,6 +1325,12 @@ class ImBridgeManager @Inject constructor(
     // ── 入站消息处理 ──────────────────────────────────────────────────────
 
     private fun launchInbound(accountId: String, message: IncomingMessage) {
+        val inFlight = inboundInFlight.getOrPut(accountId) { AtomicInteger(0) }
+        if (inFlight.incrementAndGet() > MAX_INBOUND_IN_FLIGHT) {
+            // 超限直接丢弃且不写日志：洪泛时日志刷盘本身也会拖卡全应用。
+            inFlight.decrementAndGet()
+            return
+        }
         scope.launch {
             try {
                 handleInboundMessage(accountId, message)
@@ -1305,6 +1343,8 @@ class ImBridgeManager @Inject constructor(
                         it.copy(error = (e.message ?: "处理消息失败").take(300))
                     }
                 }
+            } finally {
+                inFlight.decrementAndGet()
             }
         }
     }
@@ -3106,6 +3146,8 @@ class ImBridgeManager @Inject constructor(
 
     private companion object {
         const val TAG = "ImBridgeManager"
+        /** 单账号同时处理的入站消息上限，超出丢弃防洪泛堆积。 */
+        const val MAX_INBOUND_IN_FLIGHT = 64
         const val MAX_BRIDGE_ATTACHMENTS = 10
         const val TRACE_MAX_CHARS = 3500
         const val GROUP_TARGET_PREFIX = "group:"

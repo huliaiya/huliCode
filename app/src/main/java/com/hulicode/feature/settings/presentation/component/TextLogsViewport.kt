@@ -82,8 +82,10 @@ import compose.icons.feathericons.Cpu
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.MessageSquare
 import compose.icons.feathericons.Tag
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 文本型日志视口（应用日志 & 崩溃追踪共用）。 */
 @Composable
@@ -137,9 +139,16 @@ internal fun TextLogsViewport(
     var expandedStacks by remember(state.selectedFileName, state.source) { mutableStateOf(setOf<Int>()) }
     var followLatest by remember(state.source) { mutableStateOf(isAppSource) }
 
-    val matchIndices = remember(entries, query, searchMode) {
-        if (query.isBlank() || searchMode != LogSearchMode.FIND) emptyList()
-        else entries.indices.filter { entries[it].raw.contains(query, ignoreCase = true) }
+    // 定位匹配在后台线程算：条目多时主线程逐条 contains 会卡输入。
+    var matchIndices by remember { mutableStateOf<List<Int>>(emptyList()) }
+    LaunchedEffect(entries, query, searchMode) {
+        matchIndices = if (query.isBlank() || searchMode != LogSearchMode.FIND) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                entries.indices.filter { entries[it].raw.contains(query, ignoreCase = true) }
+            }
+        }
     }
     var activeMatchPos by remember(matchIndices) {
         mutableIntStateOf((matchIndices.size - 1).coerceAtLeast(0))
@@ -156,7 +165,8 @@ internal fun TextLogsViewport(
     LaunchedEffect(followLatest, isAppSource, state.selectedFileName, state.filterServerName, state.filterTag, state.levelFilter) {
         if (followLatest && isAppSource) {
             while (true) {
-                delay(3000)
+                // 5 秒一刷：3 秒全量重读+重解析在日志活跃时持续抢主线程。
+                delay(5000)
                 onRefresh()
             }
         }
@@ -280,7 +290,11 @@ internal fun TextLogsViewport(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = Spacing.xs, bottom = 76.dp)
             ) {
-                itemsIndexed(entries) { index, entry ->
+                itemsIndexed(
+                    entries,
+                    key = { _, entry -> entry.id to entry.firstLineRaw.hashCode() },
+                    contentType = { _, _ -> "log-entry" }
+                ) { index, entry ->
                     if (index > 0) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
@@ -289,8 +303,10 @@ internal fun TextLogsViewport(
                         )
                     }
                     // 若搜索命中了堆栈内容，自动展开方便定位，否则由用户点开
-                    val stackMatched = query.isNotBlank() && entry.stackLines.any {
-                        it.contains(query, ignoreCase = true)
+                    val stackMatched = remember(entry.id, query) {
+                        query.isNotBlank() && entry.stackLines.any {
+                            it.contains(query, ignoreCase = true)
+                        }
                     }
                     val stackExpanded = (entry.id in expandedStacks) || stackMatched
                     GroupedLogItemView(

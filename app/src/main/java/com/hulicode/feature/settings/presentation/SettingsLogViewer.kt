@@ -118,13 +118,16 @@ internal class SettingsLogViewer(
             filterTag = current.filterTag,
             levelFilter = current.levelFilter,
             preferredFileName = current.selectedFileName,
+            // 上限封顶：无上限累积后每次刷新/搜索都要在主线程处理数万行。
             maxVisibleLines = if (current.source == LogSourceTab.APP || current.source == LogSourceTab.JANK) {
-                current.maxVisibleLines + LogViewerUiState.LOG_LINES_PAGE_STEP
+                (current.maxVisibleLines + LogViewerUiState.LOG_LINES_PAGE_STEP)
+                    .coerceAtMost(LogViewerUiState.MAX_VISIBLE_LINES)
             } else {
                 current.maxVisibleLines
             },
             maxVisibleAiBlocks = if (current.source == LogSourceTab.AI) {
-                current.maxVisibleAiBlocks + LogViewerUiState.AI_BLOCKS_PAGE_STEP
+                (current.maxVisibleAiBlocks + LogViewerUiState.AI_BLOCKS_PAGE_STEP)
+                    .coerceAtMost(LogViewerUiState.MAX_VISIBLE_AI_BLOCKS)
             } else {
                 current.maxVisibleAiBlocks
             },
@@ -213,6 +216,35 @@ internal class SettingsLogViewer(
         }
     }
 
+    /**
+     * 分享打包统一入口：置 exporting 让按钮转圈禁用，重复点击直接提示
+     * 而不是再并发打包一份（此前打包数十秒无任何反馈，连点多份并发
+     * 脱敏+压缩互相拖慢，看起来就是「一键导出没用」）。
+     */
+    private fun launchSharePacking(
+        onReady: (Intent) -> Unit,
+        onError: (String) -> Unit,
+        build: () -> Intent
+    ) {
+        if (_logViewerState.value.exporting) {
+            onError(context.getString(R.string.log_export_in_progress))
+            return
+        }
+        _logViewerState.update { it.copy(exporting = true) }
+        scope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) { runCatching { build() } }
+            } finally {
+                _logViewerState.update { it.copy(exporting = false) }
+            }
+            result.onSuccess(onReady)
+                .onFailure {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    onError(context.getString(R.string.log_share_failed, it.message ?: it.javaClass.simpleName))
+                }
+        }
+    }
+
     fun prepareShareCurrentLog(
         onReady: (Intent) -> Unit,
         onError: (String) -> Unit
@@ -223,24 +255,18 @@ internal class SettingsLogViewer(
             onError(context.getString(R.string.settings_log_no_files))
             return
         }
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val file = when (current.source) {
-                        LogSourceTab.APP -> FileLogger.listLogFiles().firstOrNull { it.name == fileName }
-                        LogSourceTab.AI -> AILogger.listLogFiles().firstOrNull { it.name == fileName }
-                        LogSourceTab.CRASH -> FileLogger.listCrashTraceFiles().firstOrNull { it.name == fileName }
-                        LogSourceTab.JANK -> JankLogger.listLogFiles().firstOrNull { it.name == fileName }
-                    } ?: error(context.getString(R.string.settings_log_no_files))
-                    LogViewerHelper.buildShareSingleFileIntent(
-                        context = context,
-                        file = file,
-                        isCrashPb = current.source == LogSourceTab.CRASH && file.name.endsWith(".pb", ignoreCase = true)
-                    )
-                }
-            }
-            result.onSuccess(onReady)
-                .onFailure { onError(context.getString(R.string.log_share_failed, it.message ?: "")) }
+        launchSharePacking(onReady, onError) {
+            val file = when (current.source) {
+                LogSourceTab.APP -> FileLogger.listLogFiles().firstOrNull { it.name == fileName }
+                LogSourceTab.AI -> AILogger.listLogFiles().firstOrNull { it.name == fileName }
+                LogSourceTab.CRASH -> FileLogger.listCrashTraceFiles().firstOrNull { it.name == fileName }
+                LogSourceTab.JANK -> JankLogger.listLogFiles().firstOrNull { it.name == fileName }
+            } ?: error(context.getString(R.string.settings_log_no_files))
+            LogViewerHelper.buildShareSingleFileIntent(
+                context = context,
+                file = file,
+                isCrashPb = current.source == LogSourceTab.CRASH && file.name.endsWith(".pb", ignoreCase = true)
+            )
         }
     }
 
@@ -248,15 +274,9 @@ internal class SettingsLogViewer(
         onReady: (Intent) -> Unit,
         onError: (String) -> Unit
     ) {
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    LogViewerHelper.buildShareAllZipIntent(context)
-                        ?: error(context.getString(R.string.settings_log_no_files))
-                }
-            }
-            result.onSuccess(onReady)
-                .onFailure { onError(context.getString(R.string.log_share_failed, it.message ?: "")) }
+        launchSharePacking(onReady, onError) {
+            LogViewerHelper.buildShareAllZipIntent(context)
+                ?: error(context.getString(R.string.settings_log_no_files))
         }
     }
 
@@ -323,7 +343,8 @@ internal class SettingsLogViewer(
                 }
             }
             if (state != null) {
-                _logViewerState.value = state
+                // 保留 exporting：刷新换入新状态时不能把打包中标记清掉。
+                _logViewerState.value = state.copy(exporting = _logViewerState.value.exporting)
             }
         }
     }

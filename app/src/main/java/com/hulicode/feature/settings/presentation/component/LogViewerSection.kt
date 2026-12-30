@@ -19,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,9 @@ import compose.icons.feathericons.Cpu
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.X
 import com.hulicode.core.ui.ModelSearchField
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.hulicode.core.ui.settingsPageBackground
 import androidx.compose.foundation.layout.imePadding
 
@@ -88,44 +92,94 @@ internal fun LogViewerSection(
         }
     }
 
-    val groupedEntries = remember(state.content, state.source) {
-        if (state.source == LogSourceTab.AI) emptyList()
-        else parseGroupedLogEntries(state.content)
+    // 搜索防抖：此前每个按键都在主线程对全部条目做 contains 过滤 +
+    // 重建复制载荷，日志越多打字越卡。输入框显示原始 query，
+    // 过滤/高亮/复制统一用防抖后的 debouncedQuery。
+    var debouncedQuery by remember { mutableStateOf("") }
+    LaunchedEffect(query) {
+        if (query.isEmpty()) {
+            debouncedQuery = ""
+        } else {
+            delay(250)
+            debouncedQuery = query
+        }
     }
 
-    val filteredEntries = remember(groupedEntries, query, searchMode, state.source) {
-        if (state.source == LogSourceTab.AI) emptyList()
-        else if (query.isBlank() || searchMode == LogSearchMode.FIND) groupedEntries
-        else groupedEntries.filter { it.raw.contains(query, ignoreCase = true) }
+    // 解析与过滤移出主线程：此前 remember 在组合（主线程）里解析整段
+    // 日志（崩溃文本可达 2MB、跟随刷新每几秒重来一遍），是日志页
+    // 打开/刷新卡顿的主因。解析期间保留上一份结果不闪空。
+    var groupedEntries by remember { mutableStateOf<List<GroupedLogEntry>>(emptyList()) }
+    LaunchedEffect(state.content, state.source) {
+        groupedEntries = if (state.source == LogSourceTab.AI) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) { parseGroupedLogEntries(state.content) }
+        }
     }
 
-    val filteredAiBlocks = remember(state.aiBlocks, query, aiErrorsOnly, state.source) {
+    var filteredEntries by remember { mutableStateOf<List<GroupedLogEntry>>(emptyList()) }
+    LaunchedEffect(groupedEntries, debouncedQuery, searchMode, state.source) {
+        filteredEntries = when {
+            state.source == LogSourceTab.AI -> emptyList()
+            debouncedQuery.isBlank() || searchMode == LogSearchMode.FIND -> groupedEntries
+            else -> withContext(Dispatchers.Default) {
+                groupedEntries.filter { it.raw.contains(debouncedQuery, ignoreCase = true) }
+            }
+        }
+    }
+
+    val filteredAiBlocks = remember(state.aiBlocks, debouncedQuery, aiErrorsOnly, state.source) {
         if (state.source != LogSourceTab.AI) emptyList()
         else state.aiBlocks.filter { block ->
             val passErr = !aiErrorsOnly || block.isError
-            val passQuery = query.isBlank() ||
-                block.providerModel.contains(query, ignoreCase = true) ||
-                block.methodUrl.contains(query, ignoreCase = true) ||
-                "#${block.seq}".contains(query, ignoreCase = true)
+            val passQuery = debouncedQuery.isBlank() ||
+                block.providerModel.contains(debouncedQuery, ignoreCase = true) ||
+                block.methodUrl.contains(debouncedQuery, ignoreCase = true) ||
+                "#${block.seq}".contains(debouncedQuery, ignoreCase = true)
             passErr && passQuery
         }
     }
 
-    val copyPayload = remember(state.source, filteredEntries, filteredAiBlocks, state.aiBlockDetails, query) {
+    // 复制载荷封顶构建：此前每次重组把全部条目（AI 详情单条可达
+    // 4MB）join 成一整串驻留内存，复制超大文本还会卡剪贴板。
+    // 超过上限只带前段并注明，完整内容走一键导出。
+    val copyTruncatedNotice = stringResource(R.string.log_copy_truncated)
+    val copyPayload = remember(
+        state.source, filteredEntries, filteredAiBlocks, state.aiBlockDetails, debouncedQuery, copyTruncatedNotice
+    ) {
+        val capChars = 200_000
+        val sb = StringBuilder()
+        fun appendCapped(text: String, separator: String): Boolean {
+            if (sb.isNotEmpty()) sb.append(separator)
+            val room = capChars - sb.length
+            if (room <= 0) return false
+            if (text.length <= room) {
+                sb.append(text)
+                return true
+            }
+            sb.append(text, 0, room)
+            return false
+        }
+        var complete = true
         when (state.source) {
-            LogSourceTab.AI -> filteredAiBlocks.joinToString("\n\n") { block ->
-                state.aiBlockDetails[block.id]?.rawText
-                    ?: "#${block.seq} [${block.providerModel}] ${block.requestTime} ${block.methodUrl}"
+            LogSourceTab.AI -> {
+                for (block in filteredAiBlocks) {
+                    val text = state.aiBlockDetails[block.id]?.rawText
+                        ?: "#${block.seq} [${block.providerModel}] ${block.requestTime} ${block.methodUrl}"
+                    if (!appendCapped(text, "\n\n")) { complete = false; break }
+                }
             }
             LogSourceTab.APP, LogSourceTab.CRASH, LogSourceTab.JANK -> {
-                val linesToCopy = if (query.isNotBlank() && searchMode == LogSearchMode.FIND) {
-                    filteredEntries.filter { it.raw.contains(query, ignoreCase = true) }
-                } else {
-                    filteredEntries
+                for (entry in filteredEntries) {
+                    if (debouncedQuery.isNotBlank() && searchMode == LogSearchMode.FIND &&
+                        !entry.raw.contains(debouncedQuery, ignoreCase = true)
+                    ) continue
+                    if (!appendCapped(entry.raw, "\n")) { complete = false; break }
                 }
-                linesToCopy.joinToString("\n") { it.raw }
             }
         }
+        if (!complete) sb.append("\n").append(copyTruncatedNotice)
+        sb.toString()
     }
 
     val selectedFileItem = remember(state.files, state.selectedFileName) {
@@ -246,22 +300,33 @@ internal fun LogViewerSection(
                 // 一键导出全部诊断日志（应用/AI 请求/崩溃/卡顿打包 zip 分享），不用进顶栏菜单。
                 Surface(
                     onClick = onExportAll,
+                    enabled = !state.exporting,
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (state.exporting) 0.06f else 0.12f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            FeatherIcons.Download,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        if (state.exporting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                FeatherIcons.Download,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Text(
-                            text = stringResource(R.string.log_export_all),
+                            text = stringResource(
+                                if (state.exporting) R.string.log_exporting else R.string.log_export_all
+                            ),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -299,14 +364,23 @@ internal fun LogViewerSection(
                         )
                     }
 
+                    // 后台解析未完成时转圈，避免闪一下「暂无日志」。
+                    state.source != LogSourceTab.AI && state.content.isNotBlank() &&
+                        groupedEntries.isEmpty() -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                    }
+
                     state.source == LogSourceTab.AI -> AiLogsViewport(
                         currentLevel = current,
                         onOpenLevelSheet = onOpenLevelSheet,
                         state = state,
                         blocks = filteredAiBlocks,
                         listState = aiListState,
-                        query = query,
-                        filterActive = query.isNotBlank() || aiErrorsOnly,
+                        query = debouncedQuery,
+                        filterActive = debouncedQuery.isNotBlank() || aiErrorsOnly,
                         onLoadEarlier = onLoadEarlier,
                         onLoadDetail = onLoadAiDetail
                     )
@@ -315,7 +389,7 @@ internal fun LogViewerSection(
                         state = state,
                         entries = filteredEntries,
                         listState = textListState,
-                        query = query,
+                        query = debouncedQuery,
                         searchMode = searchMode,
                         wrapLines = wrapLines,
                         onToggleWrap = { wrapLines = !wrapLines },

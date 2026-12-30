@@ -845,6 +845,9 @@
     <string name="log_source_crash">崩溃追踪</string>
     <string name="log_source_jank">卡顿日志</string>
     <string name="log_export_all">一键导出</string>
+    <string name="log_exporting">导出中…</string>
+    <string name="log_export_in_progress">正在导出，请稍候</string>
+    <string name="log_copy_truncated">…（内容过长已截断，完整日志请用一键导出）</string>
     <string name="log_jank_empty">暂无卡顿记录（帧间隔超 120ms 或主线程堵超 1.5 秒会自动记录）</string>
     <string name="log_filter_all">全部</string>
     <string name="log_filter_error">Error</string>

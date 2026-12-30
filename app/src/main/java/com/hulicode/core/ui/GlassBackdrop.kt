@@ -250,12 +250,21 @@ fun Modifier.globalCardSurface(
             .background(
                 (if (tintColor != null) MaterialTheme.colorScheme.secondaryContainer
                 else MaterialTheme.colorScheme.surfaceContainer).copy(
-                    // 卡片透明度滑块在 MIUI 下此前完全不生效；钳 0.88 下限
-                    // 保纯色面可读，只让滑块低档时微微透出页面底。
-                    // 卡片透明度滑杆在 MIUI 下也要整段有效：此前
-                    // 0.88+0.12*alpha 只在 0.92~1 间动，几乎看不出。
-                    alpha = (0.70f + 0.30f *
-                        com.hulicode.core.theme.LocalCardAlpha.current).coerceIn(0.70f, 1f)
+                    // 与主题层 miuiCardAlpha 同口径：有自定义背景图时
+                    // （MIUI 下 background.alpha<1 只可能来自背景图，
+                    // 玻璃已被互斥关掉）卡面 alpha 吃卡片透明度滑块并
+                    // 钳 0.82~0.94，背景图在间隙全露、卡面下 faint 透出，
+                    // 不再整页纯色卡面把背景图盖到只剩 8dp 间隙细条
+                    // （rc.30 真机仍报失效）；无背景图时维持原公式，
+                    // 滑块低档微微透出 miuix 灰底/黑底、默认纯色面。
+                    alpha = if (MaterialTheme.colorScheme.background.alpha < 1f) {
+                        com.hulicode.core.theme.LocalCardAlpha.current
+                            .coerceIn(0.82f, 0.94f)
+                    } else {
+                        (0.70f + 0.30f *
+                            com.hulicode.core.theme.LocalCardAlpha.current)
+                            .coerceIn(0.70f, 1f)
+                    }
                 )
             )
         glass -> liquidGlassSurface(
