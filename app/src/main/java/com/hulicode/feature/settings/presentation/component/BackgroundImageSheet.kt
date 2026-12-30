@@ -48,17 +48,29 @@ import kotlinx.coroutines.withContext
  * 按目标尺寸采样解码背景图（inSampleSize 2 的幂缩放，控制峰值内存），失败返回 null。
  * 全局背景层与设置弹窗缩略图共用。
  */
-internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int): ImageBitmap? =
-    runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(path, bounds)
-        var sample = 1
-        while (bounds.outWidth / sample > maxWidth * 2 || bounds.outHeight / sample > maxHeight * 2) {
+internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int): ImageBitmap? {
+    // 解码结果不得超过目标尺寸：此前按 2 倍边长采样，全屏背景常驻最高约 41MB，
+    // 256MB memoryClass 机型上直接把堆顶满。背景层还要叠透明度/玻璃模糊，
+    // 采样到目标尺寸以内画质足够。OOM 是 Error，runCatching 抓不到，须显式降采样重试。
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    runCatching { BitmapFactory.decodeFile(path, bounds) }.getOrNull() ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > maxWidth || bounds.outHeight / sample > maxHeight) {
+        sample *= 2
+    }
+    repeat(3) {
+        try {
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+        } catch (e: OutOfMemoryError) {
             sample *= 2
+        } catch (e: Exception) {
+            return null
         }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
-    }.getOrNull()
+    }
+    return null
+}
 
 /**
  * 自定义背景图设置弹窗：缩略图预览 + 透明度滑块 + 选图/移除。
@@ -90,7 +102,7 @@ internal fun BackgroundImageSheet(
     val previewBitmap by produceState<ImageBitmap?>(initialValue = null, imagePath) {
         value = imagePath?.let { path ->
             withContext(Dispatchers.IO) {
-                decodeBackgroundBitmap(path, 1024, 1024)
+                decodeBackgroundBitmap(path, 512, 512)
             }
         }
     }

@@ -305,7 +305,7 @@ private fun SponsorQrDialog(
 ) {
     val qrUrl = method.qrImageUrl?.trim().orEmpty()
     val state by produceState<Pair<Boolean, ImageBitmap?>>(initialValue = true to null, qrUrl) {
-        val loaded = if (qrUrl.isBlank()) null else SponsorImageLoader.load(qrUrl, MARKDOWN_MAX_EDGE)
+        val loaded = if (qrUrl.isBlank()) null else SponsorImageLoader.load(qrUrl, 512)
         value = false to loaded
     }
 
@@ -389,7 +389,11 @@ private object SponsorImageLoader {
     private const val TAG = "SponsorImageLoader"
     private const val MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
-    private val memoryCache = LruCache<String, ImageBitmap>(64)
+    // 按字节限：LruCache(64) 是 64 条不是 64KB，二维码单张最高约 16.8MB。
+    private val memoryCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            value.width * value.height * 4
+    }
 
     suspend fun load(url: String, maxEdge: Int): ImageBitmap? {
         // 与数据层同一白名单：非 https / 非 afdian 图片主机不加载（防追踪像素与内网探测）。

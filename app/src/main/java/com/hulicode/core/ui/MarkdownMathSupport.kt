@@ -88,7 +88,7 @@ private object LatexBitmapCache {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val renderDispatcher = Dispatchers.Default.limitedParallelism(2)
     private val scope = CoroutineScope(SupervisorJob() + renderDispatcher)
-    private const val MAX = 256
+    private const val MAX = 64
     private val bitmaps = object : LinkedHashMap<Key, Deferred<Bitmap?>>(MAX, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Deferred<Bitmap?>>?): Boolean = size > MAX
     }
@@ -286,8 +286,14 @@ internal class MathImageTransformer(
                     .color(colorArgb)
                     .padding(2)
                     .build()
-                val w = drawable.intrinsicWidth.coerceAtLeast(1)
-                val h = drawable.intrinsicHeight.coerceAtLeast(1)
+                // 单图总像素封顶 2MP：长公式宽度可达数千 px，无封顶时一张图就是十几 MB。
+                val rawW = drawable.intrinsicWidth.coerceAtLeast(1)
+                val rawH = drawable.intrinsicHeight.coerceAtLeast(1)
+                val scale = if (rawW.toLong() * rawH > 2_000_000L) {
+                    kotlin.math.sqrt(2_000_000.0 / (rawW.toDouble() * rawH)).toFloat()
+                } else 1f
+                val w = (rawW * scale).toInt().coerceAtLeast(1)
+                val h = (rawH * scale).toInt().coerceAtLeast(1)
                 // 回写 measure 缓存：后台 build 既已得到真实尺寸，主线程就不必再 build 一次。
                 LatexMeasureCache.put(latex, textSizePx, android.util.Size(w, h))
                 val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -295,6 +301,9 @@ internal class MathImageTransformer(
                 drawable.setBounds(0, 0, w, h)
                 drawable.draw(canvas)
                 bitmap
+            } catch (e: OutOfMemoryError) {
+                FileLogger.w(TAG, "LaTeX 渲染 OOM，放弃该公式位图")
+                null
             } catch (e: Exception) {
                 FileLogger.w(TAG, "LaTeX 渲染失败: $latex", e)
                 null

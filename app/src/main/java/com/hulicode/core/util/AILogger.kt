@@ -70,7 +70,7 @@ object AILogger {
      */
     private val pendingWrites = AtomicInteger(0)
     private val droppedWrites = AtomicInteger(0)
-    private const val MAX_PENDING_WRITES = 64
+    private const val MAX_PENDING_WRITES = 8
     private val timestampFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(java.time.ZoneId.systemDefault())
     // 与 Retrofit 的 GsonConverter 行为对齐（默认字段名、忽略 null），额外开启缩进便于阅读，
     // 关掉 HTML 转义避免把 prompt 里的 < > & 转成实体、影响可读性。

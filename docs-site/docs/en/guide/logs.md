@@ -44,6 +44,8 @@ On uncaught exceptions the app **does not crash-exit directly**; it shows a full
 
 Crash logs also land in the `logs/` directory above.
 
+If the app crashes while in the **background**, it will not pull you back to the error page: the report is saved and shown next time you open the app yourself.
+
 Beyond uncaught exceptions, exits that never reach the error page — native crashes, ANR (not responding), system OOM kills, signal kills — are likewise auto-recorded to `logs/` on next app open, for diagnosing "crashed without an error page".
 
 ## Long Tasks Interrupted in Background

@@ -197,6 +197,12 @@ class MainActivity : ComponentActivity() {
         // 绘制到系统状态栏/导航栏之下，让应用背景与系统栏融为一体（消除割裂的色块）。
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // 后台崩溃的待展示报告：用户主动打开应用时才展示错误页，不在后台跳回。
+        AIEditorApp.takePendingCrashIntent(this)?.let { crashIntent ->
+            startActivity(crashIntent)
+            finish()
+            return
+        }
         visibleSessionTracker.requestOpen(intent?.getStringExtra(NotificationSessionIntent.EXTRA_SESSION_ID))
 
         touchLockActiveFlow.value = savedInstanceState?.getBoolean(KEY_TOUCH_LOCK_ACTIVE) ?: false

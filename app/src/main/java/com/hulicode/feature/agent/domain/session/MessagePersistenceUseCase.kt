@@ -625,10 +625,10 @@ class MessagePersistenceUseCase @Inject constructor(
         const val CONTENT_TRUNCATED_MARKER = "…[内容过长，已截断]"
         /** 图片 base64 缓存条目上限。 */
         private const val MAX_IMAGE_CACHE_ENTRIES = 12
-        /** 图片 base64 缓存总字节上限（base64 为原始大小的 ~4/3，48MB 约可存 36MB 原始图片）。 */
-        private const val MAX_IMAGE_CACHE_BYTES = 48L * 1024 * 1024
+        /** 图片 base64 缓存总字节上限（base64 为原始大小的 ~4/3，12MB 约可存 9MB 原始图片，256MB 机型上 48MB 占堆近两成）。 */
+        private const val MAX_IMAGE_CACHE_BYTES = 12L * 1024 * 1024
         /** 上下文历史缓存保留的会话数上限：每份是整段会话消息（含图片 base64），不能按会话数无限累积。 */
-        private const val MAX_CACHED_HISTORIES = 4
+        private const val MAX_CACHED_HISTORIES = 2
         /** 工具行 id 保留集上限：超出淘汰最旧，已落库行靠查库防撞。 */
         private const val MAX_RESERVED_TOOL_MESSAGE_IDS = 8192
         /** 显式失效后合并表级变更回声的窗口（毫秒）。 */

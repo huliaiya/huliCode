@@ -39,7 +39,7 @@ object FileLogger {
     private const val MAX_AGE_DAYS = 7
     private const val MAX_FILE_BYTES = 5 * 1024 * 1024 // 单个日志文件上限 5MB（VERBOSE 下增长较快）
     private const val MAX_MESSAGE_CHARS = 64 * 1024
-    private const val MAX_PENDING_WRITES = 512
+    private const val MAX_PENDING_WRITES = 128
     private val pendingWrites = java.util.concurrent.atomic.AtomicInteger(0)
     /** 合并 flush 的延迟：一批日志写完静默这么久即落盘。ERROR 级不等延迟，立即落。 */
     private const val FLUSH_DELAY_MS = 500L
@@ -261,7 +261,9 @@ object FileLogger {
         // 有界队列：积压时先丢 VERBOSE/DEBUG，WARN/ERROR 尽量保留；
         // 此前无界队列在日志风暴时会把整段消息堆在内存里。
         val pending = pendingWrites.incrementAndGet()
-        if (pending > MAX_PENDING_WRITES && (level == "VERBOSE" || level == "DEBUG")) {
+        // 硬上限对所有等级生效：此前 WARN/ERROR 绕过上限，异常风暴时队列真无界，
+        // 每条最高 64k 字符，积压即钉住数十 MB 堆。超限丢弃并计数，不拖垮进程。
+        if (pending > MAX_PENDING_WRITES) {
             pendingWrites.decrementAndGet()
             return
         }

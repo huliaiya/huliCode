@@ -86,6 +86,44 @@ class AIEditorApp : Application(), Configuration.Provider {
         @Volatile
         var currentWorkspaceMode: String? = null
 
+        /**
+         * 当前 RESUMED 的 Activity 数（ActivityLifecycleCallbacks 维护）。
+         * 崩溃处理器据此分流：前台崩溃拉错误页；后台崩溃只落盘待展示报告、
+         * 不把应用从后台拽回前台（用户退后台后被未知错误页跳回即此问题）。
+         * volatile int 读取零分配，OOM 场景下也安全。
+         */
+        @Volatile
+        var resumedActivityCount: Int = 0
+
+        private const val KEY_PENDING_THREAD = "pending_thread"
+        private const val KEY_PENDING_STACK = "pending_stack"
+        private const val KEY_PENDING_SCREEN = "pending_screen"
+        private const val KEY_PENDING_MODE = "pending_mode"
+        private const val KEY_PENDING_MEMORY = "pending_memory"
+
+        /**
+         * 取走后台崩溃的待展示报告并组装错误页 Intent；无待展示报告返回 null。
+         * 只在用户下次主动打开应用（MainActivity.onCreate）时调用，取走即清除，
+         * 避免每次启动重复弹。resetCrashState 不清 pending，防止 10 秒延时复位把报告抹掉。
+         */
+        fun takePendingCrashIntent(context: android.content.Context): Intent? {
+            val prefs = context.getSharedPreferences(CRASH_PREFS, android.content.Context.MODE_PRIVATE)
+            val stack = prefs.getString(KEY_PENDING_STACK, null) ?: return null
+            val intent = Intent(context, CrashActivity::class.java).apply {
+                putExtra(CrashActivity.EXTRA_THREAD_NAME, prefs.getString(KEY_PENDING_THREAD, null) ?: "unknown")
+                putExtra(CrashActivity.EXTRA_STACK, stack)
+                putExtra(CrashActivity.EXTRA_SCREEN, prefs.getString(KEY_PENDING_SCREEN, null))
+                putExtra(CrashActivity.EXTRA_WORKSPACE_MODE, prefs.getString(KEY_PENDING_MODE, null))
+                putExtra(CrashActivity.EXTRA_MEMORY, prefs.getString(KEY_PENDING_MEMORY, null))
+            }
+            prefs.edit()
+                .remove(KEY_PENDING_THREAD).remove(KEY_PENDING_STACK)
+                .remove(KEY_PENDING_SCREEN).remove(KEY_PENDING_MODE)
+                .remove(KEY_PENDING_MEMORY)
+                .commit()
+            return intent
+        }
+
         /** 重置崩溃状态（主进程健康运行或用户主动从错误页重启时调用）。 */
         fun resetCrashState(context: android.content.Context) {
             context.getSharedPreferences(CRASH_PREFS, android.content.Context.MODE_PRIVATE)
@@ -172,6 +210,21 @@ class AIEditorApp : Application(), Configuration.Provider {
         AILogger.init(base)
         com.hulicode.core.util.JankLogger.init(base)
         installCrashHandler()
+        if (!isCrashProcess(base)) {
+            registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+                override fun onActivityResumed(activity: android.app.Activity) {
+                    resumedActivityCount++
+                }
+                override fun onActivityPaused(activity: android.app.Activity) {
+                    resumedActivityCount = (resumedActivityCount - 1).coerceAtLeast(0)
+                }
+                override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {}
+                override fun onActivityStarted(activity: android.app.Activity) {}
+                override fun onActivityStopped(activity: android.app.Activity) {}
+                override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {}
+                override fun onActivityDestroyed(activity: android.app.Activity) {}
+            })
+        }
         // 全局代理入口：必须在任何 Hilt 注入 / OkHttpClient 构建之前设置，
         // 使 App 侧全部 HTTP 链路（对话、MCP、更新检查等）按需走全局/提供商代理。
         // 用 base 而非下文才定义的局部 context：attachBaseContext 阶段 base 即合法 Context。
@@ -492,10 +545,27 @@ class AIEditorApp : Application(), Configuration.Provider {
             } else {
                 1
             }
+            // commit 同步落盘：紧接着 killProcess，apply 异步写可能根本没落盘，熔断计数不可靠。
             prefs.edit()
                 .putLong(KEY_LAST_CRASH_TIME, now)
                 .putInt(KEY_CRASH_COUNT, recentCrashCount)
-                .apply()
+                .commit()
+
+            // 后台崩溃：只落盘待展示报告后退出，绝不 startActivity 把应用拽回前台。
+            // 用户下次主动打开时 MainActivity 取走报告展示错误页。
+            if (resumedActivityCount <= 0) {
+                runCatching {
+                    prefs.edit()
+                        .putString(KEY_PENDING_THREAD, thread.name)
+                        .putString(KEY_PENDING_STACK, stackTraceOf(throwable))
+                        .putString(KEY_PENDING_SCREEN, currentRoute)
+                        .putString(KEY_PENDING_MODE, currentWorkspaceMode)
+                        .putString(KEY_PENDING_MEMORY, memorySummary())
+                        .commit()
+                }
+                Process.killProcess(Process.myPid())
+                return@setDefaultUncaughtExceptionHandler
+            }
 
             // 熔断保护：错误页正在展示又发生崩溃，或短时间内连续崩溃达到阈值
             if (isUiShowing || recentCrashCount >= MAX_CONSECUTIVE_CRASHES) {
@@ -505,7 +575,7 @@ class AIEditorApp : Application(), Configuration.Provider {
                 return@setDefaultUncaughtExceptionHandler
             }
 
-            prefs.edit().putBoolean(KEY_CRASH_UI_SHOWING, true).apply()
+            prefs.edit().putBoolean(KEY_CRASH_UI_SHOWING, true).commit()
             try {
                 startActivity(
                     Intent(this, CrashActivity::class.java).apply {
@@ -520,7 +590,7 @@ class AIEditorApp : Application(), Configuration.Provider {
             } catch (t: Throwable) {
                 // 错误页启动失败（如系统限制）：交回默认处理器，不让崩溃被吞掉
                 FileLogger.e(TAG, "启动崩溃错误页失败", t)
-                prefs.edit().remove(KEY_CRASH_UI_SHOWING).apply()
+                prefs.edit().remove(KEY_CRASH_UI_SHOWING).commit()
                 previous?.uncaughtException(thread, throwable)
                 return@setDefaultUncaughtExceptionHandler
             }

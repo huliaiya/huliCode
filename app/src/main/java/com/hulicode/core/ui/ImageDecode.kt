@@ -165,11 +165,22 @@ data class ImageDecodeSpec(val maxEdge: Int, val maxPixels: Long)
  * 缩略图最大边 180px，单张约 130KB，条数上限即内存上限。
  */
 object ThumbnailCache {
-    private const val MAX_ENTRIES = 96
+    // 按字节限而不是按条数限：采样语义下单张最高约 359x359x4=516KB，
+    // 96 条理论常驻约 49MB，256MB 机型扛不住。总预算 8MB。
+    private const val MAX_BYTES = 8 * 1024 * 1024
+    private var totalBytes = 0
 
-    private val cache = object : LinkedHashMap<String, ImageBitmap>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-            size > MAX_ENTRIES
+    private val cache = LinkedHashMap<String, ImageBitmap>(32, 0.75f, true)
+
+    private fun byteSize(bitmap: ImageBitmap): Int = bitmap.width * bitmap.height * 4
+
+    private fun evictLocked() {
+        val iterator = cache.entries.iterator()
+        while (totalBytes > MAX_BYTES && iterator.hasNext()) {
+            val eldest = iterator.next()
+            totalBytes -= byteSize(eldest.value)
+            iterator.remove()
+        }
     }
 
     /** 命中则同步返回（可作 produceState 初值，避免闪占位图）。 */
@@ -179,7 +190,11 @@ object ThumbnailCache {
     fun load(path: String): ImageBitmap? {
         peek(path)?.let { return it }
         val decoded = decodeSampledBitmap(path, THUMBNAIL_MAX_EDGE) ?: return null
-        synchronized(cache) { cache[path] = decoded }
+        synchronized(cache) {
+            cache.put(path, decoded)?.let { totalBytes -= byteSize(it) }
+            totalBytes += byteSize(decoded)
+            evictLocked()
+        }
         return decoded
     }
 
@@ -188,12 +203,14 @@ object ThumbnailCache {
         synchronized(cache) {
             if (clearAll) {
                 cache.clear()
+                totalBytes = 0
                 return
             }
-            val target = cache.size / 2
+            val target = totalBytes / 2
             val iterator = cache.entries.iterator()
-            while (cache.size > target && iterator.hasNext()) {
-                iterator.next()
+            while (totalBytes > target && iterator.hasNext()) {
+                val eldest = iterator.next()
+                totalBytes -= byteSize(eldest.value)
                 iterator.remove()
             }
         }

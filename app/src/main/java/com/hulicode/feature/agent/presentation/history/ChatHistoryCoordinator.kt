@@ -55,10 +55,14 @@ class ChatHistoryCoordinator @Inject constructor(
     // 挤出页面、看起来像历史消失。补载上限按会话保留、发新消息不重置。
     private val defaultLimit = DEFAULT_MESSAGE_LIMIT
 
-    /** 每会话最近一次成功读到的消息帧：读库失败时保留它，不拿空列表覆盖。 */
-    private val lastGoodStates = object : LinkedHashMap<String, ChatMessagesState>() {
+    /**
+     * 每会话最近一次成功读到的消息帧：读库失败时保留它，不拿空列表覆盖。
+     * 只保留最近 2 个会话：每帧最高 900 条截断后消息，保留 16 帧在
+     * 256MB 机型上是数十 MB 常驻，读失败兜底不值得这个代价。
+     */
+    private val lastGoodStates = object : LinkedHashMap<String, ChatMessagesState>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChatMessagesState>): Boolean =
-            size > MAX_TRACKED_SESSIONS
+            size > 2
     }
 
     /**

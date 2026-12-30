@@ -75,7 +75,7 @@ internal class MarkdownImageTransformer(
         return try {
             val file = fileAccess.copyToLocal(url)
             if (!file.isFile || file.length() <= 0L) return null
-            decodeSampledBitmap(file.absolutePath, MARKDOWN_MAX_EDGE)?.let { BitmapPainter(it) }
+            decodeSampledBitmap(file.absolutePath, MARKDOWN_MAX_EDGE, maxPixels = 1_500_000L)?.let { BitmapPainter(it) }
         } catch (e: Exception) {
             FileLogger.w(TAG, "markdown 本地图片解码失败: $url", e)
             null

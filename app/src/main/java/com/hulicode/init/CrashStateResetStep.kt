@@ -9,7 +9,9 @@ class CrashStateResetStep(private val appScope: CoroutineScope) : AppInitStep {
     override fun execute(app: AIEditorApp) {
         appScope.launch {
             kotlinx.coroutines.delay(10_000)
-            AIEditorApp.resetCrashState(app)
+            // 纯 housekeeping：堆贴顶时 edit() 分配失败也不能升级为全应用崩溃
+            // （rc.29 OPPO 256MB 机型正是崩在这里并被错误页拉回前台）。
+            runCatching { AIEditorApp.resetCrashState(app) }
         }
     }
 }

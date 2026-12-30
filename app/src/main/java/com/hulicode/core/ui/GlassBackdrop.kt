@@ -64,7 +64,7 @@ val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 /**
  * 低端机玻璃降级判定（进程内只算一次）：isLowRamDevice 或
- * memoryClass<=128MB。全局液态玻璃时列表每张卡都是一个 drawBackdrop
+ * memoryClass<=256MB。全局液态玻璃时列表每张卡都是一个 drawBackdrop
  * 采样，低端 GPU 上逐卡 blur+vibrancy+lens 是滚动掉帧主因；降级只
  * 砍弱档卡片（见 liquidGlassSurface），强档（滑块/水滴/主按钮，数量
  * 少）保持原配方。普通机型判定为 false，观感零变化。真机帧率未验，
@@ -79,7 +79,7 @@ private object GlassPerfTier {
         val am = context.applicationContext
             .getSystemService(android.content.Context.ACTIVITY_SERVICE)
             as? android.app.ActivityManager
-        val result = am != null && (am.isLowRamDevice || am.memoryClass <= 128)
+        val result = am != null && (am.isLowRamDevice || am.memoryClass <= 256)
         degraded = result
         return result
     }
