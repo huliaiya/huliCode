@@ -53,6 +53,36 @@ class ContextOverflowDetectorTest {
     }
 
     @Test
+    fun escapedComparison_isOverflowAndParsesLimitAndLearns() {
+        // 中转双重转义：比较号以字面量出现，此前上限提取不到，
+        // 恢复按配置窗口打折压完仍超 100k 反复 400。
+        val error = IllegalStateException(
+            "HTTP 400: upstream 400: {\"code\":11115,\"msg\":" +
+                "\"prompt is too long: 100001 tokens \\u003e 100000 maximum\"," +
+                "\"extError\":{\"code\":\"context_length_exceeded\"}} (type=server_error)"
+        )
+        assertTrue(isContextOverflowError(error))
+        assertEquals(100_000, contextLimitFromOverflowError(error))
+
+        ContextLimitLearning.clear()
+        try {
+            assertEquals(
+                100_000,
+                ContextLimitLearning.observe("p1", "https://Example.com/v1/", "bu-model", error)
+            )
+            assertEquals(
+                100_000,
+                ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "bu-model")
+            )
+            // 换渠道/模型不串
+            assertNull(ContextLimitLearning.learnedLimit("p1", "https://other.example/v1", "bu-model"))
+            assertNull(ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "other"))
+        } finally {
+            ContextLimitLearning.clear()
+        }
+    }
+
+    @Test
     fun contextLimitParsing_supportsCommaAndComparisonWording() {
         assertEquals(
             128_000,

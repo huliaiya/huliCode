@@ -20,6 +20,7 @@ import com.hulicode.feature.agent.domain.provider.ThinkingSignatureInvalidExcept
 import com.hulicode.feature.agent.domain.provider.extractRawErrorBody
 import com.hulicode.feature.agent.domain.provider.isBadRequestError
 import com.hulicode.feature.agent.domain.provider.isConversationBlocked
+import com.hulicode.feature.agent.domain.provider.ContextLimitLearning
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowError
 import com.hulicode.feature.agent.domain.provider.contextLimitFromOverflowText
 import com.hulicode.feature.agent.domain.provider.isContextOverflowError
@@ -212,7 +213,23 @@ class LlmRequestPipeline @Inject constructor(
         )
         val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
             .getOrDefault(ReasoningLoopSettings())
-        val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, modelMetadata)
+        // 已学到的上游单请求上限封顶元数据窗口：元数据 1M、上游只收
+        // 100k 时，发送前预算/压缩阈值都按 100k 算，不再每轮先压到
+        // 136k 撞一次 400 才恢复。
+        val learnedContextLimit = ContextLimitLearning.learnedLimit(
+            provider.providerId, provider.baseUrl, provider.model
+        )
+        val effectiveMetadata = if (learnedContextLimit != null &&
+            learnedContextLimit < ModelContextPolicy.configuredContextTokens(modelMetadata)
+        ) {
+            modelMetadata.copy(
+                contextTokens = learnedContextLimit,
+                inputTokens = modelMetadata.inputTokens?.coerceAtMost(learnedContextLimit)
+            )
+        } else {
+            modelMetadata
+        }
+        val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, effectiveMetadata)
         var currentState = state
         var currentBaselineEstimate = baselineEstimate
         var currentBaselineUsage = baselineUsage
@@ -231,8 +248,8 @@ class LlmRequestPipeline @Inject constructor(
         var snapshotRecoveryTriedState = snapshotRecoveryTried
         var compactedMessages = currentState.messages
         var preCompactionEstimate: Int? = null
-        val inputBudget = ModelContextPolicy.effectiveInputBudget(modelMetadata)
-        val configuredContext = ModelContextPolicy.configuredContextTokens(modelMetadata)
+        val inputBudget = ModelContextPolicy.effectiveInputBudget(effectiveMetadata)
+        val configuredContext = ModelContextPolicy.configuredContextTokens(effectiveMetadata)
 
         if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
             val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
@@ -347,11 +364,12 @@ class LlmRequestPipeline @Inject constructor(
         // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
         while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
             overflowRecoveries++
-            val hint = if (overflowRecoveries == 1) {
+            val hint = if (overflowRecoveries == 1 && learnedContextLimit == null) {
                 null
             } else {
-                (configuredContext * Math.pow(0.7, (overflowRecoveries - 1).toDouble())).toInt()
-                    .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                GatewayTimeoutRecovery.overflowRecoveryHint(
+                    learnedContextLimit, overflowRecoveries, predictedInput, configuredContext
+                )
             }
             val recovery = runCompactor.recoverFromOverflow(
                 compactedMessages,
@@ -488,8 +506,8 @@ class LlmRequestPipeline @Inject constructor(
             val supportsVision = modelResolver.supportsVision(context)
             var messagesToSend = sanitizeImagesForModel(compactedMessages, supportsVision)
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
-            val contextWindow = modelMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
-            var outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
+            val contextWindow = effectiveMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
+            var outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(effectiveMetadata)
             // 跨轮学到的部署实际上限：首发就压到该值，不再每轮先撞一次 400。
             MaxTokensLearning.learnedLimit(provider.providerId, provider.baseUrl, provider.model)
                 ?.let { outputLimit = minOf(outputLimit, it) }
@@ -1090,6 +1108,10 @@ class LlmRequestPipeline @Inject constructor(
             if (aiResponse.stopReason == "model_context_window_exceeded") {
               if (overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
                 overflowRecoveries++
+                val knownLimit = ContextLimitLearning.observeText(
+                    provider.providerId, provider.baseUrl, provider.model, aiResponse.stopDetail
+                ) ?: contextLimitFromOverflowText(aiResponse.stopDetail.orEmpty())
+                    ?: learnedContextLimit
                 val recovery = runCompactor.recoverFromOverflow(
                     currentState.messages,
                     context,
@@ -1100,9 +1122,9 @@ class LlmRequestPipeline @Inject constructor(
                     predictedInput,
                     roomSessionId,
                     compactionEvent,
-                    contextLimitHint = contextLimitFromOverflowText(aiResponse.stopDetail.orEmpty())
-                        ?: (configuredContext * Math.pow(0.7, overflowRecoveries.toDouble())).toInt()
-                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                    contextLimitHint = GatewayTimeoutRecovery.overflowRecoveryHint(
+                        knownLimit, overflowRecoveries, predictedInput, configuredContext
+                    )
                 )
                 if (recovery.compacted) {
                     currentState = currentState.copy(messages = recovery.messages)
@@ -1292,6 +1314,15 @@ class LlmRequestPipeline @Inject constructor(
                 }
             }
             // 上下文超限恢复优先于历史结构 400 恢复（同一个 400 可能同时命中两种文案）。
+            // 先学习上游明示上限（已吐字不恢复也要学）：下一轮发送前预算
+            // 与手动压缩直接按真实上限封顶，不再重复「压完仍 400」。
+            val learnedFromError = if (isContextOverflowError(error)) {
+                ContextLimitLearning.observe(
+                    provider.providerId, provider.baseUrl, provider.model, error
+                ) ?: contextLimitFromOverflowError(error) ?: learnedContextLimit
+            } else {
+                learnedContextLimit
+            }
             if (nextAction == null && noPartialOutput &&
                 overflowRecoveries < MAX_OVERFLOW_RECOVERIES && isContextOverflowError(error)
             ) {
@@ -1306,9 +1337,9 @@ class LlmRequestPipeline @Inject constructor(
                     predictedInput,
                     roomSessionId,
                     compactionEvent,
-                    contextLimitHint = contextLimitFromOverflowError(error)
-                        ?: (configuredContext * Math.pow(0.7, overflowRecoveries.toDouble())).toInt()
-                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                    contextLimitHint = GatewayTimeoutRecovery.overflowRecoveryHint(
+                        learnedFromError, overflowRecoveries, predictedInput, configuredContext
+                    )
                 )
                 if (recovery.compacted) {
                     currentState = currentState.copy(messages = recovery.messages)

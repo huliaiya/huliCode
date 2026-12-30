@@ -6,6 +6,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.provider.AIProvider
+import com.hulicode.feature.agent.domain.provider.ContextLimitLearning
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolRegistry
@@ -77,6 +78,11 @@ class RunCompactor @Inject constructor(
             history, compactionProvider, sessionId,
             force = true, windowProvider = provider,
             systemPrompt = systemPrompt, tools = tools,
+            // 已学到的上游单请求上限（如只收 100k）同样封顶手动压缩：
+            // 否则 /compress 按元数据大窗口压到 136k，下一请求照样 400。
+            contextLimitHint = ContextLimitLearning.learnedLimit(
+                provider.providerId, provider.baseUrl, provider.model
+            ),
             onEvent = onEvent, manual = true
         )
         return result.compacted
@@ -104,6 +110,9 @@ class RunCompactor @Inject constructor(
             tools = tools,
             currentInputTokens = predictedInput,
             persistence = context.turn?.persistence,
+            contextLimitHint = ContextLimitLearning.learnedLimit(
+                windowProvider.providerId, windowProvider.baseUrl, windowProvider.model
+            ),
             onEvent = onEvent
         )
         if (compaction.compacted) {
@@ -144,7 +153,9 @@ class RunCompactor @Inject constructor(
         currentInputTokens = predictedInput,
         onEvent = onEvent,
         persistence = context.turn?.persistence,
-        contextLimitHint = contextLimitHint,
+        contextLimitHint = contextLimitHint ?: ContextLimitLearning.learnedLimit(
+            windowProvider.providerId, windowProvider.baseUrl, windowProvider.model
+        ),
         commitToHistory = !transient
     )
 }

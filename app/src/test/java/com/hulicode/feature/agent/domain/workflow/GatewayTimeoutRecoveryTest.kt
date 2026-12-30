@@ -74,6 +74,17 @@ class GatewayTimeoutRecoveryTest {
     }
 
     @Test
+    fun overflowRecoveryHint_tightensEachRoundAndCapsByPredicted() {
+        // 已知上游上限 100k：逐轮收紧，不按同一目标复压
+        assertEquals(85_000, GatewayTimeoutRecovery.overflowRecoveryHint(100_000, 1, 136_300, 1_000_000))
+        assertEquals(65_000, GatewayTimeoutRecovery.overflowRecoveryHint(100_000, 2, 136_300, 1_000_000))
+        assertEquals(45_000, GatewayTimeoutRecovery.overflowRecoveryHint(100_000, 3, 136_300, 1_000_000))
+        // 上限未知：以预测量为基数打折，不按 1M 配置窗口给 700k 目标
+        assertEquals(95_410, GatewayTimeoutRecovery.overflowRecoveryHint(null, 1, 136_300, 1_000_000))
+        assertEquals(66_787, GatewayTimeoutRecovery.overflowRecoveryHint(null, 2, 136_300, 1_000_000))
+    }
+
+    @Test
     fun aggressiveTrim_stripsOldReasoningAndImagesKeepsRecent() {
         val old = AgentMessage.AssistantMessage(
             content = "x".repeat(5_000),

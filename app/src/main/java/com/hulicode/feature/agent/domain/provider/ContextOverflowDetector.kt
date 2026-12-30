@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.provider
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * 上下文超限错误识别与限制值提取。
  *
@@ -65,7 +67,10 @@ private val CONTEXT_LIMIT_PATTERNS = listOf(
     Regex("""(?:maximum|max)\s+(?:context|input)(?:\s+(?:length|window|tokens?))?[^0-9]{0,32}([0-9][0-9,]*)""", RegexOption.IGNORE_CASE),
     Regex("""maximum\s+number\s+of\s+tokens(?:\s+allowed)?[^0-9]{0,16}([0-9][0-9,]*)""", RegexOption.IGNORE_CASE),
     Regex("""([0-9][0-9,]*)\s*tokens?\s*(?:maximum|limit)""", RegexOption.IGNORE_CASE),
-    Regex("""tokens?\s*>\s*([0-9][0-9,]*)""", RegexOption.IGNORE_CASE)
+    Regex("""tokens?\s*>\s*([0-9][0-9,]*)""", RegexOption.IGNORE_CASE),
+    // 上游双重转义时比较号可能以字面量出现，归一化会先解码；这里再兜底
+    // 「100000 maximum」这类只剩上限数字与 maximum 相邻的形态。
+    Regex(""">\s*([0-9][0-9,]*)\s*(?:maximum|max|limit)""", RegexOption.IGNORE_CASE)
 )
 
 internal fun isContextOverflowError(error: Throwable): Boolean {
@@ -78,7 +83,7 @@ internal fun contextLimitFromOverflowError(error: Throwable): Int? =
 
 /** 从「错误文案」或 stopDetail 中提取真实上下文上限；解析不到返回 null。 */
 internal fun contextLimitFromOverflowText(text: String): Int? {
-    val normalized = text.lowercase()
+    val normalized = normalizeOverflowText(text)
     for (pattern in CONTEXT_LIMIT_PATTERNS) {
         val raw = pattern.find(normalized)?.groupValues?.getOrNull(1) ?: continue
         val value = raw.replace(",", "").toLongOrNull() ?: continue
@@ -87,13 +92,101 @@ internal fun contextLimitFromOverflowText(text: String): Int? {
     return null
 }
 
-private fun errorTextChain(error: Throwable): String = buildString {
+private fun errorTextChain(error: Throwable): String = normalizeOverflowText(buildString {
     var current: Throwable? = error
     var depth = 0
     while (current != null && depth < 6) {
         current.message?.let { append(it).append('\n') }
         if (current is StreamApiException) current.code?.let { append(it).append('\n') }
+        // 上游原始 body 可能只挂在 carrier 上、message 被截断：上限数字
+        // （如 100000 maximum）常只在 body 里，漏拼就提取不到真实上限。
+        if (current is EnrichedHttpException) current.upstreamErrorBody?.let { append(it).append('\n') }
         current = current.cause
         depth++
     }
-}.lowercase()
+})
+
+/**
+ * 错误文案归一化：小写 + 解码双重转义。
+ * 中转网关常把上游 JSON 再转义一层，比较号以字面量 `\u003e` 出现
+ * （如 `prompt is too long: 100001 tokens \u003e 100000 maximum`），
+ * 不解码则上限提取的 `tokens > N` 形态永远匹配不到，恢复只能按配置
+ * 窗口打折猜目标，压完仍超上游 100k 上限、反复 400。
+ */
+internal fun normalizeOverflowText(text: String): String {
+    val decoded = UNICODE_ESCAPE_REGEX.replace(text) { match ->
+        val code = match.groupValues[1].toIntOrNull(16)
+        if (code != null && code in 0x20..0x7E) code.toChar().toString() else match.value
+    }
+    return decoded
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+        .lowercase()
+}
+
+private val UNICODE_ESCAPE_REGEX = Regex("""\\+u([0-9a-fA-F]{4})""")
+
+/**
+ * 跨轮学习「某渠道下某模型实际上接受的输入上限」。
+ *
+ * 模型元数据窗口可能远大于中转部署的单请求上限（如元数据 1M、上游
+ * 只收 100000 prompt tokens）：此前上限只活在单次超限恢复里，每一轮
+ * 都先按大窗口压缩到 136k、撞一次 400、再恢复，用户看到的就是
+ * 「压缩完成紧接着请求失败」。这里按 providerId + baseUrl + model
+ * 进程内缓存学到的最小上限，发送前预算与手动 /compress 都按它封顶；
+ * 不落盘，渠道侧放宽后重启即可重新学，不会被永久钉死。
+ */
+object ContextLimitLearning {
+
+    private val limits = ConcurrentHashMap<String, Int>()
+
+    fun learnedLimit(providerId: String, baseUrl: String, model: String): Int? {
+        val key = key(providerId, baseUrl, model) ?: return null
+        return limits[key]
+    }
+
+    /** 记录一次超限失败里明示的上限；解析不到返回 null 且不学习。 */
+    fun observe(providerId: String, baseUrl: String, model: String, error: Throwable?): Int? {
+        if (error == null || !isContextOverflowError(error)) return null
+        val limit = contextLimitFromOverflowError(error) ?: return null
+        return observeLimit(providerId, baseUrl, model, limit)
+    }
+
+    fun observeText(providerId: String, baseUrl: String, model: String, text: String?): Int? {
+        val limit = text?.let { contextLimitFromOverflowText(it) } ?: return null
+        return observeLimit(providerId, baseUrl, model, limit)
+    }
+
+    private fun observeLimit(providerId: String, baseUrl: String, model: String, limit: Int): Int? {
+        val key = key(providerId, baseUrl, model) ?: return null
+        val stored = limits.merge(key, limit) { old, new -> minOf(old, new) }
+        while (limits.size > MAX_ENTRIES) {
+            val victim = limits.keys.firstOrNull() ?: break
+            limits.remove(victim)
+        }
+        return stored
+    }
+
+    /** 测试用：清掉全部学习结果。 */
+    fun clear() = limits.clear()
+
+    private fun key(providerId: String, baseUrl: String, model: String): String? {
+        val owner = providerId.trim()
+        val endpoint = baseUrl.trim().trimEnd('/').let { raw ->
+            val schemeEnd = raw.indexOf("://")
+            if (schemeEnd < 0) raw else {
+                val rest = raw.substring(schemeEnd + 3)
+                val pathStart = rest.indexOf('/')
+                val host = if (pathStart < 0) rest else rest.substring(0, pathStart)
+                val path = if (pathStart < 0) "" else rest.substring(pathStart)
+                raw.substring(0, schemeEnd).lowercase() + "://" + host.lowercase() + path
+            }
+        }
+        val name = model.trim()
+        if ((owner.isBlank() && endpoint.isBlank()) || name.isBlank()) return null
+        return "$owner\n$endpoint\n$name"
+    }
+
+    private const val MAX_ENTRIES = 256
+}

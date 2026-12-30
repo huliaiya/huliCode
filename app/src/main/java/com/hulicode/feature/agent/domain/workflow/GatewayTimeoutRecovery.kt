@@ -90,6 +90,43 @@ internal object GatewayTimeoutRecovery {
         }
     }
 
+    /**
+     * 上下文超限恢复的压缩目标（contextLimitHint）。
+     *
+     * 已知上游上限（如 prompt 只收 100000）时也不能按上限原值压：
+     * 本地估算与上游真实 token 数有偏差（工具 schema/代码密度），
+     * 压到估算 91k 仍可能实测超 100k；且每一轮恢复必须比上一轮
+     * 更紧，否则第二轮按同一目标复压无收益、直接把 400 抛给用户。
+     * 故按 0.85 -> 0.65 -> 0.45 逐轮收紧。
+     *
+     * 上限未知时以「配置窗口与本次预测量的较小者」为基数打折：
+     * 此前只按配置窗口打折，元数据 1M 时首轮 hint 700k，当前
+     * 136k 压完仍远超上游 100k 上限，恢复形同虚设。
+     */
+    fun overflowRecoveryHint(
+        knownLimit: Int?,
+        recoveries: Int,
+        predictedInputTokens: Int,
+        configuredContextTokens: Int
+    ): Int {
+        val round = recoveries.coerceIn(1, 3)
+        val hint = if (knownLimit != null && knownLimit > 0) {
+            val factor = when (round) {
+                1 -> 0.85
+                2 -> 0.65
+                else -> 0.45
+            }
+            (knownLimit * factor).toInt()
+        } else {
+            val base = minOf(
+                configuredContextTokens,
+                predictedInputTokens.takeIf { it > 0 } ?: configuredContextTokens
+            )
+            (base * Math.pow(0.7, round.toDouble())).toInt()
+        }
+        return hint.coerceAtLeast(1_024)
+    }
+
     // 瘦身一律把思考档强制压到 low 并落到请求：已知高档直接降到 low
     // （不再只降两档，max 降两档仍是 high）；未知/为空同样显式 low，
     // 服务端默认可能是高档，不下发等于没降（不支持的模型由
