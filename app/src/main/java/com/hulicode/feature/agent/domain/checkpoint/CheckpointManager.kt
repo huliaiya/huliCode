@@ -13,6 +13,7 @@ import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.core.workspace.FileReadTooLargeException
 import com.hulicode.core.workspace.sha256Fingerprint
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -190,6 +191,9 @@ class CheckpointManager @Inject constructor(
         for (cp in checkpointsToRollback) {
             val snapshots = checkpointRepository.getFileSnapshotsForCheckpoint(cp.id)
             for (snapshot in snapshots) {
+                // 单个文件恢复失败（远程断连、权限、快照损坏等）只跳过该文件并上报，
+                // 绝不让异常冒泡打断整轮回滚、更不能闪退；其余文件照常恢复。
+                try {
                 if (snapshot.changeType == DETACHED_FILE_SNAPSHOT) continue
                 val snapshotFile = File(baseCheckpointDir, snapshot.snapshotRelativePath)
                 val displayPath = fileAccess.toDisplayPath(snapshot.filePath)
@@ -223,13 +227,22 @@ class CheckpointManager @Inject constructor(
                         continue
                     }
 
+                    // 旧版快照没有大小上限：整读超大快照会在低内存机型 OOM 闪退，
+                    // 超限直接跳过并上报，不硬读。
+                    if (snapshotFile.length() > MAX_RESTORE_SNAPSHOT_BYTES) {
+                        FileLogger.w(TAG, "还原跳过（快照过大）: $displayPath")
+                        skipped += displayPath
+                        continue
+                    }
                     val snapshotContent = snapshotFile.readText()
                     // 文件在快照后被删除时 currentFp == null，同样按快照恢复。
                     fileLock.withLock(displayPath) {
                         fileAccess.writeFile(snapshot.filePath, snapshotContent, overwrite = true)
                     }
-                    // 回滚是一次「外部写入」：所有会话手上的版本都过期了
-                    fileAccess.fingerprint(snapshot.filePath)
+                    // 回滚是一次「外部写入」：所有会话手上的版本都过期了。
+                    // 指纹计算失败不算恢复失败，文件已经写回去了。
+                    runCatching { fileAccess.fingerprint(snapshot.filePath) }
+                        .getOrNull()
                         ?.let { versions.recordExternal(displayPath, it) }
                     restoredFileCount++
                     FileLogger.i(TAG, "还原覆盖: cp=${cp.id} path=$displayPath")
@@ -247,6 +260,13 @@ class CheckpointManager @Inject constructor(
                         restoredFileCount++
                         FileLogger.i(TAG, "还原删除: cp=${cp.id} path=$displayPath")
                     }
+                }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.w(TAG, "还原跳过（恢复失败）: ${snapshot.filePath}", e)
+                    skipped += runCatching { fileAccess.toDisplayPath(snapshot.filePath) }
+                        .getOrDefault(snapshot.filePath)
                 }
             }
         }
@@ -275,5 +295,8 @@ class CheckpointManager @Inject constructor(
 
         // 与 RemoteSftpFileAccess 的远程整文件上限一致：8 MiB。
         const val MAX_SNAPSHOT_BYTES = 8L * 1024 * 1024
+
+        // 恢复时整读快照的上限：新快照不超过 8 MiB，旧版无上限快照超此值跳过不硬读，防 OOM。
+        const val MAX_RESTORE_SNAPSHOT_BYTES = 16L * 1024 * 1024
     }
 }

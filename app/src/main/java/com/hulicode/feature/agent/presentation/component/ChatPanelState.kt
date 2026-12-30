@@ -275,6 +275,7 @@ internal fun rememberChatPanelState(
     val isCancelling by viewModel.isCancelling.collectAsStateWithLifecycle()
     val targetRewindMessageId by viewModel.targetRewindMessageId.collectAsStateWithLifecycle()
     val rewindConflicts by viewModel.rewindConflicts.collectAsStateWithLifecycle()
+    val rewindFailure by viewModel.rewindFailure.collectAsStateWithLifecycle()
     val pendingPlanApproval by viewModel.pendingPlanApproval.collectAsStateWithLifecycle()
     val pendingPlanApprovalSessionTitle by viewModel.pendingPlanApprovalSessionTitle.collectAsStateWithLifecycle()
     val navigationAnchors by viewModel.navigationAnchors.collectAsStateWithLifecycle()
@@ -366,6 +367,16 @@ internal fun rememberChatPanelState(
         }
         Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         viewModel.clearRewindConflicts()
+    }
+    // 回滚整体失败只提示原因不闪退，展示后立即清空避免重复弹。
+    LaunchedEffect(rewindFailure) {
+        val failure = rewindFailure ?: return@LaunchedEffect
+        Toast.makeText(
+            context,
+            context.getString(R.string.rewind_failed, failure),
+            Toast.LENGTH_LONG
+        ).show()
+        viewModel.clearRewindFailure()
     }
 
     // 插件聊天显示投影：只在当前本机会话的已完成助手消息上做纯文本投影，不写回消息本身。

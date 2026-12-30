@@ -1558,6 +1558,7 @@
     <string name="checkpoint_restore_conversation_desc">Keep current code, truncate conversation to this point</string>
     <string name="checkpoint_restore_code">Restore code only</string>
     <string name="checkpoint_restore_code_desc">Revert code to snapshot before this point, keep conversation</string>
+    <string name="rewind_failed">Rollback failed and did not finish: %1$s</string>
     <string name="checkpoint_skipped_single">Skipped 1 file: it changed after the snapshot, so it was left alone to keep those edits\n%1$s</string>
     <string name="checkpoint_skipped_multiple">Skipped %1$d files: they changed after the snapshot, so they were left alone to keep those edits\n%2$s</string>
     <string name="checkpoint_snapshot_too_large">File %2$s exceeds the checkpoint limit of %1$d MiB; the change was not applied.</string>

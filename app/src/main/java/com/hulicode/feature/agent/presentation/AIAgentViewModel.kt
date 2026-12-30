@@ -865,6 +865,13 @@ class AIAgentViewModel @Inject constructor(
         history.clearRewindConflicts()
     }
 
+    /** 最近一次回滚整体失败的原因；UI 消费后调用 [clearRewindFailure] 置空。 */
+    val rewindFailure: StateFlow<String?> = history.rewindFailure
+
+    fun clearRewindFailure() {
+        history.clearRewindFailure()
+    }
+
     fun openRewindMenu(messageId: String) {
         history.openRewindMenu(messageId)
     }

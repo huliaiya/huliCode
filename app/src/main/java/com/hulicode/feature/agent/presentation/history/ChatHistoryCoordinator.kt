@@ -17,6 +17,7 @@ import com.hulicode.feature.agent.presentation.hasVisibleContent
 import com.hulicode.feature.agent.presentation.run.AgentRunManager
 import com.hulicode.feature.agent.presentation.session.SessionCoordinator
 import com.hulicode.core.workspace.model.WorkspaceRef
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -358,6 +359,17 @@ class ChatHistoryCoordinator @Inject constructor(
         _rewindConflicts.value = emptyList()
     }
 
+    /**
+     * 最近一次回滚整体失败的原因（一次性状态，UI 展示后 [clearRewindFailure] 置空）。
+     * 回滚失败只提示、不闪退：异常绝不冒泡到 viewModelScope。
+     */
+    private val _rewindFailure = MutableStateFlow<String?>(null)
+    val rewindFailure: StateFlow<String?> = _rewindFailure.asStateFlow()
+
+    fun clearRewindFailure() {
+        _rewindFailure.value = null
+    }
+
     fun openRewindMenu(messageId: String) {
         _targetRewindMessageId.value = messageId
     }
@@ -376,6 +388,7 @@ class ChatHistoryCoordinator @Inject constructor(
         onFillPrompt: (String, List<AgentAttachment>) -> Unit
     ) {
         dismissRewindMenu()
+        try {
         agentRunManager.withSessionRewind(sessionId) {
             val target = messageRepository.getMessageById(messageId) ?: return@withSessionRewind
             if (target.sessionId != sessionId || target.isCompactionMarker || target.isContextSummary) return@withSessionRewind
@@ -395,6 +408,15 @@ class ChatHistoryCoordinator @Inject constructor(
                     onFillPrompt(target.content, target.attachments)
                 }
             }
+        }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 回滚任何一步失败（读库、写文件、后端已切换等）都只提示不闪退；
+            // 已恢复的文件/已删的消息不回滚，原因展示给用户判断是否重试。
+            FileLogger.e(TAG, "回滚失败: session=$sessionId message=$messageId option=$option", e)
+            _rewindFailure.value = e.message?.take(200)?.ifBlank { null }
+                ?: e.javaClass.simpleName
         }
     }
 

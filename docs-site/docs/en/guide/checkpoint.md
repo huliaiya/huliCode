@@ -10,7 +10,7 @@ If you are not happy with the code the AI wrote in a round, you can go back to b
    - **Restore conversation only**: removes the selected message and everything after it, keeping the current code.
    - **Restore code only**: undoes file changes from this round onward, keeping the conversation so you can review what happened.
 
-Restoring the conversation stops the current session request first. Context summaries generated after the rollback point are also undone; original messages before the rollback point are kept. Model usage and costs already incurred are not refunded.
+Restoring the conversation stops the current session request first. If restoring an individual file fails (for example the remote connection dropped), that file is skipped and listed in the result while the rest still restore; an overall rollback failure only shows the reason and never crashes the app. Context summaries generated after the rollback point are also undone; original messages before the rollback point are kept. Model usage and costs already incurred are not refunded.
 
 ## Scope and Limits
 
