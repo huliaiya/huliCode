@@ -111,7 +111,12 @@ internal fun BackgroundImageSheet(
 
     // 滑块位置由本地状态驱动：直接绑外部 alpha 会让每次拖动都走「写 DataStore → 回读 → 整个设置页重组」
     // 的往返，滑块因此跟不上手指。弹窗每次打开都重建，初值取当前设置即可。
-    var sliderPercent by remember { mutableFloatStateOf(BackgroundSettingsRepository.alphaToSlider(alpha)) }
+    // 按 imagePath 重建：选新图会把过低不透明度抬到默认档，滑块
+    // 须跟着新 alpha 显示，不能停在旧百分比。拖动中 imagePath
+    // 不变，不会与手指打架。
+    var sliderPercent by remember(imagePath) {
+        mutableFloatStateOf(BackgroundSettingsRepository.alphaToSlider(alpha))
+    }
 
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -169,6 +174,13 @@ internal fun BackgroundImageSheet(
                 },
                 valueRange = 0f..100f
             )
+            if (imagePath != null && sliderPercent <= 0f) {
+                Text(
+                    text = stringResource(R.string.settings_background_image_alpha_zero),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
 
             Row(
                 modifier = Modifier

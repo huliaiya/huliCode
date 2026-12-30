@@ -19,7 +19,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -27,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -138,7 +142,11 @@ fun Modifier.liquidGlassSurface(
     // 弹层内磨砂档：容器本身已高不透明（0.94）兜底不透字，卡面可更透
     // 露出弹层磨砂底 + 高光描边，而不是 0.68~0.88 的近实心白面。
     frostedOverlay: Boolean = false,
-    highlightAlphaScale: Float = 1f
+    highlightAlphaScale: Float = 1f,
+    // 高卡（编辑页片段内容等 minLines=8 大输入框组）关折射走磨砂
+    // 兜底：卡高接近/超出视口时 drawBackdrop 采样到背景层外区域
+    // 整面纯黑（新建提示词页片段内容大黑块），低 tint 压不住。
+    refraction: Boolean = true
 ): Modifier {
     // 弹层清理：AlertDialog/Popup/BottomSheet 都是独立窗口，CompositionLocal
     // 会把主窗口 Backdrop 原样带进去，跨窗口采样坐标/生命周期不可靠。
@@ -147,7 +155,19 @@ fun Modifier.liquidGlassSurface(
     // 不依赖每个 AlertDialog/Popup 调用点记得手动清。
     val hostView = LocalView.current
     val inOverlayWindow = remember(hostView) { isOverlayWindow(hostView) }
-    val backdrop = if (inOverlayWindow) null else LocalGlassBackdrop.current
+    val backdrop = if (inOverlayWindow || !refraction) null else LocalGlassBackdrop.current
+    // 系统性兜底：弱档卡高超过视口 55% 自动降磨砂，不依赖每个
+    // 高卡调用点记得关折射。只在翻档时写状态，滚动帧不重组。
+    val screenHeightPx = with(LocalDensity.current) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
+    var tallWeak by remember { mutableStateOf(false) }
+    val tallGuard = if (!strongRefraction && refraction) {
+        Modifier.onGloballyPositioned { coordinates ->
+            val tall = coordinates.size.height > screenHeightPx * 0.55f
+            if (tall != tallWeak) tallWeak = tall
+        }
+    } else Modifier
     // 弱档性能分级见 GlassTier：256MB 档仍真折射只减档，不退实心。
     val glassContext = LocalContext.current
     // Android 12 以下无 RenderEffect blur：弱档按 REDUCED 采样背景。
@@ -191,8 +211,8 @@ fun Modifier.liquidGlassSurface(
     // CornerBasedShape（如 GenericShape）保留原轮廓、降级为无 lens。
     val lensSupported = shape is CornerBasedShape || shape == RectangleShape
     val backdropShape = if (shape == RectangleShape) RoundedCornerShape(0.dp) else shape
-    return if (backdrop != null && !frostedWeak) {
-        this.then(surfaceAlpha).then(
+    return if (backdrop != null && !frostedWeak && !tallWeak) {
+        this.then(tallGuard).then(surfaceAlpha).then(
         // 卡片/轨道类同样真折射：此前弱档只 blur(6dp) 无 lens，叠高 tint
         // 就是白毛玻璃（rc.8 首页/对话/设置卡片）；现照 Kyant0 卡片配方
         // vibrancy + blur(2dp) + lens，强度略低于滑块水滴。
@@ -241,7 +261,7 @@ fun Modifier.liquidGlassSurface(
     } else {
         // 无 Backdrop 兜底（弹层/抽屉内）：高不透明主题面，不透字；
         // 此前深色只给白 15% 左右，下层文字直接透上来。
-        clip(shape)
+        this.then(tallGuard).clip(shape)
             .background(
                 (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
                     // 无 Backdrop 多在弹层/菜单/抽屉：下层是对话文字，
@@ -282,7 +302,8 @@ fun Modifier.globalCardSurface(
     shape: Shape,
     defaultColor: Color,
     tintColor: Color? = null,
-    frostedOverlay: Boolean = false
+    frostedOverlay: Boolean = false,
+    refraction: Boolean = true
 ): Modifier {
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
@@ -317,7 +338,8 @@ fun Modifier.globalCardSurface(
             tintAlpha = 0.04f + 0.16f * com.hulicode.core.theme.LocalCardAlpha.current,
             strongRefraction = false,
             tintColor = tintColor,
-            frostedOverlay = frostedOverlay
+            frostedOverlay = frostedOverlay,
+            refraction = refraction
         )
         else -> clip(shape).background(defaultColor)
     }

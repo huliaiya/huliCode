@@ -199,7 +199,7 @@ internal fun SkillEditorScreen(
             }
 
             SettingsGroupHeader(text = stringResource(R.string.skills_instructions))
-            SettingsGroup {
+            SettingsGroup(refraction = false) {
                 AppTextField(
                     value = instructions,
                     onValueChange = { instructions = it },

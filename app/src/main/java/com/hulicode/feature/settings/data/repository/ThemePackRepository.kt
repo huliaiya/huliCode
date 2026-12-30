@@ -217,7 +217,11 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         val activeSelection = if (background != null && packagedImage == null) {
             selected.reset(ThemePackSlot.BACKGROUND)
         } else selected
+        // 个人图文件已不存在（被清/备份还原路径对不上）时不进
+        // backgroundPath：此前路径非空、页面透明、设置显示已设置，
+        // 却永远画不出图。失效路径按未设置处理。
         val personalImage = prefs[BACKGROUND_IMAGE_KEY]
+            ?.takeIf { java.io.File(it).isFile }
         val activePersonalImage = personalImage.takeUnless { prefs[PERSONAL_BACKGROUND_HIDDEN_KEY] == true }
         val personalAlpha = (prefs[BACKGROUND_ALPHA_KEY] ?: BackgroundSettingsRepository.DEFAULT_ALPHA)
             .coerceIn(BackgroundSettingsRepository.MIN_ALPHA, BackgroundSettingsRepository.MAX_ALPHA)

@@ -136,6 +136,8 @@ internal fun SettingsGroupHeader(text: String) {
 internal fun SettingsGroup(
     modifier: Modifier = Modifier,
     frostedOverlay: Boolean = false,
+    // 高卡关折射走磨砂兜底，防采样背景层外整面纯黑（见 GlassBackdrop）。
+    refraction: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val corner = globalCardCornerDp(com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
@@ -147,7 +149,8 @@ internal fun SettingsGroup(
             // 此前 tint 默认 0.70 且无 lens，设置卡是白毛玻璃。
             if (globalMaterial) Modifier.globalCardSurface(
                 RoundedCornerShape(corner), MaterialTheme.semanticColors.cardSurface,
-                frostedOverlay = frostedOverlay
+                frostedOverlay = frostedOverlay,
+                refraction = refraction
             ) else Modifier
         ),
         shape = RoundedCornerShape(corner),

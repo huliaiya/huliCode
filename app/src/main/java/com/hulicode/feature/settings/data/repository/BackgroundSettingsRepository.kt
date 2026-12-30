@@ -1,7 +1,13 @@
 package com.hulicode.feature.settings.data.repository
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import com.hulicode.R
 import com.hulicode.core.theme.ThemePackSlot
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +29,10 @@ class BackgroundSettingsRepository @Inject constructor(
     private val themePacks: ThemePackRepository
 ) {
     companion object {
-        const val DEFAULT_ALPHA = 0.15f
+        // 默认 85%：此前 15% 压在白色底色上若有若无，用户选完图
+        // 以为没生效（rc.31 真机仍报）。选新图时存量 alpha 过低
+        // 也会抬到这一档，之后拖滑块仍以滑块为准。
+        const val DEFAULT_ALPHA = 0.85f
         /**
          * 背景不透明度上限 1：滑块百分比即实际不透明度，100% 为背景图
          * 完全显示、0% 完全透明。此前上限压到 0.2 且滑块 100% 只等于
@@ -56,9 +65,9 @@ class BackgroundSettingsRepository @Inject constructor(
      * 选择新背景图：把 [uri] 拷贝到私有目录 backgrounds/ 后替换旧图。
      * 先写新文件成功再更新 DataStore，失败时旧背景保持不变。
      */
-    suspend fun setBackgroundImage(uri: Uri) {
+    suspend fun setBackgroundImage(uri: Uri): Boolean {
         val extension = extensionFor(uri)
-        val target = File(context.filesDir, "backgrounds/bg_${System.currentTimeMillis()}.$extension")
+        var target = File(context.filesDir, "backgrounds/bg_${System.currentTimeMillis()}.$extension")
         target.parentFile?.mkdirs()
         val copied = withContext(Dispatchers.IO) {
             runCatching {
@@ -82,10 +91,32 @@ class BackgroundSettingsRepository @Inject constructor(
                 target.length() in 1..MAX_BACKGROUND_BYTES
             }.getOrDefault(false)
         }
-        if (!copied) {
-            // 失败/超限不留半成品文件占私有目录，旧背景保持不变。
+        // 落盘前验可解码：HEIC/AVIF 等 BitmapFactory 解不出的格式此前
+        // 路径照样写进 DataStore，背景层解码失败静默不画、设置里还
+        // 显示已设置。先试 ImageDecoder 转码 jpg，仍不行就拒绝并提示，
+        // 不写路径、旧背景保持不变。
+        val usable = copied && withContext(Dispatchers.IO) {
+            if (isDecodable(target)) true else {
+                val transcoded = transcodeToJpeg(target)
+                if (transcoded != null) {
+                    runCatching { target.delete() }
+                    target = transcoded
+                    true
+                } else false
+            }
+        }
+        if (!usable) {
+            // 失败/超限/无法解码不留半成品文件，旧背景保持不变，并
+            // 明确提示，不再静默失败让用户以为设上了。
             withContext(Dispatchers.IO) { runCatching { target.delete() } }
-            return
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    context,
+                    R.string.settings_background_image_failed,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return false
         }
         var oldPath: String? = null
         themePacks.editAppearance {
@@ -93,14 +124,70 @@ class BackgroundSettingsRepository @Inject constructor(
             it[BACKGROUND_IMAGE_KEY] = target.absolutePath
             it.remove(PERSONAL_BACKGROUND_HIDDEN_KEY)
             themePacks.resetSelection(it, ThemePackSlot.BACKGROUND)
+            // 存量不透明度过低（含曾拖到 0）时选新图直接抬到默认档：
+            // 此前 alpha=0 选图后背景层直接 return、整页无图，弹窗
+            // 预览却照常显示。resetSelection 之后再写，确保写进个人
+            // alpha 而不是主题包槽位。用户之后拖滑块仍以滑块为准。
+            val currentAlpha = it[BACKGROUND_ALPHA_KEY] ?: DEFAULT_ALPHA
+            if (currentAlpha < 0.5f) {
+                themePacks.setBackgroundOpacity(it, DEFAULT_ALPHA)
+            }
         }
         oldPath?.let { runCatching { File(it).delete() } }
+        return true
+    }
+
+    /** 文件能否被背景层解码（bounds 校验，不全量解码）。 */
+    private fun isDecodable(file: File): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
+        return bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
+    /**
+     * BitmapFactory 解不出的格式（HEIC/AVIF 等）用 ImageDecoder 转码
+     * jpg（API 28+，长边封顶 2560 控制内存）；失败返回 null。
+     */
+    private fun transcodeToJpeg(source: File): File? {
+        if (Build.VERSION.SDK_INT < 28) return null
+        val out = File(source.parentFile, source.nameWithoutExtension + ".jpg")
+        return try {
+            val bitmap = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(source)
+            ) { decoder, info, _ ->
+                val longest = maxOf(info.size.width, info.size.height)
+                if (longest > 2560) {
+                    val scale = 2560f / longest
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+            out.outputStream().use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+            }
+            bitmap.recycle()
+            if (out.length() in 1..MAX_BACKGROUND_BYTES && isDecodable(out)) out
+            else {
+                runCatching { out.delete() }
+                null
+            }
+        } catch (e: Exception) {
+            runCatching { out.delete() }
+            null
+        } catch (e: OutOfMemoryError) {
+            runCatching { out.delete() }
+            null
+        }
     }
 
     /** 备份还原：登记已落盘的背景图文件为当前背景（文件须在私有 backgrounds/ 内）。 */
     suspend fun restoreBackgroundImage(file: File) {
         // 与选择新图同一上限：备份还原的超大背景图不登记为当前背景。
         if (!file.isFile || file.length() !in 1..MAX_BACKGROUND_BYTES) return
+        // 备份里的背景图解不出就不登记，避免路径非空却永远画不出图。
+        if (!withContext(Dispatchers.IO) { isDecodable(file) }) return
         var oldPath: String? = null
         themePacks.editAppearance {
             oldPath = it[BACKGROUND_IMAGE_KEY]

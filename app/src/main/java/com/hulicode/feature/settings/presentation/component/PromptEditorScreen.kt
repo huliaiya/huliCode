@@ -182,7 +182,7 @@ internal fun PromptEditorScreen(
             }
 
             SettingsGroupHeader(text = stringResource(R.string.prompts_field_content))
-            SettingsGroup {
+            SettingsGroup(refraction = false) {
                 AppTextField(
                     value = content,
                     onValueChange = { content = it },

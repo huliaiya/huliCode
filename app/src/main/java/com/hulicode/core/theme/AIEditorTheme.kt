@@ -266,6 +266,11 @@ fun AIEditorTheme(
         // 0.20（滑块 70% 透明）~0.68（默认不透明），折射层另有 tint 提亮。
         val a = if (miuiGlobal) miuiCardAlpha else if (effectiveGlass) {
             0.20f + 0.48f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+        } else if (hasCustomBackground) {
+            // 默认档此前漏了：卡面恒不透明（默认 cardAlpha=1），
+            // 背景图只剩卡片间隙细条，等于没设。与 MIUI 同口径
+            // 钳 0.82~0.94，背景在卡面下 faint 透出、文字仍可读。
+            cardAlpha.coerceIn(0.82f, 0.94f)
         } else cardAlpha.coerceIn(0.3f, 1f)
         if (miuiGlobal) {
             // 全局 MIUI 照 compose-miuix-ui/miuix 的 light/darkColorScheme 中性面：
@@ -304,6 +309,8 @@ fun AIEditorTheme(
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
     val cardA = if (miuiGlobal) miuiCardAlpha else if (effectiveGlass) {
         0.20f + 0.48f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+    } else if (hasCustomBackground) {
+        cardAlpha.coerceIn(0.82f, 0.94f)
     } else cardAlpha.coerceIn(0.3f, 1f)
     val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA, miuiGlobal, hasCustomBackground, darkTheme) {
         val baseScheme = if (miuiGlobal) {

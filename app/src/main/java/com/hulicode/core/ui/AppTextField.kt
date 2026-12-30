@@ -48,13 +48,15 @@ fun appTextFieldColors(
     val transparentContainer = unfocusedContainerColor.alpha == 0f
     val effectiveUnfocusedContainer = when {
         transparentContainer -> unfocusedContainerColor
-        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
+        // MIUI 输入框此前 alpha=1 实心，有背景图时整块盖住；
+        // 0.90 与 MIUI 卡面同口径，背景 faint 透出不透字。
+        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
         glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
         else -> unfocusedContainerColor
     }
     val effectiveFocusedContainer = when {
         transparentContainer -> focusedContainerColor
-        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
+        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
         glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
         else -> focusedContainerColor
     }

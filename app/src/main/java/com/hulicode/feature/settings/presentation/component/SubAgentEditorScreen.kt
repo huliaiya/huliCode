@@ -359,7 +359,7 @@ internal fun SubAgentEditorScreen(
             }
 
             SettingsGroupHeader(text = stringResource(R.string.subagent_prompt))
-            SettingsGroup {
+            SettingsGroup(refraction = false) {
                 AppTextField(
                     value = prompt,
                     onValueChange = { prompt = it },

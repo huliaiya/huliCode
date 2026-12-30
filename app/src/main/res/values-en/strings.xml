@@ -605,6 +605,8 @@
     <string name="settings_background_image_alpha">Opacity</string>
     <string name="settings_background_image_pick">Pick image</string>
     <string name="settings_background_image_remove">Remove background</string>
+    <string name="settings_background_image_failed">Could not set background: image too large or undecodable format; previous background kept</string>
+    <string name="settings_background_image_alpha_zero">Background is set but opacity is 0%, so it will not show</string>
     <string name="provider_cache_anthropic_title">Anthropic cache breakpoints</string>
     <string name="provider_cache_anthropic_subtitle">Mark system/tools/messages prefixes with explicit cache breakpoints to cut repeated input cost</string>
     <string name="provider_cache_openai_chat_title">OpenAI-compatible cache key</string>
