@@ -514,7 +514,14 @@ class SessionCoordinator @Inject constructor(
             val pendingSessionId = pendingSession?.id
             // 焦点抖动恢复优先于启动模式：断连重连回到同一工作区时回到抖动前会话，
             // 不新建空会话。待跟进/待新建是用户明确动作，仍排在抖动恢复之前。
-            val jitterRestoreId = if (pendingSessionId == null && pendingNew == null) {
+            // 抖动期间用户已主动切到本工作区另一会话时，以当前选中为准，
+            // 焦点恢复不得把他切回抖动前会话（UI 层跨会话串话）。
+            val currentValidId = _currentSessionId.value
+                ?.takeIf { sessionInWorkspace(focus, it) != null }
+            val jitterRestoreId = if (pendingSessionId == null && pendingNew == null &&
+                (currentValidId == null ||
+                    currentValidId == freshFocusLossSnapshot(ref, path)?.sessionId)
+            ) {
                 freshFocusLossSnapshot(ref, path)?.sessionId
                     ?.takeIf { sessionInWorkspace(focus, it) != null }
             } else {
@@ -525,6 +532,7 @@ class SessionCoordinator @Inject constructor(
             val savedSessionRunning = savedId?.let(agentRunManager::isSessionRunning) == true
             val startupSessionMode = if (
                 pendingSessionId == null && pendingNew == null && jitterRestoreId == null &&
+                currentValidId == null &&
                 !(restoreSavedSession && savedId != null) && !savedSessionRunning
             ) {
                 generalSettingsRepository.startupSessionMode()
@@ -542,6 +550,7 @@ class SessionCoordinator @Inject constructor(
             } else {
                 resolveStartupSessionId(
                     pendingSessionId = pendingSessionId,
+                    currentSessionId = currentValidId,
                     jitterRestoreSessionId = jitterRestoreId,
                     savedSessionId = savedId,
                     restoreSavedSession = restoreSavedSession,
@@ -960,9 +969,12 @@ internal fun resolveStartupSessionId(
     recentSessionId: String?,
     emptyRecentSessionId: String?,
     startupSessionMode: StartupSessionMode?,
-    jitterRestoreSessionId: String? = null
+    jitterRestoreSessionId: String? = null,
+    currentSessionId: String? = null
 ): String? = when {
     pendingSessionId != null -> pendingSessionId
+    // 当前选中仍属本工作区（抖动期间用户主动切换）：不被抖动恢复/启动模式覆盖。
+    currentSessionId != null -> currentSessionId
     jitterRestoreSessionId != null -> jitterRestoreSessionId
     restoreSavedSession && savedSessionId != null -> savedSessionId
     savedSessionRunning && savedSessionId != null -> savedSessionId

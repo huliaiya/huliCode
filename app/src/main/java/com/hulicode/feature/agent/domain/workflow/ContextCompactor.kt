@@ -490,11 +490,15 @@ class ContextCompactor @Inject constructor(
             var compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
 
             // 压缩后仍超预算或没变短时不许丢弃：依次截摘要、再缩保留段、最后换本地兜底。
+            // 截摘要的目标必须同时受「压完要比原文短」约束：窗口大时 summaryRoom
+            // 很大，按它比例截仍可能比原文长，出现 62608 -> 62608 的无收益失败。
             if (compactedTokens > inputBudget || compactedTokens >= estimatedTotal) {
+                val benefitCap = (estimatedTotal - fixedTokens).coerceAtLeast(MIN_SUMMARY_ROOM_TOKENS)
                 for (ratio in listOf(0.7, 0.5, 0.3)) {
                     val trimmed = CompactionText.trimToTokens(
                         storedSummary,
-                        (summaryRoom.coerceAtLeast(MIN_SUMMARY_ROOM_TOKENS) * ratio).toInt().coerceAtLeast(64)
+                        (minOf(summaryRoom.coerceAtLeast(MIN_SUMMARY_ROOM_TOKENS), benefitCap) * ratio)
+                            .toInt().coerceAtLeast(64)
                     )
                     if (trimmed.isBlank() || trimmed == storedSummary) continue
                     storedSummary = trimmed
@@ -503,15 +507,19 @@ class ContextCompactor @Inject constructor(
                     if (compactedTokens <= inputBudget && compactedTokens < estimatedTotal) break
                 }
             }
-            if (compactedTokens > inputBudget) {
-                for (divisor in listOf(2, 4, 8)) {
+            // 没变短（即使没超预算）同样要缩保留段：此前只在超预算时缩，
+            // 大窗口模型下保留段过大直接判无收益、保留原历史反复失败。
+            if (compactedTokens > inputBudget || compactedTokens >= estimatedTotal) {
+                for (divisor in listOf(2, 4, 8, 16)) {
                     resultTail = sanitizeTail(resultTail, (tailRoom / divisor).coerceAtLeast(128), dropOldest = false)
                     compacted = buildResult(storedSummary, resultTail)
                     compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
-                    if (compactedTokens <= inputBudget) break
+                    if (compactedTokens <= inputBudget && compactedTokens < estimatedTotal) break
                 }
             }
-            if (compactedTokens > inputBudget && !usedLocalFallback && material.isNotEmpty()) {
+            if ((compactedTokens > inputBudget || compactedTokens >= estimatedTotal) &&
+                !usedLocalFallback && material.isNotEmpty()
+            ) {
                 tracker.localFallback("摘要仍超出预算，已降级本地兜底摘要")
                 storedSummary = LocalFallbackSummary.build(
                     material, previousSummary, (localBudget / 2).coerceAtLeast(128)

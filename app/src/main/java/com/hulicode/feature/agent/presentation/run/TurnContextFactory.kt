@@ -306,6 +306,11 @@ class TurnContextFactory @Inject constructor(
             language = null,
             sessionId = sessionId,
             mode = mode,
+            modeBeforePlan = session?.modeBeforePlan,
+            goal = session?.goal,
+            goalStatus = session?.goalStatus,
+            reasoningEffort = session?.reasoningEffort?.apiValue,
+            fastMode = session?.fastMode ?: false,
             turn = WorkflowTurnContext(
                 runId = UUID.randomUUID().toString(),
                 sessionRef = SessionRef.Room(sessionId),

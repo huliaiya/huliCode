@@ -314,25 +314,40 @@ class TerminalSessionTool @Inject constructor(
             else -> ToolResult.Error("缺少或非法的 action 参数（应为 start/send/key/read/close）")
         }
 
-    /** 克隆自动绑定的扫描根：会话工作区优先，为空时回退当前工作区。 */
-    private fun scanRoot(projectRoot: String): String =
-        projectRoot.ifBlank { runCatching { workspaceRepository.currentPath() }.getOrDefault("") }
+    /**
+     * 克隆自动绑定的扫描根：以本会话工作区为准。
+     * 有会话上下文但 projectRoot 为空时 fail-closed 返回空（不扫描），
+     * 绝不回退前台当前工作区——否则并发时另一会话前台的仓库会被误绑到本会话。
+     * 只有无会话上下文才回退当前工作区。
+     */
+    private fun scanRoot(projectRoot: String, sourceSessionId: String? = null): String =
+        projectRoot.ifBlank {
+            if (sourceSessionId.isNullOrBlank()) {
+                runCatching { workspaceRepository.currentPath() }.getOrDefault("")
+            } else {
+                ""
+            }
+        }
 
     /**
-     * 本会话可见的终端标签：用户交互标签（无归属）与本会话创建的标签。
-     * 其它会话创建的标签不可见、不可读/写/关——此前 tabForCall 只查
-     * 工作区，同工作区另一会话猜到 tab id 即可读输出、发输入、关闭。
+     * 本会话可见的终端标签：有会话上下文时只见本会话创建的标签；
+     * 无归属的用户交互标签也不再对所有 AI 会话开放读/写/关——并发会话
+     * 会读到同一标签的输出并互相发输入，是跨会话串话的一条通道。
      * 无会话上下文时只见无归属标签（fail-closed）。
      */
     private fun visibleTabs(sourceSessionId: String?) =
         sessionManager.listTabs().filter {
-            it.sourceSessionId == null || it.sourceSessionId == sourceSessionId
+            if (sourceSessionId.isNullOrBlank()) {
+                it.sourceSessionId == null
+            } else {
+                it.sourceSessionId == sourceSessionId
+            }
         }
 
     /** git 类命令执行前快照已有仓库；非 git 命令返回 null 表示无需检测。 */
-    private suspend fun snapshotBefore(command: String?, projectRoot: String): Pair<String, Set<String>?>? {
+    private suspend fun snapshotBefore(command: String?, projectRoot: String, sourceSessionId: String? = null): Pair<String, Set<String>?>? {
         if (command.isNullOrBlank() || !repoAutoBinder.mightChangeRepo(command)) return null
-        val root = scanRoot(projectRoot)
+        val root = scanRoot(projectRoot, sourceSessionId)
         return root to repoAutoBinder.snapshotRepos(root)
     }
 
@@ -377,7 +392,7 @@ class TerminalSessionTool @Inject constructor(
         }
         val title = args["title"]?.asPlainString()
         val notify = args["notify"]?.asPlainString()?.toBooleanStrictOrNull() ?: false
-        val snapshot = snapshotBefore(command, context.projectRoot)
+        val snapshot = snapshotBefore(command, context.projectRoot, context.sessionId)
         val tabId = try {
             withContext(Dispatchers.Main) { sessionManager.startBackgroundCommand(command, title, notify, context.sessionId) }
         } catch (e: CancellationException) {
@@ -413,7 +428,7 @@ class TerminalSessionTool @Inject constructor(
             return
         }
         val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
-        val snapshot = if (submit) snapshotBefore(input, context.projectRoot) else null
+        val snapshot = if (submit) snapshotBefore(input, context.projectRoot, context.sessionId) else null
 
         val before = withContext(Dispatchers.Main) {
             if (visibleTabs(context.sessionId).none { it.id == tabId }) null
@@ -477,7 +492,7 @@ class TerminalSessionTool @Inject constructor(
     ): ToolResult {
         val command = args["command"]?.asPlainString()
             ?: return ToolResult.Error("start 操作缺少必需参数：command")
-        val snapshot = snapshotBefore(command, projectRoot)
+        val snapshot = snapshotBefore(command, projectRoot, sourceSessionId)
         var tabId: String? = null
         var running = false
         val result = withContext(Dispatchers.Main) {
@@ -538,7 +553,7 @@ class TerminalSessionTool @Inject constructor(
         val input = args["input"]?.asPlainString()
             ?: return ToolResult.Error("send 操作缺少必需参数：input")
         val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
-        val snapshot = if (submit) snapshotBefore(input, projectRoot) else null
+        val snapshot = if (submit) snapshotBefore(input, projectRoot, sourceSessionId) else null
         var sent = false
         var running = false
         val result = withContext(Dispatchers.Main) {

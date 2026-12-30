@@ -103,6 +103,14 @@ class StatefulAgentWorkflow @Inject constructor(
     override suspend fun compactSession(sessionId: String, onEvent: suspend (AgentEvent) -> Unit): Boolean =
         runCompactor.compactSession(sessionId, onEvent)
 
+    /** 手动压缩带上会话上下文，让固定开销（系统提示+工具）按真实请求口径计入预算。 */
+    override suspend fun compactSession(context: AgentContext, onEvent: suspend (AgentEvent) -> Unit): Boolean {
+        val sessionId = (context.turn?.sessionRef as? SessionRef.Room)?.opaqueId
+            ?: context.sessionId
+            ?: return false
+        return runCompactor.compactSession(sessionId, context, onEvent)
+    }
+
     /** 核心 Reducer，接收旧状态与 Action，返回新状态以及触发的副作用列表 (纯函数) */
     private fun reduce(
         state: AgentSessionState,

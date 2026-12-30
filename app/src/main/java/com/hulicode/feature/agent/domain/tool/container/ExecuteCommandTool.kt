@@ -116,8 +116,14 @@ class ExecuteCommandTool @Inject constructor(
         val command = args["command"]?.jsonPrimitive?.contentOrNull
             ?: return ToolResult.Error("缺少必需参数：command")
 
-        val workdir = runCatching { workspaceRepository.currentPath() }.getOrDefault("")
-        val scanRoot = projectRoot.ifBlank { workdir }
+        // 工作目录以本会话绑定的 projectRoot 为准，绝不跟随前台当前工作区：
+        // 两会话并发时前台切到另一仓库，后台会话的 Bash 若取全局 currentPath
+        // 就会在别人的仓库里执行、看到并接手不属于本会话的改动（跨会话串话）。
+        // 只有无会话上下文（projectRoot 为空）才回退当前工作区。
+        val workdir = projectRoot.ifBlank {
+            runCatching { workspaceRepository.currentPath() }.getOrDefault("")
+        }
+        val scanRoot = workdir
         val gitCommand = repoAutoBinder.mightChangeRepo(command)
         val reposBefore = if (gitCommand) repoAutoBinder.snapshotRepos(scanRoot) else emptySet()
         return try {
@@ -159,9 +165,12 @@ class ExecuteCommandTool @Inject constructor(
 
         // 限幅累积：喂回模型的最终结果只保留开头+结尾，避免超大输出撑爆上下文。
         val accumulated = BoundedOutput()
-        val workdir = runCatching { workspaceRepository.currentPath() }.getOrDefault("")
-        // projectRoot 为空时回退命令实际工作目录，否则扫描根为空、克隆永远检测不到。
-        val scanRoot = context.projectRoot.ifBlank { workdir }
+        // 同非流式路径：工作目录以本会话 projectRoot 为准，不跟随前台工作区，
+        // 避免并发会话的 Bash 串到另一会话的仓库执行。
+        val workdir = context.projectRoot.ifBlank {
+            runCatching { workspaceRepository.currentPath() }.getOrDefault("")
+        }
+        val scanRoot = workdir
         val gitCommand = repoAutoBinder.mightChangeRepo(command)
         val reposBefore = if (gitCommand) repoAutoBinder.snapshotRepos(scanRoot) else emptySet()
         try {

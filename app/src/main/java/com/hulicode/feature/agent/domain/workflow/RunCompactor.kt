@@ -3,9 +3,12 @@ package com.hulicode.feature.agent.domain.workflow
 import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.model.GoalStatus
+import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolRegistry
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,14 +21,29 @@ class RunCompactor @Inject constructor(
     private val contextCompactor: ContextCompactor,
     private val modelResolver: WorkflowModelResolver,
     private val messagePersistenceUseCase: MessagePersistenceUseCase,
-    private val pluginHookDispatcher: AgentHookDispatcher
+    private val pluginHookDispatcher: AgentHookDispatcher,
+    private val systemPromptProvider: SystemPromptProvider,
+    private val toolRegistry: ToolRegistry
 ) {
     /**
      * 手动压缩指定会话（供 /compress 命令调用）。压缩结果由 [ContextCompactor] 内部持久化，
      * 进度事件经 [onEvent] 推送。
      * @return 是否实际触发了压缩（历史过短时返回 false，不改动）。
      */
-    suspend fun compactSession(sessionId: String, onEvent: suspend (AgentEvent) -> Unit): Boolean {
+    suspend fun compactSession(sessionId: String, onEvent: suspend (AgentEvent) -> Unit): Boolean =
+        compactSession(sessionId, context = null, onEvent = onEvent)
+
+    /**
+     * 手动压缩（带会话上下文版）：把真实请求会带的系统提示与工具定义一并
+     * 传给 [ContextCompactor] 计入固定开销。此前手动压缩只算历史，预算口径
+     * 与构成条对不上（系统 62.4k + 对话 72.8k 时失败文案只报 62608），
+     * 保留段/摘要目标按错误预算选，压完仍进不了真实请求预算或被判无收益。
+     */
+    suspend fun compactSession(
+        sessionId: String,
+        context: AgentContext?,
+        onEvent: suspend (AgentEvent) -> Unit
+    ): Boolean {
         val provider = modelResolver.effectiveProvider(sessionId)
         val history = messagePersistenceUseCase.buildHistory(sessionId, "__manual_compress__")
         // 不按条数拦截：1-2 条超大消息同样要能压；是否无收益由 ContextCompactor 按估算判断。
@@ -36,7 +54,31 @@ class RunCompactor @Inject constructor(
         // 摘要仍用专用压缩模型（尊重用户选择），但保留最近消息的窗口预算按主聊天模型算，
         // 与自动压缩一致——否则小窗口的压缩模型会让手动压缩保留的最近上下文偏少。
         // 手动压缩不受可压缩量门槛与失败退避限制：用户明确要求就压，成功后退避清零。
-        val result = contextCompactor.compactIfNeeded(history, compactionProvider, sessionId, force = true, windowProvider = provider, onEvent = onEvent, manual = true)
+        val systemPrompt = context?.let {
+            runCatching { systemPromptProvider.buildForRequest(it).text }.getOrDefault("")
+        }.orEmpty()
+        val tools = if (context == null) {
+            emptyList()
+        } else {
+            val all = toolRegistry.getAvailableTools()
+            val definition = context.agentDefinition
+            when {
+                definition != null -> {
+                    val allowed = definition.filterToolNames(all.map { it.name }).toSet()
+                    all.filter { it.name in allowed }
+                }
+                else -> all.filterNot {
+                    it.name == "messageParent" ||
+                        it.name == if (context.goalStatus == GoalStatus.ACTIVE) "planMode" else "goalStatus"
+                }
+            }
+        }
+        val result = contextCompactor.compactIfNeeded(
+            history, compactionProvider, sessionId,
+            force = true, windowProvider = provider,
+            systemPrompt = systemPrompt, tools = tools,
+            onEvent = onEvent, manual = true
+        )
         return result.compacted
     }
 
