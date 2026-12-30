@@ -501,6 +501,7 @@ class LlmRequestPipeline @Inject constructor(
         // 提交点：最终 AssistantText 已发出后插话只入队等下一次请求注入，
         // 不得再发同 id 部分消息覆盖已落库的 toolCalls/签名/附件。
         var finalAssistantEmitted = false
+        var judgeProvider: AIProvider? = null
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
@@ -512,7 +513,7 @@ class LlmRequestPipeline @Inject constructor(
             MaxTokensLearning.learnedLimit(provider.providerId, provider.baseUrl, provider.model)
                 ?.let { outputLimit = minOf(outputLimit, it) }
             // 辅助判定模型（深度思考设置）：未选/装配失败为 null，回退本地规则。
-            val judgeProvider = if (loopSettings.detectionEnabled &&
+            judgeProvider = if (loopSettings.detectionEnabled &&
                 LoopJudge.needsJudge(loopSettings.detectionMode, loopSettings.judgeModel.isNotBlank())
             ) {
                 runCatching {
@@ -610,6 +611,7 @@ class LlmRequestPipeline @Inject constructor(
             else if (preSlim == 1) outputLimit = minOf(outputLimit, 32_768)
             // 确认循环后自动重试本轮：不清空会话历史与工具结果（attemptMessages 始终以
             // messagesToSend 为底），只截断复读、保留已生成有效内容并追加防循环指令续跑。
+            var firstAttempt = true
             while (true) {
             val loopGuard = ReasoningLoopGuard(loopGuardConfig, callStartElapsed)
             val basePenalty = provider.repetitionPenalty ?: RepetitionPenalty.DEFAULT
@@ -622,7 +624,15 @@ class LlmRequestPipeline @Inject constructor(
                     presencePenalty = attemptContext.loopGuard.presencePenalty ?: basePenalty.presencePenalty
                 )
             }
-            val attemptPredicted = ContextTokenEstimator.estimate(attemptPrompt, attemptMessages, tools)
+            // 插话重发快速通道首尝试复用锚点预测，不再全量估算历史：
+            // 第二次插话时历史叠加 partial/插话，全量估算与请求序列化、
+            // 落库峰值叠加易 OOM 闪退。瘦身/重试改动后仍重新估算。
+            val attemptPredicted = if (firstAttempt && fastResend && preSlim == 0) {
+                predictedInput
+            } else {
+                ContextTokenEstimator.estimate(attemptPrompt, attemptMessages, tools)
+            }
+            firstAttempt = false
             provider.clampOutputTokensForInput(attemptPredicted, contextWindow, outputLimit)
             // 大上下文 504 零原样重发：阶段预算恒为 0，第一次网关失败就
             // 抛回这里换更小的包。锁定口径取原始预测与本阶段体量较大者：
@@ -1173,6 +1183,11 @@ class LlmRequestPipeline @Inject constructor(
 
                 if (aiResponse.content.isNotBlank() || aiResponse.toolCalls.isNotEmpty() || attachments.isNotEmpty()) {
                     val persisted = CompletableDeferred<Unit>()
+                    // 提交点在 send 之前置位：send 挂起期间被第二次插话
+                    // 取消时 final 元素可能已入 channel，若标志仍为 false
+                    // catch 会再发同 id partial，两条同 id AssistantText
+                    // 撞收集方/UI（duplicate key 等）闪退。
+                    finalAssistantEmitted = true
                     sendEvent(
                         AgentEvent.AssistantText(
                             aiResponse.content,
@@ -1190,7 +1205,6 @@ class LlmRequestPipeline @Inject constructor(
                             generationWindowMillis = stream.generationWindowMillis(callDurationMillis)
                         )
                     )
-                    finalAssistantEmitted = true
                     // 收集方漏完成信号时不能永久卡死整轮：超时后继续，
                     // 落库保序由收集方正常完成信号保证，超时仅作防死锁兜底。
                     withTimeoutOrNull(PERSISTED_AWAIT_TIMEOUT_MS) { persisted.await() }
@@ -1225,7 +1239,7 @@ class LlmRequestPipeline @Inject constructor(
             ]?.parent?.isActive ?: true
             if (!parentActive) throw interrupted
             callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
-            if (finalAssistantEmitted) {
+            if (finalAssistantEmitted || stream.finalResponse != null) {
                 // 流已完成、最终消息（含 toolCalls）已发出，插话恰在等落库
                 // 确认时到达：按正常响应收尾，工具照常执行，插话留在队列
                 // 由下一次 CallLlm 注入。此前无条件再发同 id 部分消息，
@@ -1255,7 +1269,7 @@ class LlmRequestPipeline @Inject constructor(
             // 不响应父取消）卡死到 ANR，通道已关闭时抛错还会逃逸。
             // 超时/关闭只丢这条部分气泡，部分正文仍经 nextAction 进上下文。
             val (partial, reasoning) = withContext(NonCancellable) {
-            runCatching { stream.flush() }
+            runCatching { withTimeoutOrNull(PARTIAL_EMIT_TIMEOUT_MS) { stream.flush() } }
             val partial = stream.text.toString()
             val reasoning = stream.reasoning.toString()
             if (partial.isNotBlank() || reasoning.isNotBlank()) {
@@ -1401,6 +1415,9 @@ class LlmRequestPipeline @Inject constructor(
                 callError = error.message ?: error.javaClass.simpleName
             }
         } finally {
+            // 插话打断/异常路径此前不关 judgeProvider，每次插话泄漏一个
+            // 实例（连接池/限流器），第二次插话再建易资源耗尽闪退。
+            runCatching { judgeProvider?.close() }
             recordRequestFinished(
                 stream = stream,
                 context = context,
