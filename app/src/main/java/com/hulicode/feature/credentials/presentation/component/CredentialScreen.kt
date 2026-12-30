@@ -161,6 +161,7 @@ fun CredentialScreen(
                             .imePadding()
                             .verticalScroll(identityScrollState)
                             .padding(horizontal = Spacing.lg)
+                            .padding(top = Spacing.lg)
                             // 底部留出悬浮 tab 栏高度：滚动时内容可滚过 tab 区域被蒙版渐隐，
                             // 滚到底时最后一项停在 tab 上方不被遮挡。
                             .padding(bottom = FloatingTabBarClearance)
@@ -178,7 +179,7 @@ fun CredentialScreen(
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize().imePadding(),
                         state = credentialListState,
-                        contentPadding = PaddingValues(start = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg + LocalBottomBarClearance.current else FloatingTabBarClearance),
+                        contentPadding = PaddingValues(start = Spacing.lg, top = Spacing.lg, end = Spacing.lg, bottom = if (credentialsOnly) Spacing.lg + LocalBottomBarClearance.current else FloatingTabBarClearance),
                         verticalArrangement = Arrangement.spacedBy(Spacing.md)
                     ) {
                         // 自动注入开关固定在凭证列表顶部：聊天页三点菜单进的
