@@ -3374,6 +3374,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="tool_project_rules_untrusted">Project permission rules are not trusted yet (choosing \"Always Allow\" trusts this project\'s rules)</string>
     <string name="tool_sensitive_tool_auto_reason">%1$s is a sensitive credential/config/device tool and still needs per-call confirmation in AUTO mode</string>
     <string name="tool_memory_global_auto_reason">Global memory is a persistent cross-project instruction; deleting, overwriting, or editing it still needs per-call confirmation in AUTO mode</string>
+    <string name="tool_repo_remote_write_reason">%1$s creates a repository, binds a remote, or uploads code to a remote repository and must not run without your consent; confirming runs it this once only and it cannot be remembered.</string>
     <string name="tool_dangerous_command_remember_disabled_reason">This command contains a dangerous program or environment assignment; it can only be allowed once, not remembered</string>
 
     <!-- AI group chat -->

@@ -3371,6 +3371,7 @@
     <string name="tool_project_rules_untrusted">项目授权规则尚未信任（选「始终允许」即信任本项目规则）</string>
     <string name="tool_sensitive_tool_auto_reason">%1$s 属于凭据/配置/设备类敏感工具，AUTO 模式下仍需逐次确认</string>
     <string name="tool_memory_global_auto_reason">全局记忆是跨项目持久指令，AUTO 模式下删除/覆盖/编辑仍需逐次确认</string>
+    <string name="tool_repo_remote_write_reason">%1$s 会创建仓库、绑定远程或把代码上传到远端仓库，未经你同意不得执行；确认后仅本次执行，不可记忆。</string>
     <string name="tool_dangerous_command_remember_disabled_reason">该命令含危险程序或环境赋值，只能单次放行，不能「始终允许」</string>
 
     <!-- AI 群聊 -->

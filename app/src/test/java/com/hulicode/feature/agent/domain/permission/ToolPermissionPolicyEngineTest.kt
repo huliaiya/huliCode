@@ -1186,6 +1186,61 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
+    fun repoRemoteWrite_asksInAllModesEvenSafetyDisabled() = runTest {
+        // 建仓/绑定远程/上传未经同意不得执行：AUTO 与禁用安全拦截都不放行，
+        // 且不可记忆；本地 init/clone/commit 与 push --dry-run 不弹窗。
+        for (safetyDisabled in listOf(false, true)) {
+            val e = engine(safetyDisabled = safetyDisabled)
+            for (cmd in listOf(
+                "git push origin main",
+                "git -C repo push -u origin HEAD",
+                "git remote add origin https://github.com/a/b.git",
+                "git remote set-url origin https://github.com/a/b.git",
+                "git config remote.origin.url https://github.com/a/b.git",
+                "gh repo create b --private",
+                "glab repo create b",
+                "sh -c 'git push origin main'",
+                "curl -X POST https://api.github.com/user/repos -d '{\"name\":\"b\"}'"
+            )) {
+                val r = e.evaluate(
+                    tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO
+                )
+                assertEquals(cmd, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+                assertTrue(cmd, r.rememberablePatterns.isEmpty())
+                assertTrue(cmd, r.requiresInAppConfirmation)
+            }
+            for (cmd in listOf(
+                "git init demo",
+                "git clone https://github.com/a/b.git",
+                "git commit -m x",
+                "git push --dry-run origin main",
+                "git remote -v",
+                "git config remote.origin.url"
+            )) {
+                val r = e.evaluate(
+                    tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO
+                )
+                assertEquals(cmd, ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
+            }
+        }
+        // BUILD 下存量 git ALLOW 记忆不得连带放行 push。
+        val build = engine(PermissionRule("Bash", "git"))
+        val r = build.evaluate(
+            tool(ToolCapability.EXECUTE_COMMANDS), "Bash",
+            bash("git push origin main"), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+        // MCP 建仓/推送工具同样逐次确认。
+        val mcp = engine().evaluate(
+            tool(ToolCapability.EXTERNAL_TOOL), "mcp__github__create_repository",
+            emptyMap(), AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, mcp.verdict)
+        assertTrue(mcp.rememberablePatterns.isEmpty())
+    }
+
+    @Test
     fun autoMode_pipeToShellAsks() = runTest {
         val e = engine()
         val r = e.evaluate(

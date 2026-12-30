@@ -2,7 +2,6 @@ package com.hulicode.feature.agent.domain.session
 
 import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.FileLogger
-import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.model.REPO_BOUND_TOOL_NAME
@@ -11,15 +10,15 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * AI 工具执行后的会话仓库自动绑定。
+ * AI 工具执行后的新仓库检测（只提示、不绑定）与显式绑定入口。
  *
  * 检测方式：在包含 `git`（或 `gh`/`glab`）的命令执行前记录已有的 `.git`，执行后重新扫描，
- * 只把「新增」的 `.git` 所在目录绑定到当前会话——比解析 `git clone` 命令行更稳，能覆盖
- * `git init`、`git clone`、脚本封装等写法，也不会把工作区里原本就存在的其他仓库误绑过来。
- * 一个对话可绑定多个仓库：已经绑定了有效主仓库的会话，新建/克隆的仓库自动作为
- * 附加绑定加入（不覆盖主仓库、不抢用户手动选择），并明确提示本对话共绑定几个仓库。
- * 绑定前校验目标确为 git 工作树，失败不假绑定并回报原因。
- * 空仓库（无提交且目录只有 .git）在已配置署名时自动写 README 并做初始提交。
+ * 只认「新增」的 `.git` 所在目录——比解析 `git clone` 命令行更稳，能覆盖
+ * `git init`、`git clone`、脚本封装等写法，也不会把工作区里原本就存在的其他仓库误报。
+ * 此前检测到就自动绑定（已绑主仓库时自动加附加绑定），用户没同意绑定关系就变了；
+ * 现只写一条「未自动绑定」轻提示，绑定只能由用户在 Git 页手动选择，
+ * 或 AI 经 appControl set_session_repo 发起并通过逐次强确认。
+ * 显式绑定前校验目标确为 git 工作树，失败不假绑定并回报原因。
  *
  * 路径口径（本类最容易踩的坑）：本地容器把宿主工作区目录绑定到容器内 `/root/workspace`，
  * 命令的 cwd 靠绑定翻译，但命令参数里的宿主路径（如 `/data/user/0/.../files/projects/x`）
@@ -42,7 +41,8 @@ class SessionRepoAutoBinder @Inject constructor(
         const val PENDING_TTL_MS = 30L * 60 * 1000
     }
 
-    /** 一次命令后检测的结果；terminal 的 pending 检测据此决定是否继续等待克隆完成。 */
+    /** 一次命令后检测的结果；terminal 的 pending 检测据此决定是否继续等待克隆完成。
+     *  BOUND 为历史值，现不再自动绑定、不会返回，保留防外部引用断裂。 */
     enum class Outcome { BOUND, SWITCH_PROMPT, FAILED, NO_CHANGE }
 
     /**
@@ -130,72 +130,37 @@ class SessionRepoAutoBinder @Inject constructor(
         }
     }
 
-    /** 命令执行后调用：发现新增的 `.git` 目录就绑定到当前会话，并在对话里写一条轻提示。 */
+    /**
+     * 命令执行后调用：发现新增的 `.git` 目录只在对话里写一条轻提示，
+     * **不再自动绑定**——此前 AI 一克隆/`git init` 就把仓库绑到会话
+     * （已绑主仓库时还自动加附加绑定），用户没同意绑定关系就变了。
+     * 绑定只能由用户在 Git 页手动选择，或 AI 经 appControl
+     * set_session_repo 发起并通过逐次强确认。
+     */
     suspend fun afterCommand(sessionId: String?, root: String, before: Set<String>?): Outcome {
         if (sessionId.isNullOrBlank()) return Outcome.NO_CHANGE
-        // before 快照未知（扫描失败）时无法区分新增与原有，放弃绑定防误绑。
+        // before 快照未知（扫描失败）时无法区分新增与原有，放弃检测防误报。
         if (before == null) return Outcome.NO_CHANGE
-        // 子代理会话里克隆的仓库归到根会话，否则 Git 页（看根会话）仍显示未绑定。
         val session = resolveRootSession(sessionId) ?: return Outcome.NO_CHANGE
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cleanRoot = root.trimEnd('/')
         val discovered = (snapshotRepos(root, fresh = true) ?: return Outcome.NO_CHANGE)
             .filter { it !in before && it != current && it !in session.extraRepoPaths }
-        // 跨会话误绑收紧：工作区外（/tmp、家目录）是多会话共享扫描面，
-        // 同期其它会话克隆的仓库也会出现在新增集里。工作区内有新增时
-        // 只认工作区内；工作区外仅当新增恰好一个时才归因到本会话，
-        // 多个工作区外新增无法归因，一律不绑（Git 页手动绑定兜底）。
+        // 跨会话归因收紧：工作区外是多会话共享扫描面，只认工作区内新增，
+        // 工作区外仅单个新增时归因本会话（与此前口径一致，只是不再绑定）。
         val added = RepoAutoBindScan.attributeAdded(discovered, cleanRoot)
             .sortedWith(RepoAutoBindScan.candidateComparator(cleanRoot))
         if (added.isEmpty()) return Outcome.NO_CHANGE
-        val currentValid = current != null && isGitWorkTree(current, cleanRoot)
-        when (RepoAutoBindDecision.decide(current, currentValid, added.first())) {
-            RepoAutoBindDecision.Action.IGNORE -> return Outcome.NO_CHANGE
-            RepoAutoBindDecision.Action.SWITCH_PROMPT -> {
-                // 一个对话可绑定多个仓库：主仓库不动，新建/克隆的仓库作为附加绑定加入。
-                val valid = added.filter { isGitWorkTree(it, cleanRoot) }
-                if (valid.isEmpty()) {
-                    persistNote(session.id, "仓库自动绑定失败：${added.first()} 不是有效的 Git 工作树，未绑定")
-                    return Outcome.FAILED
-                }
-                val extras = (session.extraRepoPaths + valid).distinct()
-                return runCatching {
-                    valid.forEach { ensureInitialCommit(it, cleanRoot) }
-                    sessionUseCase.updateExtraRepoPaths(session.id, extras)
-                    val names = valid.joinToString("、") { it.substringAfterLast('/').ifBlank { it } }
-                    persistNote(
-                        session.id,
-                        "已绑定仓库 $names，本对话共绑定 ${extras.size + 1} 个仓库（主仓库不变）"
-                    )
-                    FileLogger.i(TAG, "会话 ${session.id} 附加绑定新建仓库: $valid")
-                    Outcome.BOUND
-                }.getOrElse {
-                    FileLogger.w(TAG, "AI 新建仓库附加绑定失败: ${it.message}", it)
-                    persistNote(session.id, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
-                    Outcome.FAILED
-                }
-            }
-            RepoAutoBindDecision.Action.BIND -> Unit
-        }
-        // 逐个候选校验：第一个可能是克隆失败的残缺目录，后面还有完整仓库时绑后面的。
-        val target = added.firstOrNull { isGitWorkTree(it, cleanRoot) }
-        if (target == null) {
-            persistNote(session.id, "仓库自动绑定失败：${added.first()} 不是有效的 Git 工作树，未绑定")
-            return Outcome.FAILED
-        }
-        val owned = target.contains("/.hulicode-session-repos/")
-        return runCatching {
-            ensureInitialCommit(target, cleanRoot)
-            sessionUseCase.updateRepoBinding(session.id, target, ownedBySession = owned)
-            val name = target.substringAfterLast('/').ifBlank { target }
-            persistNote(session.id, "已绑定仓库 $name")
-            FileLogger.i(TAG, "AI 工具在会话 ${session.id} 中新建仓库并自动绑定: $target")
-            Outcome.BOUND
-        }.getOrElse {
-            FileLogger.w(TAG, "AI 新建仓库自动绑定失败: ${it.message}", it)
-            persistNote(session.id, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
-            Outcome.FAILED
-        }
+        val valid = added.filter { isGitWorkTree(it, cleanRoot) }
+        if (valid.isEmpty()) return Outcome.NO_CHANGE
+        val names = valid.joinToString("、") { it.substringAfterLast('/').ifBlank { it } }
+        persistNote(
+            session.id,
+            "检测到新仓库 $names，未自动绑定。需要绑定时请在 Git 页手动选择，" +
+                "或让 AI 发起绑定并由你确认。"
+        )
+        FileLogger.i(TAG, "检测到 AI 新建/克隆仓库，未自动绑定: $valid")
+        return Outcome.SWITCH_PROMPT
     }
 
     /**
@@ -238,28 +203,17 @@ class SessionRepoAutoBinder @Inject constructor(
     }
 
     /**
-     * 打开 Git 页时兜底：会话未绑（或绑定失效）且会话目录下恰好一个仓库时自动绑定。
-     * 多个仓库不猜，避免绑错；返回绑定后的路径，未绑定返回 null。
+     * 打开 Git 页时查询当前绑定：只回读已绑定的有效主仓库，
+     * **不再自动绑定唯一仓库**——绑定必须由用户在 Git 页手动选择，
+     * 没经同意不改变绑定关系。未绑定/绑定失效返回 null，页面走
+     * 未绑定空状态由用户选择。
      */
     suspend fun bindExistingIfUnique(sessionId: String?, root: String): String? {
         if (sessionId.isNullOrBlank() || root.isBlank()) return null
         val session = resolveRootSession(sessionId) ?: return null
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
-        val cleanRoot = root.trimEnd('/')
-        if (current != null && isGitWorkTree(current, cleanRoot)) return current
-        val inRoot = (snapshotRepos(root, fresh = true) ?: return null)
-            .filter { it == cleanRoot || it.startsWith("$cleanRoot/") }
-        // 嵌套仓库（仓库内的子克隆）不单独计数，只看最外层。
-        val candidates = inRoot.filter { c -> inRoot.none { other -> other != c && c.startsWith("$other/") } }
-        val only = candidates.singleOrNull() ?: return null
-        if (!isGitWorkTree(only, cleanRoot)) return null
-        val owned = only.contains("/.hulicode-session-repos/")
-        return runCatching {
-            sessionUseCase.updateRepoBinding(session.id, only, ownedBySession = owned)
-            persistNote(session.id, "已绑定仓库 ${only.substringAfterLast('/').ifBlank { only }}")
-            FileLogger.i(TAG, "打开 Git 页自动绑定唯一仓库: session=${session.id} repo=$only")
-            only
-        }.getOrNull()
+            ?: return null
+        return if (isGitWorkTree(current, root.trimEnd('/'))) current else null
     }
 
     /**
@@ -396,60 +350,6 @@ class SessionRepoAutoBinder @Inject constructor(
                 toolName = REPO_BOUND_TOOL_NAME
             )
         }.onFailure { FileLogger.w(TAG, "写入仓库绑定提示失败: ${it.message}", it) }
-    }
-
-    /** 空仓库初始化：无提交、目录只有 .git 且已配置署名时写 README 并初始提交；其余情况不动。 */
-    private suspend fun ensureInitialCommit(path: String, root: String) {
-        val dashC = RepoAutoBindScan.gitDashCPath(path, root)
-        val cwd = root.ifBlank { null }
-        val hasCommit = runCatching {
-            commandEngine.runCommandSync(
-                GitCommandGuard.command(listOf("rev-parse", "--verify", "HEAD"), dashC = dashC),
-                cwd, 10_000
-            ).trim().isNotBlank()
-        }.getOrDefault(false)
-        if (hasCommit) return
-        val entries = runCatching {
-            commandEngine.runCommandSync("ls -A ${shellQuote(dashC)}", cwd, 10_000)
-                .lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
-        }.getOrDefault(emptyList())
-        if (entries.any { it != ".git" }) return
-        val identity = runCatching {
-            commandEngine.runCommandSync(
-                GitCommandGuard.command(listOf("config", "user.name"), dashC = dashC), cwd, 10_000
-            ).trim().isNotBlank() &&
-                commandEngine.runCommandSync(
-                    GitCommandGuard.command(listOf("config", "user.email"), dashC = dashC), cwd, 10_000
-                )
-                    .trim().isNotBlank()
-        }.getOrDefault(false)
-        if (!identity) return
-        val name = path.substringAfterLast('/').ifBlank { "repo" }
-        // 新克隆/新建仓库的 .git/config 可能预置 filter/hooks 命令键：
-        // add/commit 前先预检通配族，命令本身经 guard 覆盖单值键。
-        // 预检 fail-closed：扫描异常/非零退出/超时/输出截断都不等于
-        // 无危险键，跳过初始提交。此前用无退出码的 runCommandSync
-        // （超时返回部分输出、长输出头尾截断），扫描失败或危险键
-        // 落在截断段时会被当成干净 config 继续 add/commit。
-        val scan = runCatching {
-            commandEngine.runCommandSyncUnbounded(
-                GitCommandGuard.configScanCommand(dashC), cwd, 10_000
-            )
-        }.getOrNull()
-        if (scan == null ||
-            !RepoAutoBindScan.isConfigScanClean(
-                scan.exitCode, scan.outputTruncated, scan.output
-            )
-        ) {
-            FileLogger.w(TAG, "仓库 config 预检未通过，跳过初始提交: $path")
-            return
-        }
-        commandEngine.runCommandSync(
-            "printf '# %s\n' ${shellQuote(name)} > ${shellQuote("$dashC/README.md")} && " +
-                GitCommandGuard.command(listOf("add", "README.md"), dashC = dashC) + " && " +
-                GitCommandGuard.command(listOf("commit", "-m", "Initial commit"), dashC = dashC),
-            cwd, 30_000
-        )
     }
 
     /**

@@ -320,6 +320,22 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_plan_mode_denied))
         }
 
+        // 仓库远端写（建仓/加 remote/推送上传）是改远端共享状态：此前 AUTO
+        // 下 Bash 里 git push、gh repo create 直接放行，AI 没经同意就建仓
+        // 绑定上传。现全模式逐次强确认、不可记忆，也不被「禁用安全拦截」
+        // 取消（与凭据强确认同级）；本地 git init/clone/commit 不在此列。
+        repoRemoteWriteReason(toolName, args)?.let { operation ->
+            return EvalResult(
+                verdict = Verdict.ASK,
+                rememberablePatterns = emptyList(),
+                askTitle = appContext.getString(R.string.tool_elevation_ask_title),
+                rememberDisabledReason = appContext.getString(
+                    R.string.tool_repo_remote_write_reason, operation
+                ),
+                requiresInAppConfirmation = true
+            )
+        }
+
         // 「禁用安全拦截」必须真正生效：此前开关只在 AUTO 分支里被读、且只用来
         // 跳过高危确认，默认 BUILD 模式完全不读它，敏感写判定又排在开关之前——
         // 用户在工具权限里开启禁用后，普通操作仍大量弹窗。现口径：
@@ -678,6 +694,128 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 .isWorkspaceRelativePath(path)
         }
         return false
+    }
+
+    /**
+     * 仓库远端写判定：命中返回操作名（如 `git push`），否则 null。
+     * 覆盖 shell 里的 git push/send-pack、git remote add/set-url、
+     * git config 改 remote.*.url、gh/glab repo create/delete/fork、
+     * gh/glab api 写 repos 端点、curl/wget 带数据打建仓 API，以及
+     * MCP/插件的建仓/推送类工具名。git init/clone/commit/pull/fetch
+     * 是本地或只读远端操作，不命中；git push --dry-run 不写远端，
+     * 不命中。命令经深度段展开，sh -c / 命令替换包裹同样识别。
+     */
+    private fun repoRemoteWriteReason(
+        toolName: String,
+        args: Map<String, JsonElement>
+    ): String? {
+        if (toolName.startsWith("mcp__") || toolName.startsWith("plugin__")) {
+            val normalized = toolName.lowercase()
+            val hit = listOf(
+                "create_repository", "create_repo", "push_files",
+                "create_or_update_file", "delete_repository", "fork_repository"
+            ).firstOrNull { it in normalized }
+            if (hit != null) return hit
+        }
+        if (!isShellTool(toolName, args)) return null
+        val command = ((args["command"] ?: args["input"]) as? JsonPrimitive)?.content
+            ?: return null
+        val deepSegments = ShellCommandParser.expandDeepSegments(
+            ShellCommandParser.analyze(command).segments
+        )
+        for (seg in deepSegments) {
+            val program = seg.firstOrNull()?.substringAfterLast('/') ?: continue
+            val rest = seg.drop(1)
+            val hit = when (program) {
+                "git" -> gitRemoteWriteOp(rest)
+                "gh", "glab" -> hostCliRemoteWriteOp(program, rest)
+                "curl", "wget" -> repoApiWriteOp(program, rest)
+                else -> null
+            }
+            if (hit != null) return hit
+        }
+        return null
+    }
+
+    /** git 子命令判定：跳过全局选项（-C/-c 带值、--git-dir= 等）取子命令。 */
+    private fun gitRemoteWriteOp(args: List<String>): String? {
+        var i = 0
+        while (i < args.size) {
+            val arg = args[i]
+            when {
+                arg in setOf("-C", "-c", "--git-dir", "--work-tree", "--namespace") -> i += 2
+                arg.startsWith("-") -> i += 1
+                else -> break
+            }
+        }
+        val sub = args.getOrNull(i) ?: return null
+        val subArgs = args.drop(i + 1)
+        return when (sub) {
+            "push", "send-pack", "http-push" ->
+                if (subArgs.any { it == "--dry-run" || it == "-n" }) null else "git $sub"
+            "remote" -> when (subArgs.firstOrNull { !it.startsWith("-") }) {
+                "add", "set-url" -> "git remote ${subArgs.first { !it.startsWith("-") }}"
+                else -> null
+            }
+            "config" -> {
+                // git config remote.origin.url <url> 等价于绑定远程，同样确认；
+                // 只读查询（无值、--get/--list）不命中。
+                val positional = subArgs.filter { !it.startsWith("-") }
+                val key = positional.firstOrNull()?.lowercase().orEmpty()
+                if (key.startsWith("remote.") && key.endsWith(".url") &&
+                    positional.size >= 2
+                ) {
+                    "git config $key"
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** gh/glab 判定：repo create/delete/fork 与 api 写 repos 端点。 */
+    private fun hostCliRemoteWriteOp(program: String, args: List<String>): String? {
+        val positional = args.filter { !it.startsWith("-") }
+        if (positional.size >= 2 && positional[0] == "repo" &&
+            positional[1] in setOf("create", "delete", "fork")
+        ) {
+            return "$program repo ${positional[1]}"
+        }
+        if (positional.firstOrNull() == "api") {
+            val writes = args.indices.any { idx ->
+                val arg = args[idx]
+                (arg in setOf("-X", "--method") &&
+                    args.getOrNull(idx + 1)?.uppercase() in
+                    setOf("POST", "PUT", "PATCH", "DELETE")) ||
+                    arg.startsWith("--method=") &&
+                    arg.substringAfter('=').uppercase() in
+                    setOf("POST", "PUT", "PATCH", "DELETE") ||
+                    arg in setOf("-f", "-F", "--field", "--raw-field", "--input")
+            }
+            if (writes && args.any { "repos" in it }) return "$program api"
+        }
+        return null
+    }
+
+    /** curl/wget 带数据打建仓 API（GitHub/Gitee/GitLab）判定。 */
+    private fun repoApiWriteOp(program: String, args: List<String>): String? {
+        val joined = args.joinToString(" ").lowercase()
+        val repoEndpoint = "api.github.com" in joined && "/repos" in joined ||
+            "gitee.com/api" in joined && "/repos" in joined ||
+            "/api/v4/projects" in joined
+        if (!repoEndpoint) return null
+        val writes = args.indices.any { idx ->
+            val arg = args[idx]
+            arg in setOf(
+                "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+                "-F", "--form", "--post-data", "--post-file", "-T", "--upload-file"
+            ) || arg.startsWith("--data") || arg.startsWith("-d") && arg.length > 2 ||
+                (arg in setOf("-X", "--request", "--method") &&
+                    args.getOrNull(idx + 1)?.uppercase() in
+                    setOf("POST", "PUT", "PATCH", "DELETE"))
+        }
+        return if (writes) "$program repo api" else null
     }
 
     /**

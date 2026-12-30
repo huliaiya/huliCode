@@ -47,7 +47,9 @@ class GitHubRepoTool @Inject constructor(
     override val name = "githubRepo"
     override val description = "用软件里已授权的 GitHub 账号创建仓库 / 查看授权状态。令牌在宿主侧使用，不会给你明文：" +
         "不要用 gh、curl 或环境变量找 GitHub 令牌，也不要让用户把令牌粘贴到对话。" +
-        "action=create 创建仓库（name 必填，private 默认 true），返回 clone 地址；随后在 Bash 里 git remote add origin <clone地址> 并 git push，推送凭据由软件自动注入。" +
+        "只有用户在对话里明确要求创建仓库时才能 action=create（name 必填，private 默认 true），" +
+        "不得因为要保存/分享代码就擅自建仓；建仓批准不等于绑定或上传同意，" +
+        "git remote add 与 git push 会另行逐次弹窗确认，未经用户同意不得执行。" +
         "action=status 查看授权账号、hulicode-app 是否安装及权限范围；建仓或推送报 403/404 时先 status 核对，再按返回提示让用户处理，不要反复重试。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.NETWORK_WRITE)
@@ -129,7 +131,7 @@ class GitHubRepoTool @Inject constructor(
                         appendLine("clone 地址：${r.cloneUrl}")
                         appendLine("网页：${r.htmlUrl}（${if (r.privateRepo) "私有" else "公开"}）")
                         if (r.note.isNotBlank()) appendLine(r.note)
-                        append("上传代码：在 Bash 里 git remote add origin ${r.cloneUrl} 后 git push -u origin HEAD，凭据由软件自动注入，不要找令牌明文。")
+                        append("仓库尚未绑定到本对话、代码尚未上传。绑定远程（git remote add）与上传（git push）须经用户同意并会逐次弹窗确认，不要擅自执行；凭据由软件自动注入，不要找令牌明文。")
                     }))
                 }
                 else -> ToolResult.Error("未知的 action：$action（可用 create / status）")
