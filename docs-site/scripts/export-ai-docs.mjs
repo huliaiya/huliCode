@@ -34,7 +34,7 @@ for (const rel of rels) {
 pageToMd.set('/', 'index.md')
 
 /** 行级处理：跳过围栏代码块，仅改写 Markdown 链接语法的站内文档页链接。 */
-function rewriteLinks(text) {
+function rewriteLinks(text, rel) {
   let inCode = false
   return text
     .split('\n')
@@ -48,7 +48,14 @@ function rewriteLinks(text) {
         const hashAt = target.indexOf('#')
         const path = hashAt === -1 ? target : target.slice(0, hashAt)
         const frag = hashAt === -1 ? '' : target.slice(hashAt)
-        const mapped = pageToMd.get(path)
+        // 相对链接（./ ../）按当前文件所在目录解析后再映射，
+        // 此前原样保留，AI 抓 md 时顺着相对链接会 404。
+        let resolved = path
+        if (path.startsWith('./') || path.startsWith('../')) {
+          const baseDir = posix.dirname(rel)
+          resolved = '/' + posix.normalize(posix.join(baseDir, path)).replace(/\.md$/, '')
+        }
+        const mapped = pageToMd.get(resolved)
         return mapped ? `](${SITE_URL}/md/${mapped}${frag})` : whole
       })
     })
@@ -105,14 +112,23 @@ const sections = [
   { name: '入口', rels: rels.filter((r) => !r.includes('/')) },
   { name: '使用手册（guide）', rels: rels.filter((r) => r.startsWith('guide/')) },
   { name: '进阶教程（advanced）', rels: rels.filter((r) => r.startsWith('advanced/')) },
-  { name: 'English', rels: rels.filter((r) => r.startsWith('en/')) }
-]
+  { name: '单独部署（deploy）', rels: rels.filter((r) => r.startsWith('deploy/')) },
+  { name: 'English (guide)', rels: rels.filter((r) => r.startsWith('en/guide/')) },
+  { name: 'English (advanced)', rels: rels.filter((r) => r.startsWith('en/advanced/')) },
+  { name: 'English (deploy)', rels: rels.filter((r) => r.startsWith('en/deploy/')) },
+  {
+    name: 'English (other)',
+    rels: rels.filter(
+      (r) => r.startsWith('en/') && !/^en\/(guide|advanced|deploy)\//.test(r)
+    )
+  }
+].filter((section) => section.rels.length > 0)
 
 const metaByRel = new Map()
 for (const section of sections) {
   for (const rel of section.rels) {
     const raw = readFileSync(join(docsDir, rel), 'utf8')
-    const rewritten = rewriteLinks(raw)
+    const rewritten = rewriteLinks(raw, rel)
     const target = rel === 'index.md' ? 'index.md' : rel
     const outPath = join(mdOutDir, target)
     mkdirSync(dirname(outPath), { recursive: true })
