@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -125,7 +126,11 @@ fun AdaptiveModalBottomSheet(
         // 自定义壁纸时 alpha=0（页面透背景靠它），被当弹层容器色传入时
         // 整面全透明、下层对话文字直接透进弹层与模型行重叠（换模型弹层
         // 实测）。有意半透明（alpha>0）仍按调用方原样生效。
-        containerColor != Color.Unspecified && containerColor.alpha > 0f -> containerColor
+        // 显式面色只取色相、alpha 钳 1：surface 玻璃档 alpha=0.97、
+        // cardSurface 低至 0.20，原样生效会透下层文字（供应商测试详情/
+        // 原始输出弹层实测），与 AppAlertDialog 同口径恒不透明。
+        containerColor != Color.Unspecified && containerColor.alpha > 0f ->
+            containerColor.copy(alpha = 1f)
         globalMaterialSheet && miuiGlobal ->
             MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
         // 默认全不透明不透字；玻璃折射感由下方高光描边保留。
@@ -214,6 +219,9 @@ fun AdaptiveModalBottomSheet(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            // 宽屏 Dialog 分支此前忽略 contentWindowInsets，
+                            // 表单底栏会被键盘盖住下半；与贴底分支同口径避让。
+                            .imePadding()
                             .padding(top = Spacing.md)
                     ) {
                         content()

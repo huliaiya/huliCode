@@ -128,7 +128,9 @@ internal fun AppearanceSettingsSection(
     }
     LaunchedEffect(backgroundAlpha) {
         val externalPercent = BackgroundSettingsRepository.alphaToSlider(backgroundAlpha)
-        if (kotlin.math.abs(externalPercent - backgroundSliderPercent) > 1f) {
+        // 阈值只防拖动回读取整抖动（<0.5），此前 >1 会让主题包/恢复
+        // 默认的小幅变更（≤1%）滑块停在旧值与实际生效不一致。
+        if (kotlin.math.abs(externalPercent - backgroundSliderPercent) > 0.5f) {
             backgroundSliderPercent = externalPercent
         }
     }
@@ -517,7 +519,8 @@ private fun PersonalizationSlider(
 ) {
     var local by remember { mutableFloatStateOf(value) }
     LaunchedEffect(value) {
-        if (kotlin.math.abs(value - local) > 1f) local = value
+        // 同背景滑块：小幅外部变更也要同步，阈值只防取整抖动。
+        if (kotlin.math.abs(value - local) > 0.05f) local = value
     }
     Column {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

@@ -257,6 +257,10 @@ internal fun SettingsSectionContent(
                         val sessionSelectAllEnabled = sessionManagementController?.hasSessions() == true
                         Scaffold(
                             containerColor = settingsPageBackground(),
+                            // 与对话/群聊一致清零：默认 systemBars 会让
+                            // 导航栏 inset 与 LocalBottomBarClearance 双算，
+                            // 分区底部多一条空白且视口不到底。
+                            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
                             topBar = {
                                 SettingsTopBar(
                                     state = SettingsTopBarState(

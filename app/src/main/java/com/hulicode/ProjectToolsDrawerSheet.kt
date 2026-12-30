@@ -32,6 +32,8 @@ internal fun ProjectToolsDrawerSheet(
 ) {
     ModalDrawerSheet(
         drawerShape = RectangleShape,
+        // 与左抽屉一致清零 insets，避免状态栏区只有容器色一条分层。
+        windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
         // 右抽屉与左抽屉同一口径（玻璃档容器 DRAWER_GLASS_ALPHA + EndModalDrawer 面层）
         drawerContainerColor = drawerContainerColor(),
         drawerTonalElevation = 0.dp,

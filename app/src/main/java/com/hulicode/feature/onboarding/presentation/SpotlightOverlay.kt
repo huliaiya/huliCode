@@ -325,7 +325,8 @@ private fun SpotlightCard(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(Radius.lg),
-        color = MaterialTheme.semanticColors.cardSurface,
+        // 引导卡压在半透明 scrim 上，卡面低 alpha 会透下层界面文字。
+        color = MaterialTheme.semanticColors.cardSurface.copy(alpha = 1f),
         tonalElevation = 1.dp,
         shadowElevation = 2.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)

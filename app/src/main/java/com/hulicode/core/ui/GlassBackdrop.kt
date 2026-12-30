@@ -155,6 +155,10 @@ fun Modifier.liquidGlassSurface(
     // 不依赖每个 AlertDialog/Popup 调用点记得手动清。
     val hostView = LocalView.current
     val inOverlayWindow = remember(hostView) { isOverlayWindow(hostView) }
+    // 主窗口是否有背景层（弹层内为 false）：高卡/关折射降级磨砂时靠它
+    // 区分「主窗口卡面可半透明透壁纸」与「弹层内必须近不透明防透字」，
+    // 此前 backdrop 被清成 null 后两者无法区分、长组一律实心白块。
+    val hasBackdrop = !inOverlayWindow && LocalGlassBackdrop.current != null
     val backdrop = if (inOverlayWindow || !refraction) null else LocalGlassBackdrop.current
     // 系统性兜底：弱档卡高超过视口 55% 自动降磨砂，不依赖每个
     // 高卡调用点记得关折射。只在翻档时写状态，滚动帧不重组。
@@ -266,13 +270,13 @@ fun Modifier.liquidGlassSurface(
                 (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
                     // 无 Backdrop 多在弹层/菜单/抽屉：下层是对话文字，
                     // 0.68~0.88 会透字并露出下层边框成横线，兜底近不透明。
-                    alpha = if (frostedWeak && backdrop != null) {
-                        // 极低内存/堆压力真降级且在主窗口：页面底透明、
-                        // 背景层就在卡面之后，半透明磨砂让背景图透出，
-                        // 不再 0.88~0.98 实心白盖没背景。弹层无 backdrop
-                        // 时不走这里，仍近不透明防透字。
-                        ((0.42f + tintAlpha * 0.50f) * alphaScale)
-                            .coerceIn(0.42f, 0.62f)
+                    alpha = if (hasBackdrop && (frostedWeak || tallWeak || !refraction)) {
+                        // 主窗口降级磨砂（极低内存/高卡防黑块/显式关折射）：
+                        // 背景层就在卡面之后，半透明磨砂让壁纸透出且随卡片
+                        // 透明度滑块变化，不再与短组真折射拼成实心白块、
+                        // 拖滑块长组纹丝不动。弹层无背景层不走这里。
+                        ((0.50f + tintAlpha * 0.60f) * alphaScale)
+                            .coerceIn(0.50f, 0.72f)
                     } else if (frostedOverlay) {
                         // 弹层容器本身不透明，卡面可透出磨砂底。
                         ((0.62f + tintAlpha * 0.30f) * alphaScale)

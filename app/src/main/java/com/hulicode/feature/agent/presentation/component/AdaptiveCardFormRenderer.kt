@@ -125,10 +125,11 @@ internal fun RenderInputSelect(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            // 不传 modifier 背景：矩形底色画在圆角菜单面外露方角色块，
+            // 且与中央不透明面双层叠色。
             AppDropdownMenu(
                 expanded = expanded,
-                onDismissRequest = { expanded = false },
-                modifier = Modifier.background(MaterialTheme.semanticColors.cardSurface)
+                onDismissRequest = { expanded = false }
             ) {
                 element.choices.forEach { choice ->
                     DropdownMenuItem(

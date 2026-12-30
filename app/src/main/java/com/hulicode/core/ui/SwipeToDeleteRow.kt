@@ -100,8 +100,10 @@ fun SwipeToDeleteRow(
     secondaryIcon: ImageVector? = null,
     content: @Composable () -> Unit
 ) {
-    // 左滑前景必须不透明：语义卡面在玻璃下 alpha 低，未滑开会透出底层红钮。
-    val rowBackground = MaterialTheme.semanticColors.cardSurface.copy(alpha = 1f)
+    // 左滑前景跟随卡面 alpha：未滑开时红钮 alpha=0 不透出（见下方
+    // progress 渐显），此前强制 alpha=1 把整组玻璃/MIUI/壁纸盖成实心
+    // 方角块、卡片透明度滑块对左滑行完全无效。
+    val rowBackground = MaterialTheme.semanticColors.cardSurface
 
     // 多选模式：行首勾选框 + 整行可点即勾选，滑动手势与红色删除按钮整体不参与组合。
     if (selectionMode) {

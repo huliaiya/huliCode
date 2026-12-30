@@ -55,8 +55,10 @@ internal val OUTPUT_COLOR = TokenStatsPalette.Output
 internal val CACHE_COLOR = TokenStatsPalette.Cache
 internal val ERROR_COLOR = TokenStatsPalette.Error
 internal val CANCELLED_COLOR = TokenStatsPalette.Cancelled
-internal val SUCCESS_COLOR = Color(0xFF2E7D32)
-internal val WARNING_COLOR = Color(0xFFE65100)
+// 深色卡面上原 0xFF2E7D32/0xFFE65100 对比度约 2.5~3:1 发暗，
+// 提亮一档兼顾浅色可读。
+internal val SUCCESS_COLOR = Color(0xFF43A047)
+internal val WARNING_COLOR = Color(0xFFFB8C00)
 
 internal fun formatRate(value: Double): String =
     "${value.roundToInt().coerceAtLeast(1)} t/s"

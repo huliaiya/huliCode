@@ -456,7 +456,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     SecureOverlayWindowEffect()
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.72f)
@@ -522,7 +522,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     SecureOverlayWindowEffect()
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 1f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.72f)

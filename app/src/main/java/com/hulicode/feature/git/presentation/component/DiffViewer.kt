@@ -130,7 +130,9 @@ fun DiffViewerScreen(
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    // 顶栏已挂 globalTopBarSurface，容器再刷 surface 会把
+                    // 玻璃刷成实心白条与 Git 主页不一致。
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     titleContentColor = MaterialTheme.colorScheme.onBackground
                 ),
                 navigationIcon = {

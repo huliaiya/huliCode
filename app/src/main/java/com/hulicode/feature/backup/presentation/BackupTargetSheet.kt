@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -131,7 +132,8 @@ fun BackupTargetSheet(
         contentWindowInsets = { WindowInsets(0.dp) },
         dialogMaxWidth = 600.dp
     ) {
-        Column(modifier = Modifier.fillMaxWidth().heightIn(max = screenHeight * 0.88f)) {
+        // insets 已清零，靠 imePadding 避让键盘，否则保存按钮被盖住。
+        Column(modifier = Modifier.fillMaxWidth().imePadding().heightIn(max = screenHeight * 0.88f)) {
             BackupSheetTitle(
                 text = stringResource(
                     if (initial != null) R.string.backup_net_edit_target else R.string.backup_net_add_target

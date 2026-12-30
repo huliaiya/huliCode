@@ -700,7 +700,7 @@ private fun PluginHeaderCard(
                     )
                 }
                 AppSwitch(
-                    checked = plugin.record.enabled && plugin.status == PluginStatus.OK,
+                    checked = plugin.record.enabled,
                     onCheckedChange = onToggleEnabled,
                     enabled = plugin.status == PluginStatus.OK
                 )

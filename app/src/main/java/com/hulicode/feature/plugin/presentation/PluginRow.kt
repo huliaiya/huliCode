@@ -147,7 +147,9 @@ internal fun PluginRow(
         Spacer(modifier = Modifier.width(Spacing.sm))
 
         AppSwitch(
-            checked = plugin.record.enabled && switchEnabled,
+            // checked 只报启用状态，不可用靠 enabled 置灰；此前损坏插件
+            // 显示关、却在已启用筛选里，同页自相矛盾。
+            checked = plugin.record.enabled,
             onCheckedChange = onToggleEnabled,
             enabled = switchEnabled
         )

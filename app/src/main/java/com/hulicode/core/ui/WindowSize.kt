@@ -60,11 +60,15 @@ object ContentWidth {
 fun readableContentMaxWidth(): Dp =
     if (isExpandedWidth()) ContentWidth.readable else Dp.Unspecified
 
-/** 侧边栏宽度：随窗口档位切换。 */
+/** 侧边栏宽度：随窗口档位切换，且不超窗口宽 92%（分屏/小窗防裁切）。 */
 @Composable
-fun drawerWidth(): Dp =
-    if (currentWindowWidthClass() == WindowWidthClass.COMPACT) {
+fun drawerWidth(): Dp {
+    val tier = if (currentWindowWidthClass() == WindowWidthClass.COMPACT) {
         ContentWidth.drawerCompact
     } else {
         ContentWidth.drawerWide
     }
+    val maxWidth = androidx.compose.ui.platform.LocalConfiguration.current
+        .screenWidthDp.dp * 0.92f
+    return minOf(tier, maxWidth)
+}

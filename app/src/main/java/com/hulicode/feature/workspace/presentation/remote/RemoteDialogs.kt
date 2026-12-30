@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -275,6 +276,8 @@ fun AddRemoteConnectionDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // insets 已清零，靠 imePadding 避让键盘，否则保存按钮被盖住。
+                .imePadding()
                 .heightIn(max = screenHeight * 0.88f)
         ) {
             SheetTitle(
@@ -626,6 +629,8 @@ fun AddRemoteMountDialog(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // insets 已清零，靠 imePadding 避让键盘，否则保存按钮被盖住。
+                .imePadding()
                 .heightIn(max = screenHeight * 0.88f)
         ) {
             SheetTitle(

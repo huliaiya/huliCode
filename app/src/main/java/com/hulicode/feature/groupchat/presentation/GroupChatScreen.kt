@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -725,7 +727,9 @@ private fun GroupChatConversation(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .imePadding()
+            // IME inset 本身含导航栏区域：取 ime 与导航栏的并集（max），
+            // 输入栏不再叠 navigationBarsPadding，键盘上方不多垫一截。
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .then(
                 // 自定义背景/全局玻璃时消息区加磨砂底保可读（与主对话一致），
                 // 此前群聊消息直接压背景图、长回复看不清。
@@ -987,7 +991,10 @@ private fun GroupChatMessageRow(
                             text = message.senderName,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (message.senderId != null && message.senderId == group.commanderId) {
                             Spacer(Modifier.width(6.dp))
@@ -1038,7 +1045,10 @@ private fun GroupChatStreamingRow(
                     text = state.name,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (state.agentId == group.commanderId) {
                     Spacer(Modifier.width(6.dp))
@@ -1104,7 +1114,6 @@ private fun GroupChatInputBar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
             .globalCardSurface(
                 RoundedCornerShape(globalCardCornerDp(20f).dp),

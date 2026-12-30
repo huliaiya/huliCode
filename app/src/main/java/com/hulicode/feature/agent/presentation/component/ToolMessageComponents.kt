@@ -247,7 +247,9 @@ internal fun ToolMessageBody(
                         text = filePath.substringAfterLast('/'),
                         color = MaterialTheme.colorScheme.onSurface,
                         style = monoLabel,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 } else {
                     Text(

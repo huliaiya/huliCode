@@ -245,7 +245,22 @@ internal fun FileBrowserTab(
                     )
                 }
 
-                is FileBrowseState.Success -> {
+                is FileBrowseState.Success -> if (state.nodes.isEmpty()) {
+                    // 空目录此前整页空白无提示，与加载/错误态不一致。
+                    Box(
+                        modifier = Modifier.fillMaxSize()
+                            .padding(bottom = LocalBottomBarClearance.current),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.file_browser_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = Spacing.md)
+                        )
+                    }
+                } else {
                     val textMeasurer = rememberTextMeasurer()
                     val textStyle = MaterialTheme.typography.bodyMedium
                     val density = LocalDensity.current

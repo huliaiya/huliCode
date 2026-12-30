@@ -375,7 +375,9 @@ internal fun FullScreenInputDialog(
 
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
+            // 全屏输入 Dialog 整面必须不透明：background 在玻璃/壁纸档 alpha=0，
+            // 原样用会让下层对话文字透进编辑区与草稿重叠。
+            color = MaterialTheme.colorScheme.background.copy(alpha = 1f)
         ) {
             Column(
                 modifier = Modifier

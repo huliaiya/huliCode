@@ -586,7 +586,9 @@ private fun AccountCard(
                 Text(
                     text = account.label,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
                 val errorLine = runtime.error.takeIf { it.isNotBlank() }
                 Text(
@@ -594,7 +596,8 @@ private fun AccountCard(
                         ?: (kindLabel(account.kind) + " · " + statusLabel(runtime.status)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
             Box(
@@ -618,7 +621,12 @@ private fun ChannelPickerSheet(
     onPick: (ChannelKind) -> Unit
 ) {
     AdaptiveModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(modifier = Modifier.padding(bottom = Spacing.lg)) {
+        // 11 行渠道小屏/横屏够不着底部，整列可滚。
+        Column(
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = Spacing.lg)
+        ) {
             Text(
                 text = stringResource(R.string.im_bridge_add_account),
                 style = MaterialTheme.typography.titleMedium,
