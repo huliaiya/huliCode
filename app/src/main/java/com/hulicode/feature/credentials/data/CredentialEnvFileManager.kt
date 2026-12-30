@@ -33,8 +33,10 @@ import javax.crypto.spec.SecretKeySpec
  * 批准只能支撑一次 source：AI 须在同一条 Bash 命令内 source 并使用，
  * 跨命令再次使用要重新走 use 审批（fail-closed，可恢复）。
  * 注意同 UID 边界不变：容器进程与 App 同 UID 且 proot 伪 root，窗口内
- * 任意容器进程仍可读该文件，600 权限与自删只缩短窗口、不构成隔离；
- * 真隔离需改走进程环境注入（见审查报告），不在本补丁范围。
+ * 任意容器进程仍可读该文件（/proc/<pid>/environ 同理），600 权限、
+ * 5 分钟 TTL 与自删只缩短窗口、不构成隔离；真隔离需容器改独立 UID/
+ * 独立进程域或凭据代理（命令经宿主代填、明文不进容器），属架构级
+ * 改造，未完成前不得把本机制宣传为容器隔离。
  */
 class CredentialEnvFileManager(
     private val envDir: File,
@@ -358,7 +360,7 @@ class CredentialEnvFileManager(
 
     companion object {
         /** 批准注入的明文驻留上限：15 分钟，过期自动删除需重新批准。 */
-        const val INJECT_TTL_MS = 15 * 60 * 1000L
+        const val INJECT_TTL_MS = 5 * 60 * 1000L
 
         /** 导出变量名白名单：固定前缀 + 大写字母/数字/下划线，杜绝拼 shell。 */
         val ENV_VAR_REGEX = Regex("^HULICODE_CRED_[A-Z0-9_]{1,80}$")
@@ -368,7 +370,7 @@ class CredentialEnvFileManager(
         fun render(entries: List<Pair<GenericCredential, Set<String>>>): String {
             fun quoted(value: String) = "'" + value.replace("'", "'\\''") + "'"
             return buildString {
-                appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件；source 后自删，未用则 15 分钟后自动删除，凭据修改后需重新批准")
+                appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件；source 后自删，未用则 5 分钟后自动删除，凭据修改后需重新批准")
                 entries.forEach { (credential, aliases) ->
                     aliases.sorted().filter { isValidEnvVarName(it) }.forEach { envVar ->
                         appendLine("export $envVar=${quoted(credential.secret)}")

@@ -65,7 +65,7 @@ class MatrixChannel(
                         .header("Authorization", "Bearer $token").get().build()
                     client.newCall(req).await().use { resp ->
                         if (resp.isSuccessful) {
-                            userId = JSONObject(resp.body?.string().orEmpty()).optString("user_id")
+                            userId = JSONObject(resp.readBoundedText()).optString("user_id")
                         }
                     }
                 }
@@ -86,7 +86,7 @@ class MatrixChannel(
             .put(body.toString().toRequestBody(JSON))
             .build()
         val response = client.newCall(request).await().use { it }
-        val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+        val json = runCatching { JSONObject(response.readBoundedText()) }.getOrNull()
             ?: throw IOException("Matrix 登录响应不是合法 JSON")
         if (!response.isSuccessful || json.optInt("errcode", 0) != 0) {
             throw IOException("Matrix 登录失败：${json.optString("message")}")
@@ -111,7 +111,7 @@ class MatrixChannel(
                     .get()
                     .build()
                 val response = client.newCall(request).await().use { it }
-                val body = response.body?.string().orEmpty()
+                val body = response.readBoundedText()
                 if (!response.isSuccessful) throw IOException("Matrix sync 失败 HTTP ${response.code}")
                 val json = runCatching { JSONObject(body) }.getOrNull()
                     ?: throw IOException("Matrix sync 响应不是合法 JSON")
@@ -179,7 +179,7 @@ class MatrixChannel(
             .build()
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("Matrix 发送失败 HTTP ${response.code}: ${(response.body?.string() ?: "").take(160)}")
+                throw IOException("Matrix 发送失败 HTTP ${response.code}: ${response.readBoundedText().take(160)}")
             }
         }
     }

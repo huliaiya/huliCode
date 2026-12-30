@@ -78,6 +78,7 @@ class WecomBotChannel(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                     handleFrame(webSocket, text)
                 }
 

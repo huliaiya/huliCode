@@ -74,6 +74,7 @@ class DingTalkChannel(
                 .build(),
             object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                     handleFrame(webSocket, text)
                 }
 
@@ -102,7 +103,7 @@ class DingTalkChannel(
             .post(body.toString().toRequestBody(JSON))
             .build()
         return client.newCall(request).await().use { response ->
-            val text = response.body?.string().orEmpty()
+            val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("钉钉注册失败 HTTP ${response.code}: ${text.take(160)}")
             val json = runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IOException("钉钉注册响应不是合法 JSON")
@@ -189,7 +190,7 @@ class DingTalkChannel(
         val noRedirect = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
         noRedirect.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("钉钉回复失败 HTTP ${response.code}: ${(response.body?.string() ?: "").take(160)}")
+                throw IOException("钉钉回复失败 HTTP ${response.code}: ${response.readBoundedText().take(160)}")
             }
         }
     }

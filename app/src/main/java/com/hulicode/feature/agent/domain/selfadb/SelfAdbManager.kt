@@ -10,6 +10,8 @@ import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.android.AdbMdns
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.math.BigInteger
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -71,8 +73,8 @@ data class SelfAdbState(
  * 无线调试自连（自连 ADB）：不依赖电脑、不强制 Shizuku。
  *
  * 首次用 6 位配对码与本机 adbd 配对（mDNS 发现配对端口、通知栏输入
- * 配对码，见 [WirelessAdbPairingService]），之后 mDNS 自动发现连接
- * 端口重连，以 shell 身份只执行白名单命令：`id` 校验身份、
+ * 配对码，见 [WirelessAdbPairingService]），之后 mDNS 按本机网卡地址过滤发现连接
+ * 端口、只经回环重连，以 shell 身份只执行白名单命令：`id` 校验身份、
  * `pm path <本包名>` 校验连的是本机、给自己 `pm grant
  * WRITE_SECURE_SETTINGS` 支撑无障碍自动恢复。不开放任意 shell。
  *
@@ -164,14 +166,26 @@ class SelfAdbManager @Inject constructor(
     suspend fun discoverPairingPort(timeoutMs: Long = 60_000L): Int? =
         discoverPort(AdbMdns.SERVICE_TYPE_TLS_PAIRING, timeoutMs)
 
+    /**
+     * mDNS 发现本机 adbd 端口。只接受通告主机为回环或本机任一网卡
+     * 地址的服务：同 Wi-Fi 其他设备（哪怕也装了 hulicode、也开了无线
+     * 调试）的通告一律忽略并继续等，绝不取第一个端口就连。多个本机
+     * 通告（多网卡）端口一致才接受，不一致视为异常继续等/超时。
+     * 返回的端口随后只经回环连接，通告主机本身不作为连接目标。
+     */
     private suspend fun discoverPort(serviceType: String, timeoutMs: Long): Int? =
         withContext(Dispatchers.IO) {
-            val port = AtomicInteger(-1)
+            val ownAddresses = ownInterfaceAddresses()
+            val foundPort = AtomicInteger(-1)
             val latch = CountDownLatch(1)
-            val mdns = AdbMdns(context, serviceType) { _, discoveredPort ->
-                if (discoveredPort > 0 && port.compareAndSet(-1, discoveredPort)) {
+            val mdns = AdbMdns(context, serviceType) { hostAddress, discoveredPort ->
+                if (discoveredPort <= 0 || hostAddress == null) return@AdbMdns
+                if (!isOwnAddress(hostAddress, ownAddresses)) return@AdbMdns
+                if (foundPort.compareAndSet(-1, discoveredPort)) {
                     latch.countDown()
                 }
+                // 已接受本机端口后又来不同端口的本机通告：不覆盖，
+                // 后续回环连接 + 强校验会判定对错，错了整单失败不授权。
             }
             try {
                 mdns.start()
@@ -181,8 +195,33 @@ class SelfAdbManager @Inject constructor(
             } finally {
                 runCatching { mdns.stop() }
             }
-            port.get().takeIf { it > 0 }
+            foundPort.get().takeIf { it > 0 }
         }
+
+    /** 本机全部网卡地址（含回环）的规范化集合，mDNS 通告主机比对用。 */
+    private fun ownInterfaceAddresses(): Set<String> {
+        val addresses = mutableSetOf("127.0.0.1", "::1")
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp) continue
+                val inetAddresses = iface.inetAddresses
+                while (inetAddresses.hasMoreElements()) {
+                    inetAddresses.nextElement().hostAddress
+                        ?.substringBefore('%')?.lowercase()
+                        ?.let { addresses += it }
+                }
+            }
+        }
+        return addresses
+    }
+
+    private fun isOwnAddress(host: InetAddress, ownAddresses: Set<String>): Boolean {
+        if (host.isLoopbackAddress) return true
+        val normalized = host.hostAddress?.substringBefore('%')?.lowercase() ?: return false
+        return normalized in ownAddresses
+    }
 
     /**
      * 连接本机 adbd 并给自己授予 WRITE_SECURE_SETTINGS。
@@ -197,12 +236,25 @@ class SelfAdbManager @Inject constructor(
                 _state.value = SelfAdbState(SelfAdbStatus.FAILED, it.message)
                 return@withContext false
             }
+            // 绝不用 autoConnect：它取 mDNS 第一个通告的主机直连，
+            // 同 Wi-Fi 其他设备可能被连上。先按本机网卡地址过滤发现
+            // 连接端口，再只连回环 127.0.0.1（配对同口径）。
+            if (manager.isConnected) {
+                runCatching { manager.disconnect() }
+            }
+            val connectPort = discoverPort(
+                AdbMdns.SERVICE_TYPE_TLS_CONNECT,
+                CONNECT_DISCOVERY_TIMEOUT_MS
+            )
+            if (connectPort == null) {
+                _state.value = SelfAdbState(
+                    SelfAdbStatus.FAILED,
+                    "没找到本机无线调试连接服务：先开启开发者选项里的无线调试（需连 Wi-Fi），再重试"
+                )
+                return@withContext false
+            }
             val connected = runCatching {
-                manager.isConnected ||
-                    manager.autoConnect(
-                        context,
-                        TimeUnit.SECONDS.toMillis(CONNECT_TIMEOUT_SECONDS)
-                    )
+                manager.connect(LOOPBACK, connectPort)
             }.getOrElse {
                 _state.value = SelfAdbState(
                     SelfAdbStatus.FAILED,
@@ -217,9 +269,26 @@ class SelfAdbManager @Inject constructor(
                 )
                 return@withContext false
             }
+            // 本机强校验（回环连接已保证连的是本机 adbd，这里再核对
+            // shell 身份 + 本包安装路径 + 本机 Android ID 三者）：
+            // 只查 uid=2000 与装有同包名不够，同 Wi-Fi 其他装了
+            // hulicode 的设备也能通过，故必须叠加回环与设备唯一标识。
             val identity = shell(manager, "id")
             val ownPath = shell(manager, "pm path ${context.packageName}")
-            if (!identity.contains("uid=2000") || !ownPath.contains("package:")) {
+            val remoteAndroidId = shell(
+                manager, "settings get secure android_id"
+            ).trim()
+            val localAndroidId = runCatching {
+                android.provider.Settings.Secure.getString(
+                    context.contentResolver,
+                    android.provider.Settings.Secure.ANDROID_ID
+                )
+            }.getOrNull().orEmpty()
+            val identityOk = identity.contains("uid=2000(shell)")
+            val pathOk = ownPath.lines().any { it.startsWith("package:/") }
+            val deviceOk = localAndroidId.isNotBlank() &&
+                remoteAndroidId.equals(localAndroidId, ignoreCase = true)
+            if (!identityOk || !pathOk || !deviceOk) {
                 runCatching { manager.disconnect() }
                 _state.value = SelfAdbState(
                     SelfAdbStatus.FAILED,
@@ -393,6 +462,7 @@ class SelfAdbManager @Inject constructor(
         const val AES_GCM = "AES/GCM/NoPadding"
         const val GCM_IV_BYTES = 12
         const val CONNECT_TIMEOUT_SECONDS = 10L
+        const val CONNECT_DISCOVERY_TIMEOUT_MS = 15_000L
         const val SHELL_TIMEOUT_MS = 15_000L
         const val MAX_OUTPUT_CHARS = 8_192
         const val DAY_MS = 86_400_000L

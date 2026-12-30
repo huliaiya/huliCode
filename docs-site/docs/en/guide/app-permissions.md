@@ -69,3 +69,7 @@ On rooted devices, this app can execute system commands via root, the prerequisi
 - Tap "Root permission" to trigger detection; on first call the root manager (Magisk / KernelSU / APatch, etc.) pops an authorization prompt — choose allow.
 - Statuses: not checked, unavailable (no usable su environment detected), not authorized, authorized.
 - The `Root` tool is high-risk: every call in BUILD/AUTO prompts for confirmation and cannot be remembered (device-class high-risk tools do not silently pass under AUTO).
+
+## Screen-capture blocking boundary
+
+With "block screenshots/screen recording" on, the main window and overlay windows carry `FLAG_SECURE`, and recents thumbnails are disabled in sync. It only prevents screenshot/recording/casting capture of app windows; it does **not** prevent accessibility screen reading, notification previews, clipboard contents, or photographing the screen. The app still targets SDK 28 (external-workspace storage, foreground-service types, and vendor super-island gating must be verified item by item before raising it), so it cannot be listed on Google Play and some newer permission models are unavailable.

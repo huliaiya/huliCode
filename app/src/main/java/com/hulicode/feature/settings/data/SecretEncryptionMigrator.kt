@@ -60,6 +60,21 @@ class SecretEncryptionMigrator @Inject constructor(
     private fun enc(value: String): String =
         if (KeystoreCipher.isEncryptedString(value)) value else KeystoreCipher.encryptString(value)
 
+    /**
+     * 不可读密文只告警不清除：解密失败可能是 Keystore 临时故障，
+     * 清掉会把「暂时解不出」变成永久丢失（仓储层 keepUnreadable
+     * 同口径保留原密文）。但必须可观测：记录供应商 id 与列名
+     * （不记值），用户据此知道要重新填写，而不是静默呈现为空。
+     * 存量账号/免费条目的不可读密文已在上方 legacy/free 分支
+     * 整行清理，不走这里。
+     */
+    private fun encOrWarnUnreadable(providerId: String, column: String, value: String): String {
+        if (value.isNotBlank() && !KeystoreCipher.isDecryptableString(value)) {
+            FileLogger.w(TAG, "供应商 $providerId 的 $column 密文不可读，已保留原密文，请重新填写该密钥")
+        }
+        return enc(value)
+    }
+
     private suspend fun migrateProviders() {
         val providers = aiProviderDao.getAllProvidersOnce()
         val migrated = providers.map { p ->
@@ -79,8 +94,13 @@ class SecretEncryptionMigrator @Inject constructor(
             val legacy = isLegacyHuliGatewayProvider(
                 id = p.id,
                 baseUrl = p.baseUrl,
+                // scriptParams/userAgent/面板脚本也可能驻留旧令牌；
+                // 密文字段 SQL LIKE 看不见内容，这里解密后判定，
+                // 不可读密文（解出空）同样按带令牌 fail-closed。
                 hasToken = p.apiKey.isNotBlank() || p.apiKeys.isNotBlank() ||
-                    hasAuth || p.proxyPassword.isNotBlank(),
+                    hasAuth || p.proxyPassword.isNotBlank() ||
+                    p.scriptParams.isNotBlank() || p.userAgent.isNotBlank() ||
+                    p.dashboardScriptPath.isNotBlank(),
                 vendorProfileId = p.vendorProfileId,
                 keyBaseUrls = providerKeyBaseUrlsFromStorage(
                     KeystoreCipher.decryptString(p.apiKeys)
@@ -130,11 +150,11 @@ class SecretEncryptionMigrator @Inject constructor(
                     vendorProfileId = FREE_PROVIDER_PROFILE_ID
                 )
             } else p.copy(
-                apiKey = enc(p.apiKey),
-                apiKeys = enc(p.apiKeys),
-                proxyPassword = enc(p.proxyPassword),
-                customHeaders = enc(p.customHeaders),
-                scriptParams = enc(p.scriptParams),
+                apiKey = encOrWarnUnreadable(p.id, "apiKey", p.apiKey),
+                apiKeys = encOrWarnUnreadable(p.id, "apiKeys", p.apiKeys),
+                proxyPassword = encOrWarnUnreadable(p.id, "proxyPassword", p.proxyPassword),
+                customHeaders = encOrWarnUnreadable(p.id, "customHeaders", p.customHeaders),
+                scriptParams = encOrWarnUnreadable(p.id, "scriptParams", p.scriptParams),
                 // 内置条目转付费后档案转自定义，与清洗侧付费保留口径一致。
                 vendorProfileId = if (builtinPaid) null else p.vendorProfileId
             )

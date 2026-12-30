@@ -114,3 +114,7 @@ On plaintext export or auto-backup, attachment local paths and external selectio
 
 - Backup categories include Model Parameters (custom windows, pricing, capabilities, reasoning tiers; on by default), counted in the import summary.
 - Auto-cleanup identifies files by the hulicode-backup- prefix and .tar.gz suffix; do not mix manual/network backups with that prefix in the same folder.
+
+## Where the auto-backup password is stored
+
+The auto-backup password is stored on-device encrypted with Android Keystore and decrypted by the app when an auto backup runs. It protects the scenario where the backup file alone is taken away; anyone who can unlock the device and run the app can have the app decrypt it, so it is not equivalent to a password only you know against someone with the unlocked device. A manually entered export password that is not saved is stronger.

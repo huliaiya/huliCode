@@ -88,7 +88,7 @@ class QqBindClient(private val client: OkHttpClient) {
                 .build()
         ).await()
         response.use {
-            val text = it.body?.string().orEmpty()
+            val text = it.readBoundedText()
             if (!it.isSuccessful) throw IllegalStateException("$path HTTP ${it.code}: ${text.take(200)}")
             return runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IllegalStateException("$path 返回的不是 JSON")

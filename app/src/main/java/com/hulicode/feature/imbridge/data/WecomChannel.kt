@@ -107,7 +107,7 @@ class WecomChannel(
             .post(body.toRequestBody("multipart/form-data; boundary=$boundary".toMediaType()))
             .build()
         return client.newCall(request).await().use { response ->
-            val text = response.body?.string().orEmpty()
+            val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("企业微信上传素材失败 HTTP ${response.code}: ${text.take(160)}")
             val json = runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IOException("企业微信上传素材响应不是合法 JSON")
@@ -124,7 +124,7 @@ class WecomChannel(
         val url = "$API_BASE/cgi-bin/gettoken?corpid=${encode(credential.corpId)}&corpsecret=${encode(credential.corpSecret)}"
         val request = Request.Builder().url(url).get().build()
         val json = client.newCall(request).await().use { response ->
-            val text = response.body?.string().orEmpty()
+            val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("获取企业微信 token 失败 HTTP ${response.code}: ${text.take(160)}")
             runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IOException("企业微信 token 响应不是合法 JSON")
@@ -144,7 +144,7 @@ class WecomChannel(
             .post(payload.toString().toRequestBody(JSON))
             .build()
         client.newCall(request).await().use { response ->
-            val text = response.body?.string().orEmpty()
+            val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("企业微信发送失败 HTTP ${response.code}: ${text.take(160)}")
             if (checkWecomErrcode && text.isNotBlank()) {
                 val json = runCatching { JSONObject(text) }.getOrNull()

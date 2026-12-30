@@ -236,6 +236,15 @@ class MainActivity : ComponentActivity() {
         if (ScreenCaptureSettingsRepository.isBlockedSync(this)) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
+        // Android 13+ 最近任务截图单独开关：与 FLAG_SECURE 同步，
+        // 防任务列表缩略图泄漏（FLAG_SECURE 本身也遮，但显式关闭
+        // 覆盖厂商对 secure 窗口缩略图处理不一致的情况）。
+        fun applyRecentsScreenshot(blocked: Boolean) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                runCatching { setRecentsScreenshotEnabled(!blocked) }
+            }
+        }
+        applyRecentsScreenshot(ScreenCaptureSettingsRepository.isBlockedSync(this))
         lifecycleScope.launch {
             screenCaptureSettings.blockedFlow.distinctUntilChanged().collect { blocked ->
                 if (blocked) {
@@ -243,6 +252,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
+                applyRecentsScreenshot(blocked)
             }
         }
         // 屏幕常亮：窗口标志只在 Activity 可见时约束屏幕，退到后台系统自动放开，无需手动释放；

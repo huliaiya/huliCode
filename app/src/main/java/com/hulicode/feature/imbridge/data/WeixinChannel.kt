@@ -46,7 +46,7 @@ private suspend fun fetchWeixinQrcode(client: OkHttpClient): JSONObject {
         .post(body.toString().toRequestBody(WEIXIN_JSON))
         .build()
     client.newCall(req).await().use { response ->
-        val text = response.body?.string().orEmpty()
+        val text = response.readBoundedText()
         if (!response.isSuccessful) throw IOException("获取二维码失败 HTTP ${response.code}: ${text.take(200)}")
         return runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("二维码响应不是合法 JSON")
     }
@@ -83,7 +83,7 @@ suspend fun loginWeixinWithQrcode(
                 .build()
             client.newCall(req).await().use {
                 if (!it.isSuccessful) return@use null
-                runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
+                runCatching { JSONObject(it.readBoundedText()) }.getOrNull()
             }
         } catch (e: CancellationException) {
             throw e
@@ -483,7 +483,7 @@ class WeixinChannel(
                 response.use {
                     val status = it.code
                     if (status in 400..499) {
-                        val detail = it.header("x-error-message") ?: it.body?.string().orEmpty()
+                        val detail = it.header("x-error-message") ?: it.readBoundedText()
                         throw IOException("CDN 拒绝上传: ${detail.take(200)}")
                     }
                     if (status != 200) {
@@ -523,7 +523,7 @@ class WeixinChannel(
             Request.Builder().url(url).headers(headers).post(body.toString().toRequestBody(JSON)).build()
         ).await()
         response.use {
-            val text = it.body?.string().orEmpty()
+            val text = it.readBoundedText()
             if (!it.isSuccessful) throw IOException("$endpoint HTTP ${it.code}: ${text.take(200)}")
             return runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IOException("$endpoint: 响应不是合法 JSON: ${text.take(200)}")

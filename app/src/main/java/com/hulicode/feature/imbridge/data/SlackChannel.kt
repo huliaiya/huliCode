@@ -78,7 +78,7 @@ class SlackChannel(
                 .build()).await()
             resp.use { r ->
                 if (r.isSuccessful) {
-                    val text = r.body?.string().orEmpty()
+                    val text = r.readBoundedText()
                     runCatching { JSONObject(text).optString("url") }.getOrNull()?.let { socketUrl = it }
                 }
             }
@@ -96,6 +96,7 @@ class SlackChannel(
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                     handleEvent(text)
                 }
 
@@ -224,7 +225,7 @@ class SlackChannel(
             .build()
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                val txt = response.body?.string().orEmpty()
+                val txt = response.readBoundedText()
                 throw IOException("Slack 发送失败 HTTP ${response.code}: ${txt.take(160)}")
             }
         }

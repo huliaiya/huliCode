@@ -31,6 +31,10 @@ const GITEE_TOKEN_URL = "https://gitee.com/oauth/token";
 const EXPECTED_REDIRECT_URI = "http://127.0.0.1:53682/oauth/gitee/callback";
 const MAX_BODY_BYTES = 4096;
 const RATE_WINDOW_MS = 60_000;
+// Worker 版本标识：双入口（自有域名 + workers.dev）部署后逐入口
+// curl /health 核对 version 一致且 legacy_exchange_allowed=false，
+// 防旧入口仍跑无意图旧版被轮换重试绕过意图校验。
+const WORKER_VERSION = "2026-12-30-intent-pepper-v2";
 
 const memoryBuckets = new Map();
 const memoryIntents = new Map();
@@ -153,6 +157,17 @@ function allowLegacyExchange(env) {
 }
 function requireD1RateLimit(env) {
   return parseEnvBool(env, "REQUIRE_D1_RATE_LIMIT", true) !== false;
+}
+// 限流键 pepper 必填（默认要求）：无 pepper 时 IP/token 的 SHA-256
+// 键可被枚举反查。部署前 wrangler secret put RATE_LIMIT_PEPPER
+// （至少 16 字符随机串）；显式 REQUIRE_RATE_LIMIT_PEPPER=false
+// 只供本地测试，生产禁止。
+function pepperConfigured(env) {
+  return typeof env.RATE_LIMIT_PEPPER === "string" &&
+    env.RATE_LIMIT_PEPPER.trim().length >= 16;
+}
+function requirePepper(env) {
+  return parseEnvBool(env, "REQUIRE_RATE_LIMIT_PEPPER", true) !== false;
 }
 
 async function ensureIntentTable(env) {
@@ -707,6 +722,7 @@ export default {
       const configured =
         Boolean(env.GITEE_CLIENT_ID && env.GITEE_CLIENT_SECRET) &&
         configValid &&
+        (!requirePepper(env) || pepperConfigured(env)) &&
         (!d1Required || backend === "d1") &&
         // 配了 Turnstile secret 却没配清单：代换全 503，不算就绪。
         (!turnstile || turnstileLists);
@@ -723,6 +739,11 @@ export default {
         ...(turnstile && !turnstileLists
           ? ["turnstile_secret_without_lists"] : []),
         ...(turnstile ? ["turnstile_enabled_app_must_send_token"] : []),
+        // Turnstile 未启用是已知残余：App 尚不发送 turnstile_token，
+        // 强行配置 secret 会让代换全挂；health 明示状态但不因此 503，
+        // 待 App 支持后配置 secret+清单并把此项升级为 warning。
+        ...(requirePepper(env) && !pepperConfigured(env)
+          ? ["rate_limit_pepper_not_configured"] : []),
         ...(!configValid ? ["invalid_numeric_env"] : []),
       ];
       const ok = configured && warnings.length === 0;
@@ -731,6 +752,10 @@ export default {
         // ready 与 ok 同口径（配置齐全且 warnings 清零），供验收脚本
         // 显式判定，避免只看 200/ok 漏掉 warning。
         ready: ok,
+        version: WORKER_VERSION,
+        intent_required: !legacy,
+        rate_limit_pepper_configured: pepperConfigured(env),
+        turnstile_enabled: turnstile,
         rate_backend: backend,
         d1_bound: backend === "d1",
         d1_required: d1Required,
@@ -757,6 +782,9 @@ export default {
     // 只允许无 Origin 的原生 App 请求；浏览器跨站请求一律拒绝（无 CORS 头）。
     if (request.headers.get("Origin")) {
       return json(403, { error: "origin_not_allowed" });
+    }
+    if (requirePepper(env) && !pepperConfigured(env)) {
+      return json(503, { error: "rate_limit_pepper_not_configured" });
     }
     if (!env.GITEE_CLIENT_ID || !env.GITEE_CLIENT_SECRET) {
       return json(500, { error: "proxy_not_configured" });

@@ -75,11 +75,13 @@ class BotQrOnboardingTest {
 
     @Test
     fun trustedQrUrl_onlyOfficialHttpsHosts() {
-        assertTrue(isTrustedBotQrUrl("https://open.feishu.cn/page/launcher", setOf("feishu.cn")))
-        assertTrue(isTrustedBotQrUrl("https://accounts.larksuite.com/x", setOf("larksuite.com")))
-        assertFalse(isTrustedBotQrUrl("http://open.feishu.cn/page/launcher", setOf("feishu.cn")))
-        assertFalse(isTrustedBotQrUrl("https://open.feishu.cn@evil.example/x", setOf("feishu.cn")))
-        assertFalse(isTrustedBotQrUrl("https://feishu.cn.evil.example/x", setOf("feishu.cn")))
-        assertFalse(isTrustedBotQrUrl("", setOf("feishu.cn")))
+        assertTrue(isTrustedBotQrUrl("https://open.feishu.cn/page/launcher", setOf("open.feishu.cn")))
+        assertTrue(isTrustedBotQrUrl("https://accounts.larksuite.com/x", setOf("accounts.larksuite.com")))
+        assertFalse(isTrustedBotQrUrl("http://open.feishu.cn/page/launcher", setOf("open.feishu.cn")))
+        assertFalse(isTrustedBotQrUrl("https://open.feishu.cn@evil.example/x", setOf("open.feishu.cn")))
+        assertFalse(isTrustedBotQrUrl("https://feishu.cn.evil.example/x", setOf("open.feishu.cn")))
+        assertFalse(isTrustedBotQrUrl("", setOf("open.feishu.cn")))
+        assertFalse(isTrustedBotQrUrl("https://sub.open.feishu.cn/x", setOf("open.feishu.cn")))
+        assertFalse(isTrustedBotQrUrl("https://open.feishu.cn:8443/x", setOf("open.feishu.cn")))
     }
 }

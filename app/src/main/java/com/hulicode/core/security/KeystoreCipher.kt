@@ -102,6 +102,32 @@ object KeystoreCipher {
     }
 
     /**
+     * 解密字符串，失败返回 null（与「明文为空串」严格区分）。
+     * 非密文（旧明文）原样返回；密文解不出（密钥丢失/损坏/格式非法）
+     * 返回 null，调用方据此保留原密文或清理残留，绝不把失败误当
+     * 未填写而覆盖。旧 [decryptString] 为兼容既有读取 Flow 仍返回
+     * 空串，新代码应优先用本方法或 [decryptStringStrict]。
+     */
+    fun decryptStringOrNull(value: String): String? {
+        if (!isEncryptedString(value)) return value
+        val body = runCatching {
+            Base64.getDecoder().decode(value.removePrefix(STRING_PREFIX))
+        }.getOrNull() ?: return null
+        if (!isEncryptedBytes(body)) return null
+        return runCatching {
+            val iv = body.copyOfRange(BYTE_MAGIC.size, BYTE_MAGIC.size + IV_LEN)
+            val ciphertext = body.copyOfRange(BYTE_MAGIC.size + IV_LEN, body.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(GCM_TAG_BITS, iv))
+            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    /** 密文是否可被当前 Keystore 密钥解出（非密文视为可读明文）。 */
+    fun isDecryptableString(value: String): Boolean =
+        decryptStringOrNull(value) != null
+
+    /**
      * 严格加密：非空明文必须产出可识别密文，Keystore 不可用时抛错，
      * 调用方据此拒绝落盘，绝不退化明文/混淆或静默丢弃密钥。
      */

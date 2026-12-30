@@ -33,6 +33,7 @@ function makeHarness(t, envOverrides = {}) {
     GITEE_CLIENT_ID: "test-client",
     GITEE_CLIENT_SECRET: "test-secret",
     REQUIRE_D1_RATE_LIMIT: "false",
+    RATE_LIMIT_PEPPER: "test-pepper-0123456789abcdef",
     ...envOverrides,
   };
   const ctx = { waitUntil: () => {} };

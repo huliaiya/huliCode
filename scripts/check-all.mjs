@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * 本地/PR 质量门禁汇总：把仓库已有的 check 脚本与离线自测一次跑完。
- * （当前仓库没有 PR CI 工作流，发版工作流按既定策略跳过测试；
- *  提交前请跑本脚本，未来的 PR CI 也应直接调用它。）
+ * CI（ci.yml 与发版 verify job）直接调用本脚本作门禁。
  *
  * 用法：node scripts/check-all.mjs
  * 退出码：0 全部通过；1 有一项失败（继续跑完其余项后汇总）。
@@ -26,6 +25,9 @@ const steps = [
   // 文件体积只提示不阻塞（脚本退出码恒 0），纳入汇总避免长尾文件无人看。
   ['源码文件体积预警', 'python3', ['scripts/check-file-growth.py']],
   ['docs-site 单测', 'node', ['--test', 'docs-site/scripts/fetch-latest-release.test.mjs']],
+  ['禁止截屏弹层门禁', 'node', ['scripts/check-secure-overlays.mjs']],
+  ['free-proxy Worker 单测', 'npm', ['--prefix', 'cloudflare/hulicode-free-proxy', 'test']],
+  ['gitee-oauth Worker 单测', 'npm', ['--prefix', 'cloudflare/gitee-oauth-proxy', 'test']],
 ];
 
 let failed = 0;

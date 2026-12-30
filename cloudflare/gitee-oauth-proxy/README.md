@@ -45,7 +45,7 @@ Gitee 无 PKCE，服务端无法把 code 与原授权请求密码学绑定，也
 且 `TURNSTILE_EXPECTED_HOSTNAMES`/`TURNSTILE_EXPECTED_ACTIONS` 必须同时填写，
 否则 503；**当前 App 未传 token，严禁配置此 secret**，误配会让代换全挂，
 误配时立即 `wrangler secret delete TURNSTILE_SECRET_KEY` 并确认 `/health`
-`turnstile=false`。可选 `RATE_LIMIT_PEPPER`（secret）
+`turnstile=false`。必填 `RATE_LIMIT_PEPPER`（secret，至少 16 字符；未配时代换口 503、`/health` 报 `rate_limit_pepper_not_configured`）
 混入限流键哈希。Worker 输出结构化日志（路径/状态/限流后端，不记 IP/code/token）。
 请求先校验格式/凭证/回调地址再扣限流，无效请求不烧全局/IP 配额；限流扣取顺序为 per-IP -> per-token -> 全局，全局额度最后扣，per-* 校验失败不烧全局额度，全局扣取失败退还已扣 per-* 额度；D1
 `rate_limits` 过期行机会式清理（超过 2 小时删除），上游响应体 64KB 有界读取。
@@ -75,10 +75,10 @@ npx wrangler deploy
 curl https://gitee-oauth.huliaiya.icu/health
 curl https://hulicode-gitee-oauth.huli-1ec.workers.dev/health
 # 两入口都应 ok=true、rate_backend="d1"、d1_bound=true、
-# legacy_exchange_allowed=false、warnings=[]
+# 两入口 version 一致、legacy_exchange_allowed=false、rate_limit_pepper_configured=true、warnings=[]
 ```
 
-**部署前 vars/secrets 对账（必做）**：`wrangler deploy` 会以 `wrangler.toml` 的 `[vars]` **覆盖**面板同名变量、并以 toml 的绑定为准覆盖面板绑定。部署前逐项核对 `[vars]` 全部键与线上实际值：`GITEE_CLIENT_ID`（必须与 secret 对应同一 Gitee 应用）、`RATE_LIMIT_IP_PER_MINUTE`、`RATE_LIMIT_TOKEN_PER_MINUTE`、`RATE_LIMIT_GLOBAL_PER_MINUTE`、`RATE_LIMIT_GLOBAL_PER_HOUR`、`REQUIRE_D1_RATE_LIMIT`（应 `"true"`）、`ALLOW_LEGACY_EXCHANGE`（应 `"false"`）与 `ALLOW_LEGACY_EXCHANGE_UNTIL`（应为空；过渡期临时开启须设未来 31 天内期限、新 App 全量后改回关闭并清空）、`TURNSTILE_EXPECTED_HOSTNAMES/ACTIONS`（未启用 Turnstile 时保持空、且不配 secret）、`UPSTREAM_TIMEOUT_MS`；想保留面板值先写回 toml。secret 核对名称：`GITEE_CLIENT_SECRET` 必配，`RATE_LIMIT_PEPPER` 可选，`TURNSTILE_SECRET_KEY` 当前不得配。双入口（自有域名 + workers.dev）面板 WAF / Rate Limiting 规则两个 hostname 都要配；Worker 拒绝非 https 请求（本地调试除外），面板同时开 Always Use HTTPS。
+**部署前 vars/secrets 对账（必做）**：`wrangler deploy` 会以 `wrangler.toml` 的 `[vars]` **覆盖**面板同名变量、并以 toml 的绑定为准覆盖面板绑定。部署前逐项核对 `[vars]` 全部键与线上实际值：`GITEE_CLIENT_ID`（必须与 secret 对应同一 Gitee 应用）、`RATE_LIMIT_IP_PER_MINUTE`、`RATE_LIMIT_TOKEN_PER_MINUTE`、`RATE_LIMIT_GLOBAL_PER_MINUTE`、`RATE_LIMIT_GLOBAL_PER_HOUR`、`REQUIRE_D1_RATE_LIMIT`（应 `"true"`）、`ALLOW_LEGACY_EXCHANGE`（应 `"false"`）与 `ALLOW_LEGACY_EXCHANGE_UNTIL`（应为空；过渡期临时开启须设未来 31 天内期限、新 App 全量后改回关闭并清空）、`TURNSTILE_EXPECTED_HOSTNAMES/ACTIONS`（未启用 Turnstile 时保持空、且不配 secret）、`UPSTREAM_TIMEOUT_MS`；想保留面板值先写回 toml。secret 核对名称：`GITEE_CLIENT_SECRET` 必配，`RATE_LIMIT_PEPPER` 必配（至少 16 字符，未配代换口 503），`TURNSTILE_SECRET_KEY` 当前不得配。双入口（自有域名 + workers.dev）面板 WAF / Rate Limiting 规则两个 hostname 都要配；Worker 拒绝非 https 请求（本地调试除外），面板同时开 Always Use HTTPS。
 
 ## 部署
 

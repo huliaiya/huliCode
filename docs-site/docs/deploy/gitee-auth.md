@@ -45,4 +45,4 @@ Gitee 官方只有授权码模式，换令牌必须带 Client Secret，且没有
 - Client ID 是公开的可以写进配置，Client Secret 只能放 Worker secret（或用户本机加密保存），不要提交进仓库、不要下发到 App。
 - 代换口带一次性意图校验与多维限流（同 IP / 同一授权码 / 全局），但 Gitee 无 PKCE，服务端无法把授权码与原授权请求密码学绑定；防线还包括授权码一次性短时效与限流，建议再在 Cloudflare 面板给该 Worker 加一条 Rate Limiting / WAF 规则兜底。细节见仓库 `cloudflare/gitee-oauth-proxy/README.md`。
 - 完整变量说明见该目录的 `wrangler.toml` 注释。
-- App 与 Worker 必须配套升级：新版 App 先向 Worker 登记一次性意图（`/gitee/intent`）再代换；线上仍是无意图接口的旧版 Worker 时 App 会自动回退旧版无意图代换保可用，但应尽快把 Worker 升到仓库版本（绑 D1 + 自有域名实际绑定解析，两个入口 `/health` 都应返回就绪），升级后回退不再触发。
+- App 与 Worker 必须配套升级：新版 App 先向 Worker 登记一次性意图（`/gitee/intent`）再代换；旧版无意图回退已关闭：任一入口仍是无意图接口的旧版 Worker 时，App 拒绝无意图代换并轮换另一入口重试。部署后必须逐入口核对 `/health`：`version` 两入口一致、`legacy_exchange_allowed=false`、`rate_limit_pepper_configured=true`、`ready=true`。部署前先 `wrangler secret put RATE_LIMIT_PEPPER`（至少 16 字符随机串），未配置时代换口 503。Turnstile 尚未启用（App 不发送 token，强行配置 secret 会让代换全挂），`/health` 的 `turnstile_enabled` 明示状态。旧 huli-gateway 线上 Worker/D1/域名是否已删除须在 Cloudflare 控制台单独核对，仓库无法确认。

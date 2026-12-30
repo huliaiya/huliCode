@@ -237,7 +237,7 @@ class TelegramChannel(
     private suspend fun execute(url: String, request: Request): JSONObject? {
         val response = client.newCall(request).await()
         return response.use {
-            val text = it.body?.string().orEmpty()
+            val text = it.readBoundedText()
             if (!it.isSuccessful) throw IOException("Telegram HTTP ${it.code}: ${text.take(160)}")
             val root = runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IOException("Telegram 响应不是合法 JSON")

@@ -206,3 +206,7 @@ adb connect 192.168.1.23:40001
 ```
 
 **Note**: the pairing service broadcasts only while the "Pair device with pairing code" dialog is open, so run the script then; the 6-digit code always comes from the phone screen. Multiple results may appear (including stale pre-reboot ports); try `adb connect` on each.
+
+## In-app wireless debugging self-connect security boundary
+
+The in-app self-connect only talks to **this device's** adbd: mDNS announcements must come from a local interface address (announcements from other devices on the same Wi-Fi are ignored), the actual connection goes only via loopback `127.0.0.1`, and after connecting it verifies the shell identity, this package's install path, and this device's Android ID before running the allow-listed `pm grant`. The pairing code is used only briefly in memory; do not share screenshots of the pairing dialog.

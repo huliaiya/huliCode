@@ -12,8 +12,8 @@
 //   New API，不注入免费令牌、不锁模型，拉模型返回该 Key 实际
 //   可用的全部模型；凭据真伪与额度由 New API 判定。透传另有
 //   按 IP+凭据摘要的每分钟限流与请求体上限（见下），防伪造
-//   凭据借本域名刷上游/撞 Key；计数存储故障时付费只降级到
-//   单 isolate 内存计数，不因免费计数后端故障中断付费透传。
+//   凭据借本域名刷上游/撞 Key；计数存储故障时付费同样 fail-closed 503，不降级单 isolate
+//   内存计数放行撞 Key（本地开发显式 ALLOW_MEMORY 除外）。
 // - 不带凭据：免费通道，注入环境密钥，只放行免费模型 huli-free
 //   与只读模型列表，其余一律拒绝；并按 IP 限流防刷（见下）。
 //
@@ -48,7 +48,15 @@
 //
 // 查询串一律不转发回源（免费与付费都不带）：上游不需要它，
 // 带上只会给参数走私留口子；凭据也只认请求头，不认 ?key=。
-// /health 只回 { ok: true }，不暴露令牌是否已配置等内部状态。
+// /health 回就绪状态（令牌是否已配置、计数后端类型、D1 是否可达的
+// 布尔/枚举，不回任何密钥值）：未就绪回 503，避免验收误判全绿。
+//
+// 残余风险（免鉴权入口的固有面）：per-IP 限流可被多 IP/代理池绕过，
+// 全局日上限可被刷满造成免费通道 DoS。本 Worker 以子网桶（IPv4 /24、
+// IPv6 /64 的分钟+日限额）与全局分钟上限抬高刷满成本，但根治需要
+// 客户端鉴权/设备证明（会改变开箱免 Key 产品形态），不在本层假装解决。
+// 每日/全局计数在上游 5xx 或网络失败时退款，不让上游故障烧用户额度；
+// 上游请求带超时（免费默认 120s、付费默认 300s，env 可配），超时 504。
 //
 // 部署（控制台/wrangler，密钥只放 Worker 环境，不进仓库）：
 //   wrangler secret put FREE_GATEWAY_TOKEN   # New API 里 huli-free 的令牌
@@ -66,6 +74,11 @@ const DEFAULT_GLOBAL_DAILY_LIMIT = 20000;
 const DEFAULT_PAID_PER_MINUTE_LIMIT = 120;
 const DEFAULT_PAID_IP_PER_MINUTE_LIMIT = 300;
 const DEFAULT_PAID_MAX_BODY_BYTES = 32 * 1024 * 1024;
+const DEFAULT_SUBNET_PER_MINUTE_LIMIT = 60;
+const DEFAULT_SUBNET_DAILY_LIMIT = 3000;
+const DEFAULT_GLOBAL_PER_MINUTE_LIMIT = 300;
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 120000;
+const DEFAULT_PAID_UPSTREAM_TIMEOUT_MS = 300000;
 
 // 内存兜底计数：key -> { count, expiresAtSec }。只在单个 isolate
 // 内有效，isolate 回收/扩容后计数不共享，所以只是尽力而为。
@@ -78,7 +91,7 @@ export default {
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
     if (path === "/health" || path === "/v1/health") {
-      return json({ ok: true });
+      return health(env);
     }
 
     // 付费通道：客户端带了自备 Key 就透传，绝不用免费令牌覆盖。
@@ -129,8 +142,35 @@ export default {
     if (!minuteCheck.allowed) {
       return tooManyRequests("rate limit exceeded, slow down", secondsToNextMinute());
     }
+    // 子网桶：同一 /24（或 /64）换 IP 轮刷仍受限；全局分钟桶防
+    // 分布式刷子在短时间内烧满全局日额度（DoS 抬高成本）。
+    try {
+      const subnetHash = await hashSubnet(clientIp(request.headers), env);
+      const subnetMinute = await checkLimit(
+        env, `sm:${subnetHash}:${minuteBucket()}`,
+        envLimit(env, "FREE_SUBNET_PER_MINUTE_LIMIT", DEFAULT_SUBNET_PER_MINUTE_LIMIT),
+        minuteBucketExpirySec(), { strict: true },
+      );
+      if (!subnetMinute.allowed) {
+        return tooManyRequests("rate limit exceeded, slow down", secondsToNextMinute());
+      }
+      if (isChat) {
+        const globalMinute = await checkLimit(
+          env, `gm:${minuteBucket()}`,
+          envLimit(env, "FREE_GLOBAL_PER_MINUTE_LIMIT", DEFAULT_GLOBAL_PER_MINUTE_LIMIT),
+          minuteBucketExpirySec(), { strict: true },
+        );
+        if (!globalMinute.allowed) {
+          return tooManyRequests("rate limit exceeded, slow down", secondsToNextMinute());
+        }
+      }
+    } catch (error) {
+      if (error instanceof RateLimitStoreUnavailable) return rateLimitStoreUnavailable();
+      throw error;
+    }
 
     let body = null;
+    let refundKeys = [];
     if (isChat) {
       const text = await request.text();
       if (new TextEncoder().encode(text).byteLength > MAX_BODY_BYTES) {
@@ -156,6 +196,7 @@ export default {
       // 每日额度在参数校验通过后才扣：无效请求只占分钟限流，
       // 不烧正常用户的日额度。
       const dailyLimit = envLimit(env, "FREE_DAILY_LIMIT", DEFAULT_DAILY_LIMIT);
+      refundKeys = [`d:${ipHash}:${shanghaiDate()}`, `g:${shanghaiDate()}`];
       const globalLimit = envLimit(env, "FREE_GLOBAL_DAILY_LIMIT", DEFAULT_GLOBAL_DAILY_LIMIT);
       let dailyCheck;
       let globalCheck;
@@ -167,7 +208,22 @@ export default {
           shanghaiDayExpirySec(),
           { strict: true },
         );
-        // 全局上限最后查，IP 已超限时不再占用全局计数。
+        // 子网日限额在 IP 日限额之后、全局之前查。
+        let subnetDaily = { allowed: true };
+        if (dailyCheck.allowed) {
+          const subnetHash = await hashSubnet(clientIp(request.headers), env);
+          const subnetKey = `sd:${subnetHash}:${shanghaiDate()}`;
+          refundKeys.push(subnetKey);
+          subnetDaily = await checkLimit(
+            env, subnetKey,
+            envLimit(env, "FREE_SUBNET_DAILY_LIMIT", DEFAULT_SUBNET_DAILY_LIMIT),
+            shanghaiDayExpirySec(), { strict: true },
+          );
+        }
+        if (!subnetDaily.allowed) {
+          return tooManyRequests("daily free quota exceeded for this network", secondsToShanghaiMidnight());
+        }
+        // 全局上限最后查，IP/子网已超限时不再占用全局计数。
         globalCheck = dailyCheck.allowed
           ? await checkLimit(env, `g:${shanghaiDate()}`, globalLimit, shanghaiDayExpirySec(), { strict: true })
           : { allowed: true };
@@ -191,11 +247,24 @@ export default {
 
     // 回源同一域名、只带路径不带查询串：Worker 子请求不重新
     // 触发路由，直接到源站 New API。
-    const upstream = await fetch(new URL(path, url.origin).toString(), {
-      method: request.method,
-      headers,
-      body,
-    });
+    let upstream;
+    try {
+      upstream = await fetchWithTimeout(
+        new URL(path, url.origin).toString(),
+        { method: request.method, headers, body },
+        envLimit(env, "FREE_UPSTREAM_TIMEOUT_MS", DEFAULT_UPSTREAM_TIMEOUT_MS),
+      );
+    } catch (error) {
+      // 上游网络失败/超时不烧日额度：退回已扣的 IP/子网/全局计数。
+      await refundDaily(env, refundKeys);
+      if (error && error.name === "AbortError") {
+        return json({ error: { message: "upstream timeout", type: "free_proxy_error" } }, 504);
+      }
+      return json({ error: { message: "upstream unavailable", type: "free_proxy_error" } }, 502);
+    }
+    if (upstream.status >= 500 && refundKeys.length > 0) {
+      await refundDaily(env, refundKeys);
+    }
     return stripSetCookie(upstream);
   },
 };
@@ -260,14 +329,17 @@ function getClientCredential(headers) {
 
 /**
  * 付费透传限流：IP+凭据摘要每分钟上限为主，IP 每分钟上限
- * 挡轮换伪造凭据撞 Key。计数存储故障/未绑定时降级内存
- * （有界、单 isolate），不中断付费透传——fail-closed 只
- * 约束免鉴权的免费通道。超限返回 429 响应，未超限返回 null。
+ * 挡轮换伪造凭据撞 Key。计数存储故障/未绑定时 fail-closed
+ * 503（显式 ALLOW_MEMORY 的本地开发除外）。超限返回 429
+ * 响应，未超限返回 null。
  */
 async function checkPaidLimits(request, env, credential) {
   const perMinute = envLimit(env, "PAID_PER_MINUTE_LIMIT", DEFAULT_PAID_PER_MINUTE_LIMIT);
   const ipPerMinute = envLimit(env, "PAID_IP_PER_MINUTE_LIMIT", DEFAULT_PAID_IP_PER_MINUTE_LIMIT);
   if (perMinute <= 0 && ipPerMinute <= 0) return null;
+  // 付费透传 fail-closed：计数后端未绑定/故障时 503，不再降级单
+  // isolate 内存计数（多 isolate 下等于放行撞 Key/刷上游）。本地
+  // 开发可用 FREE_RATE_LIMIT_ALLOW_MEMORY=1 显式降级（生产禁止）。
   const ip = clientIp(request.headers);
   const bucket = minuteBucket();
   const expiry = minuteBucketExpirySec();
@@ -275,14 +347,26 @@ async function checkPaidLimits(request, env, credential) {
     // 有现有 secret 就用它做 HMAC 盐；没有时以凭据本身为键
     // 材料，摘要同样不暴露 IP/凭据原文。
     const digest = await hmacDigest(env.FREE_GATEWAY_TOKEN || credential, "paid", `${ip}\0${credential}`);
-    const check = await checkLimit(env, `p:${digest}:${bucket}`, perMinute, expiry);
+    let check;
+    try {
+      check = await checkLimit(env, `p:${digest}:${bucket}`, perMinute, expiry, { strict: true });
+    } catch (error) {
+      if (error instanceof RateLimitStoreUnavailable) return rateLimitStoreUnavailable();
+      throw error;
+    }
     if (!check.allowed) return tooManyRequests("paid rate limit exceeded, slow down", secondsToNextMinute());
   }
   // IP 单独桶需要加盐摘要才不存可反查的无盐 IP 哈希；secret
   // 未配置时跳过这一桶（生产免费令牌已配置，正常生效）。
   if (ipPerMinute > 0 && env.FREE_GATEWAY_TOKEN) {
     const ipHash = await hashIp(ip, env);
-    const check = await checkLimit(env, `pi:${ipHash}:${bucket}`, ipPerMinute, expiry);
+    let check;
+    try {
+      check = await checkLimit(env, `pi:${ipHash}:${bucket}`, ipPerMinute, expiry, { strict: true });
+    } catch (error) {
+      if (error instanceof RateLimitStoreUnavailable) return rateLimitStoreUnavailable();
+      throw error;
+    }
     if (!check.allowed) return tooManyRequests("paid rate limit exceeded, slow down", secondsToNextMinute());
   }
   return null;
@@ -387,12 +471,18 @@ async function passthrough(request, env, origin, path) {
   }
   let upstream;
   try {
-    upstream = await fetch(upstreamRequest);
+    upstream = await fetchWithTimeout(
+      upstreamRequest, null,
+      envLimit(env, "PAID_UPSTREAM_TIMEOUT_MS", DEFAULT_PAID_UPSTREAM_TIMEOUT_MS),
+    );
   } catch (error) {
     if (bodyTooLarge) {
       return json({ error: { message: "request too large", type: "free_proxy_error" } }, 413);
     }
-    throw error;
+    if (error && error.name === "AbortError") {
+      return json({ error: { message: "upstream timeout", type: "free_proxy_error" } }, 504);
+    }
+    return json({ error: { message: "upstream unavailable", type: "free_proxy_error" } }, 502);
   }
   return stripSetCookie(upstream);
 }
@@ -445,8 +535,8 @@ function allowMemoryCounters(env) {
  * strict（免费通道）：D1/KV 未绑定或故障直接抛
  * RateLimitStoreUnavailable，由调用方 503 fail-closed，
  * 不降级内存稀释限流；仅显式 ALLOW_MEMORY 时才用内存。
- * 非 strict（付费透传）：故障/未绑定降级单 isolate 内存
- * 有界计数，付费可用性不受免费计数后端影响。
+ * 非 strict：仅供内部/测试的内存有界计数；生产免费与付费
+ * 通道都传 strict，故障/未绑定一律 fail-closed。
  */
 async function incrementCounter(env, key, expiresAtSec, strict) {
   const db = env.FREE_RATE_LIMIT_DB || env.FREE_RATE_LIMIT_D1;
@@ -620,6 +710,93 @@ function tooManyRequests(message, retryAfterSec) {
     429,
     { "Retry-After": String(retryAfterSec) },
   );
+}
+
+async function health(env) {
+  const tokenConfigured = Boolean(env.FREE_GATEWAY_TOKEN);
+  const db = env.FREE_RATE_LIMIT_DB || env.FREE_RATE_LIMIT_D1;
+  const kv = env.FREE_RATE_LIMIT_KV;
+  let store = "none";
+  let storeOk = false;
+  if (db && typeof db.prepare === "function") {
+    store = "d1";
+    try {
+      await db.prepare("SELECT 1 AS ok").first();
+      storeOk = true;
+    } catch { storeOk = false; }
+  } else if (kv && typeof kv.get === "function") {
+    store = "kv";
+    storeOk = true;
+  } else if (allowMemoryCounters(env)) {
+    store = "memory";
+    storeOk = true;
+  }
+  const ready = tokenConfigured && storeOk;
+  return json(
+    {
+      ok: ready,
+      ready,
+      token_configured: tokenConfigured,
+      rate_limit_store: store,
+      rate_limit_store_ok: storeOk,
+    },
+    ready ? 200 : 503,
+  );
+}
+
+/** 带超时的 fetch；timeoutMs<=0 表示不设超时（运维显式关闭）。 */
+async function fetchWithTimeout(input, init, timeoutMs) {
+  if (!timeoutMs || timeoutMs <= 0) return init ? fetch(input, init) : fetch(input);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    if (init) return await fetch(input, { ...init, signal: controller.signal });
+    // Request 对象：用其信号与超时信号合并（任一中止即中止）。
+    const signal = typeof AbortSignal !== "undefined" && AbortSignal.any
+      ? AbortSignal.any([input.signal, controller.signal].filter(Boolean))
+      : controller.signal;
+    return await fetch(new Request(input, { signal }));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 子网标识：IPv4 取 /24、IPv6 取 /64 前缀，再 HMAC 摘要分桶。 */
+async function hashSubnet(ip, env) {
+  let subnet = ip;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
+    subnet = ip.split(".").slice(0, 3).join(".") + ".0/24";
+  } else if (ip.includes(":")) {
+    subnet = ip.split(":").slice(0, 4).join(":") + "::/64";
+  }
+  return hmacDigest(env.FREE_GATEWAY_TOKEN || "", "subnet", subnet);
+}
+
+/** 退回已扣的日计数（上游 5xx/网络失败）；退款失败只吞掉不影响响应。 */
+async function refundDaily(env, keys) {
+  for (const key of keys) {
+    try { await decrementCounter(env, key); } catch { /* 尽力退款 */ }
+  }
+}
+
+async function decrementCounter(env, key) {
+  const db = env.FREE_RATE_LIMIT_DB || env.FREE_RATE_LIMIT_D1;
+  if (db && typeof db.prepare === "function") {
+    await db.prepare(
+      "UPDATE free_rate_limit SET count = MAX(count - 1, 0) WHERE bucket = ?1",
+    ).bind(key).run();
+    return;
+  }
+  const kv = env.FREE_RATE_LIMIT_KV;
+  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+    const current = Number(await kv.get(key));
+    if (Number.isFinite(current) && current > 0) {
+      await kv.put(key, String(current - 1), { expirationTtl: 90000 });
+    }
+    return;
+  }
+  const existing = memoryCounters.get(key);
+  if (existing && existing.count > 0) existing.count -= 1;
 }
 
 function stripSetCookie(upstream) {

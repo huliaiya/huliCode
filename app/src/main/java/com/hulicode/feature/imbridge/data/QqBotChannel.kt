@@ -106,6 +106,7 @@ class QqBotChannel(
     private fun listenerFor(currentToken: String, closed: CompletableDeferred<Unit>): WebSocketListener =
         object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                 handlePayload(text, currentToken, webSocket)
             }
 
@@ -267,7 +268,7 @@ class QqBotChannel(
                 .build()
         ).await()
         response.use {
-            val text = it.body?.string().orEmpty()
+            val text = it.readBoundedText()
             if (!it.isSuccessful) throw IOException("获取 token 失败 HTTP ${it.code}: ${text.take(200)}")
             val data = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("token 响应不是合法 JSON")
             val value = data.optString("access_token")
@@ -292,7 +293,7 @@ class QqBotChannel(
                 .build()
         ).await()
         response.use {
-            val text = it.body?.string().orEmpty()
+            val text = it.readBoundedText()
             if (it.code == 401) {
                 // token 已在服务端失效（过期/被吊销/密钥轮换）：丢弃缓存让 connectLoop 重新换取，
                 // 否则重连循环会拿着同一个失效 token 无限失败。
@@ -328,7 +329,7 @@ class QqBotChannel(
                 .build()
         ).await()
         response.use {
-            val raw = it.body?.string().orEmpty()
+            val raw = it.readBoundedText()
             if (it.code == 401) {
                 // 缓存的 token 在服务端已失效：丢弃后换新 token 重发一次，用户无感自愈；
                 // 重发仍失败才把错误抛给调用方。
@@ -351,7 +352,7 @@ class QqBotChannel(
                 .build()
         ).await()
         response.use {
-            val raw = it.body?.string().orEmpty()
+            val raw = it.readBoundedText()
             if (!it.isSuccessful) throw IOException("发送失败 HTTP ${it.code}: ${raw.take(200)}")
             checkSendOk(raw)
         }
@@ -411,7 +412,7 @@ class QqBotChannel(
                     .build()
             ).await()
             return response.use {
-                val text = it.body?.string().orEmpty()
+                val text = it.readBoundedText()
                 if (it.code == 401) throw IOException("UNAUTHORIZED")
                 if (!it.isSuccessful) throw IOException("上传失败 HTTP ${it.code}: ${text.take(200)}")
                 val uploaded = runCatching { JSONObject(text) }.getOrNull()

@@ -9,13 +9,13 @@
 
 1. 在 New API 后台为免费模型 `huli-free` 建一个专用令牌（只开该模型、设额度/限流）。
 2. `wrangler secret put FREE_GATEWAY_TOKEN` 填入该令牌（只放 Worker 环境，不进仓库、不发聊天）。
-3. **生产必须绑 D1 做精确限流计数**（见下）。免费通道 fail-closed：D1/KV 都未绑定或绑定故障时免费请求直接 503，不降级内存计数；`/health` 与付费透传不受影响。
+3. **生产必须绑 D1 做精确限流计数**（见下）。免费与付费通道均 fail-closed：D1/KV 都未绑定或绑定故障时直接 503，不降级内存计数；`/health` 回就绪状态（`ready/token_configured/rate_limit_store`，未就绪 503）。
 4. `wrangler deploy`，确认路由 `aiapi.huliaiya.icu/v1/*` 生效。**改完本 Worker 必须重新部署，线上旧版会继续按旧口径放行。**
 5. 验证：
    - 空 Key 请求 `POST https://aiapi.huliaiya.icu/v1/chat/completions`（model `huli-free`）应正常返回；空 Key 调其它模型应被本 Worker 拒绝。
    - 带付费 Key 请求 `GET https://aiapi.huliaiya.icu/v1/models` 应返回该 Key 的全部模型；带付费 Key 调付费模型应正常返回；带付费 Key 打白名单外端点（如 `/v1/files`）应被本 Worker 403。
    - 同一 IP 快速连打免费端点超过每分钟上限应返回 429 并带 `Retry-After`。
-   - 临时解绑/弄坏计数存储时免费请求应 503（`free rate limit store unavailable`），带付费 Key 的请求仍应正常透传。
+   - 临时解绑/弄坏计数存储时免费与付费请求均应 503（`free rate limit store unavailable`），`/health` 应 503 且 `ready=false`。
 
 ## 免费防刷
 
@@ -36,7 +36,7 @@
 
 - **D1（推荐，精确）**：绑定名 `FREE_RATE_LIMIT_DB`。计数用单条 UPSERT 原子自增，多 isolate 共享同一计数；表 `free_rate_limit` 首次请求时自动建，过期桶在每个上海日第一次全局计数时顺手清理。
 - **KV（尽力而为）**：绑定名 `FREE_RATE_LIMIT_KV`。KV 读-改-写不是原子的，并发下会少计，同键写入还有平台节流，只适合没有 D1 时的过渡。
-- **fail-closed 口径**：D1/KV 都未绑定、或已绑定的存储故障时，免费请求返回 **503**（`free rate limit store unavailable, try again later`，带 `Retry-After: 60`），绝不降级单 isolate 内存计数稀释限流。`/health` 与付费透传不受影响（付费计数故障时只降级单 isolate 内存有界计数，不中断透传）。某项限额显式设 `0` 是运维关闭该项，不计数、也不触发 fail-closed。
+- **fail-closed 口径**：D1/KV 都未绑定、或已绑定的存储故障时，免费请求返回 **503**（`free rate limit store unavailable, try again later`，带 `Retry-After: 60`），绝不降级单 isolate 内存计数稀释限流。`/health` 与付费透传不受影响（付费计数故障时同样 fail-closed 503）。某项限额显式设 `0` 是运维关闭该项，不计数、也不触发 fail-closed。
 - **内存降级开关（仅本地开发/测试）**：显式设 `FREE_RATE_LIMIT_ALLOW_MEMORY=1` 且未绑 D1/KV 时，免费计数才用单 isolate 内存 Map（多 isolate 不共享、重启重置）。**生产禁止开启**，开启等于回到可被多 isolate 稀释的旧口径。
 
 绑定示例（取消 `wrangler.toml` 里对应注释并填真实 ID；建库/建命名空间用 `wrangler d1 create hulicode-free-rate-limit` / `wrangler kv namespace create FREE_RATE_LIMIT_KV`）：
@@ -59,9 +59,9 @@ database_id = "<wrangler d1 create 输出的 id>"
 
 - 免费通道只放行 `GET /v1/models` 与 `POST /v1/chat/completions`、`/v1/responses`，且模型必须正是 `huli-free`。
 - 免费请求体上限 **8MB**（按 UTF-8 字节计，超限 413）；`max_tokens` / `max_completion_tokens` / `max_output_tokens` 上限 **640000**（免费模型输出上限的产品口径，超限钳到上限不报错）；`n` 钳到 1；这些字段非 number（字符串等）或非正数直接 400 不转发，`null` 视为未设置并剥离；`tools` / `functions` 超过 **128** 个返回 400（不静默截断），非数组同样 400。
-- 付费透传限流与体上限：按 **IP+凭据摘要默认 120 次/分钟**，另按 IP 默认 **300 次/分钟**（挡轮换伪造凭据撞 Key；IP 桶需 `FREE_GATEWAY_TOKEN` 已配置才有加盐摘要键，生产正常生效），超限 429 带 `Retry-After`；请求体上限默认 **32MB**（声明长度超限直接 413，流式转发时实际字节再计数、超限中止回源并 413）。env 可调（`0` 关闭该项）：`PAID_PER_MINUTE_LIMIT`、`PAID_IP_PER_MINUTE_LIMIT`、`PAID_MAX_BODY_BYTES`。付费计数与免费共用 D1/KV 存储（键前缀 `p:`/`pi:`），存储故障时付费降级内存有界计数、不中断透传。
+- 付费透传限流与体上限：按 **IP+凭据摘要默认 120 次/分钟**，另按 IP 默认 **300 次/分钟**（挡轮换伪造凭据撞 Key；IP 桶需 `FREE_GATEWAY_TOKEN` 已配置才有加盐摘要键，生产正常生效），超限 429 带 `Retry-After`；请求体上限默认 **32MB**（声明长度超限直接 413，流式转发时实际字节再计数、超限中止回源并 413）。env 可调（`0` 关闭该项）：`PAID_PER_MINUTE_LIMIT`、`PAID_IP_PER_MINUTE_LIMIT`、`PAID_MAX_BODY_BYTES`。付费计数与免费共用 D1/KV 存储（键前缀 `p:`/`pi:`），存储故障时付费 fail-closed 503、不降级内存放行。
 - 付费透传端点白名单：`GET /v1/models`、`GET /v1/models/{id}`、`POST /v1/chat/completions`、`/v1/responses`、`/v1/completions`、`/v1/embeddings`、`/v1/moderations`、`/v1/messages`、`/v1/messages/count_tokens`、`/v1/images/generations`、`/v1/images/edits`、`/v1/images/variations`、`/v1/audio/transcriptions`、`/v1/audio/translations`、`/v1/audio/speech`。其余端点（含管理、账单、文件、微调）带 Key 也 403。
 - 凭据只认请求头：`Authorization`（非空 Bearer 或其它形态）、`x-api-key`、`x-goog-api-key`、`api-key`、`api_key`，任一非空即走付费通道；空值视为没带凭据走免费通道。不认 `?key=` 之类查询串凭据。
 - **查询串一律不转发回源**（免费与付费都不带）；付费透传只回源同一域名（不构成开放代理），剥离逐跳头、Cookie 与 `cf-*` / `x-forwarded-*` 头；凭据真伪、模型范围与额度由 New API 按该令牌判定。
-- `/health` 只回 `{ "ok": true }`，不暴露令牌是否已配置等内部状态。（当前路由只绑 `/v1/*`，`/health` 线上并不可达，仅本地/加路由后可用。）
+- `/health`（及 `/v1/health`）回 `{ok, ready, token_configured, rate_limit_store, rate_limit_store_ok}` 布尔/枚举，不回任何密钥值；未就绪 503。另有子网桶（IPv4 /24、IPv6 /64 分钟/日限额）、全局分钟上限、上游超时（免费 120s/付费 300s，env 可配）与上游 5xx/网络失败退还当日额度。免鉴权入口仍可被多 IP 刷满全局日额度（DoS 残余），子网/全局分钟桶只抬高成本，根治需客户端鉴权。
 - 软件侧免费每天 1000 次硬限制与并发 2 不变；服务端 IP 限流与令牌额度是后面的闸。付费通道不计免费额度。

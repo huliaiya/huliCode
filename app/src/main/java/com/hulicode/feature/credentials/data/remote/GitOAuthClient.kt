@@ -690,7 +690,10 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
     private fun isRetryable(e: Exception): Boolean {
         if (e is IOException) return true
         val code = e.message.orEmpty()
+        // legacy_proxy_outdated：当前入口是无意图旧版，轮换另一入口
+        // 重试（双入口版本不一致时旧入口不能拖死整单、更不能绕意图）。
         return code in RETRYABLE_ERRORS ||
+            code == "legacy_proxy_outdated" ||
             code.startsWith("http_5") || code.startsWith("proxy_http_5")
     }
 
@@ -732,9 +735,8 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             return postJson(endpoint, client, JsonObject().apply { fill() })
         }
         if (GitOAuth.isLegacyProxyIntentMissing(intent.errorCode())) {
-            // 线上仍是旧版 Worker（无 /gitee/intent）：回退旧版无意图
-            // 代换，否则一键授权整单失败。回退受开关+期限约束
-            // （GitOAuth.LEGACY_PROXY_FALLBACK_*），过期拒绝并报错。
+            // 当前入口仍是旧版 Worker（无 /gitee/intent）：回退已关闭，
+            // 拒绝无意图代换，由 withProxyRetry 轮换另一入口重试。
             if (!GitOAuth.isLegacyProxyFallbackAllowed()) {
                 throw IllegalStateException("legacy_proxy_outdated")
             }

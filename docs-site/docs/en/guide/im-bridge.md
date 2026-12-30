@@ -129,3 +129,7 @@ Bridge owners are judged by full sender ID (Matrix: full `@user:server`; other u
 - Max 10 attachments per message; 50 MiB per inbound attachment/group file; 100 MiB per message; 500 MiB workspace inbox total.
 - Chinese command aliases are supported for new/stop/approve/adjust/mode/get-file.
 - Bridge auto-approval hard-capped tools: readFile, list, search, glob only.
+
+## Scan-to-create security note
+
+The WeCom/Feishu scan-to-create QR code **is itself a credential voucher**: whoever scans and confirms, the bot/app credential is returned to the polling device. Do not share screenshots of the QR code; only confirm on your own phone. WeCom scan-to-create uses an unpublished endpoint and may break when the platform changes it, in which case enter BotID/Secret manually. Platform responses on bot channels are size-capped; abnormally large responses are rejected.

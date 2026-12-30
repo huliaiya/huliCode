@@ -79,7 +79,7 @@ class DiscordChannel(
                 .header("Authorization", "Bot $botToken")
                 .build()
             client.newCall(request).await().use { response ->
-                val text = response.body?.string().orEmpty()
+                val text = response.readBoundedText()
                 if (response.isSuccessful) {
                     runCatching { JSONObject(text).optString("url") }.getOrNull()?.let { discovered -> wsUrl = discovered }
                 }
@@ -96,6 +96,7 @@ class DiscordChannel(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                 handleEvent(webSocket, text)
             }
 
@@ -218,7 +219,7 @@ class DiscordChannel(
             .build()
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                val body = response.body?.string().orEmpty()
+                val body = response.readBoundedText()
                 throw IOException("Discord 发送附件失败 HTTP ${response.code}: ${body.take(160)}")
             }
         }
@@ -232,7 +233,7 @@ class DiscordChannel(
             .build()
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                val text = response.body?.string().orEmpty()
+                val text = response.readBoundedText()
                 throw IOException("Discord 发送失败 HTTP ${response.code}: ${text.take(160)}")
             }
         }

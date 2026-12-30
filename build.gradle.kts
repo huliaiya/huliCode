@@ -2,7 +2,8 @@ buildscript {
     repositories {
         google()
         mavenCentral()
-        maven { url = uri("https://mirrors.cloud.tencent.com/nexus/repository/maven-public/") }
+        // 不默认启用第三方镜像（无 verification metadata 的投毒面，
+        // 见 settings.gradle.kts 说明）。
     }
     dependencies {
         // 覆盖 AGP 8.9.3 自带的 R8 8.9.x。Kotlin 2.2 官方最低要求 R8 8.10.21，但该版本对

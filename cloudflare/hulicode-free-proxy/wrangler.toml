@@ -17,9 +17,14 @@ FREE_GLOBAL_DAILY_LIMIT = "20000"
 PAID_PER_MINUTE_LIMIT = "120"
 PAID_IP_PER_MINUTE_LIMIT = "300"
 PAID_MAX_BODY_BYTES = "33554432"
+FREE_SUBNET_PER_MINUTE_LIMIT = "60"
+FREE_SUBNET_DAILY_LIMIT = "3000"
+FREE_GLOBAL_PER_MINUTE_LIMIT = "300"
+FREE_UPSTREAM_TIMEOUT_MS = "120000"
+PAID_UPSTREAM_TIMEOUT_MS = "300000"
 
 # 生产必须绑 D1 做精确限流计数（原子自增、多 isolate 共享）；
-# 未绑定/故障时免费通道 fail-closed 503，付费透传不受影响（见 README）。
+# 未绑定/故障时免费与付费通道均 fail-closed 503（见 README）。
 # 表 free_rate_limit 首次请求自动建。
 [[d1_databases]]
 binding = "FREE_RATE_LIMIT_DB"

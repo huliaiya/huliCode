@@ -67,7 +67,7 @@ class WhatsAppCloudChannel(
             .post(payload.toString().toRequestBody(JSON))
             .build()
         client.newCall(request).await().use { response ->
-            val body = response.body?.string().orEmpty()
+            val body = response.readBoundedText()
             if (!response.isSuccessful) {
                 throw IOException("WhatsApp Cloud API 发送失败 HTTP ${response.code}: ${body.take(200)}")
             }

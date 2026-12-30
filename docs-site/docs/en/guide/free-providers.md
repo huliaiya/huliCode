@@ -25,3 +25,9 @@ Entering a paid API key (e.g. SVIP) on the same gateway address (`aiapi.huliaiya
 Do not change the free entry's base URL or model — empty-key access no longer applies after such changes. See the [Terms](/en/terms) for fair use.
 
 Keyless access is provided by a server-side proxy that injects the token (`cloudflare/hulicode-free-proxy`); the shared token is never shipped in the app. Without the proxy deployed, the gateway returns 401. The proxy splits by credential: keyless requests get the free token injected and stay locked to the free model, while requests carrying your own paid key (e.g. SVIP) pass through to the gateway as-is, so model fetching returns every model that key can use.
+
+::: warning Paid key upgrade notice
+Paid aiapi keys that were already cleared by v1.22.3-rc.24/rc.25 (database migrations 73/74) **cannot be recovered by later versions**; please re-enter the paid key in provider settings. Devices that have not yet upgraded to those versions snapshot and restore paid entries automatically during upgrade.
+:::
+
+Anti-abuse note: besides per-IP limits, the server applies subnet (IPv4 /24, IPv6 /64) minute/daily limits and a global per-minute cap; users behind one egress share quota. Upstream failures (5xx/timeout) do not consume the daily quota. The unauthenticated free channel can still be saturated by many IPs, in which case it is temporarily rate-limited; using your own key is unaffected.

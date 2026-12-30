@@ -2,11 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/worker.js";
 
-test("health only reports ok without internal state", async () => {
-  const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/health?probe=1"), { FREE_GATEWAY_TOKEN: "x" });
-  const body = await res.json();
-  assert.deepEqual(body, { ok: true });
-  assert.equal("tokenConfigured" in body, false);
+test("health reports readiness booleans without secret values", async () => {
+  const notReady = await worker.fetch(
+    new Request("https://aiapi.huliaiya.icu/health?probe=1"),
+    { FREE_GATEWAY_TOKEN: "x" },
+  );
+  assert.equal(notReady.status, 503);
+  const body = await notReady.json();
+  assert.equal(body.ready, false);
+  assert.equal(body.token_configured, true);
+  assert.equal(body.rate_limit_store, "none");
+  const ready = await worker.fetch(
+    new Request("https://aiapi.huliaiya.icu/health"),
+    { FREE_GATEWAY_TOKEN: "x", FREE_RATE_LIMIT_ALLOW_MEMORY: "1" },
+  );
+  assert.equal(ready.status, 200);
+  assert.equal((await ready.json()).ready, true);
 });
 
 test("rejects other models before upstream", async () => {
@@ -49,7 +60,7 @@ test("paid key models passthrough keeps client key and returns all models", asyn
       // 即使免费令牌没配置，付费透传也不受影响。
       const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
         headers: { Authorization: "Bearer paid-key", Cookie: "session=secret" },
-      }), {});
+      }), { FREE_RATE_LIMIT_ALLOW_MEMORY: "1" });
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.deepEqual(body.data.map((m) => m.id), ["huli-free", "paid-model-a", "paid-model-b"]);
@@ -69,7 +80,7 @@ test("paid key chat passthrough allows other models without free token injection
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer paid-key" },
         body: JSON.stringify({ model: "paid-model-a", messages: [] }),
-      }), { FREE_GATEWAY_TOKEN: "free-token" });
+      }), { FREE_GATEWAY_TOKEN: "free-token", FREE_RATE_LIMIT_ALLOW_MEMORY: "1" });
       assert.equal(res.status, 200);
       assert.equal(calls.length, 1);
       assert.equal(new Headers(calls[0].init.headers).get("Authorization"), "Bearer paid-key");
@@ -118,7 +129,7 @@ test("paid key outside endpoint whitelist is 403 before upstream", async () => {
     async (calls) => {
       const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/files", {
         headers: { Authorization: "Bearer paid-key" },
-      }), {});
+      }), { FREE_RATE_LIMIT_ALLOW_MEMORY: "1" });
       assert.equal(res.status, 403);
       assert.equal(calls.length, 0);
     },
@@ -131,7 +142,7 @@ test("x-goog-api-key counts as paid credential and query is stripped", async () 
     async (calls) => {
       const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models?key=leak", {
         headers: { "x-goog-api-key": "paid-key" },
-      }), {});
+      }), { FREE_RATE_LIMIT_ALLOW_MEMORY: "1" });
       assert.equal(res.status, 200);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].url, "https://aiapi.huliaiya.icu/v1/models");
@@ -235,7 +246,7 @@ test("KV binding is used for free counters when present", async () => {
 });
 
 
-test("free channel fail-closed 503 when no rate limit store bound, health and paid unaffected", async () => {
+test("free and paid fail-closed 503 when no rate limit store bound, health not ready", async () => {
   await withUpstream(
     () => Response.json({ data: [{ id: "paid-model-a" }] }),
     async (calls) => {
@@ -249,18 +260,18 @@ test("free channel fail-closed 503 when no rate limit store bound, health and pa
       assert.match((await free.json()).error.message, /rate limit store unavailable/);
       assert.equal(free.headers.get("Retry-After"), "60");
       assert.equal(calls.length, 0);
-      // /health 与付费透传不被免费 fail-closed 影响。
-      assert.equal((await worker.fetch(new Request("https://aiapi.huliaiya.icu/health"), env)).status, 200);
+      // /health 如实报未就绪；付费透传同样 fail-closed，不降级内存放行。
+      assert.equal((await worker.fetch(new Request("https://aiapi.huliaiya.icu/health"), env)).status, 503);
       const paid = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
         headers: { Authorization: "Bearer paid-key-failclosed", "cf-connecting-ip": "203.0.113.20" },
       }), env);
-      assert.equal(paid.status, 200);
-      assert.equal(calls.length, 1);
+      assert.equal(paid.status, 503);
+      assert.equal(calls.length, 0);
     },
   );
 });
 
-test("free channel fail-closed 503 when D1 faults, paid falls back to memory", async () => {
+test("free and paid fail-closed 503 when D1 faults", async () => {
   const brokenDb = {
     prepare() { throw new Error("d1 down"); },
   };
@@ -274,8 +285,8 @@ test("free channel fail-closed 503 when D1 faults, paid falls back to memory", a
       const paid = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
         headers: { Authorization: "Bearer paid-key-d1down", "cf-connecting-ip": "203.0.113.21" },
       }), env);
-      assert.equal(paid.status, 200);
-      assert.equal(calls.length, 1);
+      assert.equal(paid.status, 503);
+      assert.equal(calls.length, 0);
     },
   );
 });
@@ -284,7 +295,7 @@ test("paid passthrough rate limited per IP plus credential digest", async () => 
   await withUpstream(
     () => Response.json({ data: [] }),
     async (calls) => {
-      const env = { FREE_GATEWAY_TOKEN: "free-token", PAID_PER_MINUTE_LIMIT: "2", PAID_IP_PER_MINUTE_LIMIT: "100" };
+      const env = { FREE_GATEWAY_TOKEN: "free-token", FREE_RATE_LIMIT_ALLOW_MEMORY: "1", PAID_PER_MINUTE_LIMIT: "2", PAID_IP_PER_MINUTE_LIMIT: "100" };
       const make = (key) => worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
         headers: { Authorization: `Bearer ${key}`, "cf-connecting-ip": "203.0.113.22" },
       }), env);
@@ -316,7 +327,7 @@ test("paid passthrough rejects body over limit before completing upstream", asyn
           "cf-connecting-ip": "203.0.113.23",
         },
         body: JSON.stringify({ model: "paid-model-a", messages: [{ role: "user", content: "a".repeat(1024) }] }),
-      }), { FREE_GATEWAY_TOKEN: "free-token", PAID_MAX_BODY_BYTES: "64" });
+      }), { FREE_GATEWAY_TOKEN: "free-token", FREE_RATE_LIMIT_ALLOW_MEMORY: "1", PAID_MAX_BODY_BYTES: "64" });
       assert.equal(res.status, 413);
     },
   );
@@ -394,6 +405,24 @@ test("D1 binding counts atomically and enforces global daily limit", async () =>
       // 换一个 IP 仍被全局日上限挡住。
       assert.equal((await freeChat("203.0.113.17", payload, env)).status, 429);
       assert.equal(calls.length, 1);
+    },
+  );
+});
+
+test("upstream 5xx refunds daily quota", async () => {
+  let upstreamCalls = 0;
+  await withUpstream(
+    () => {
+      upstreamCalls += 1;
+      return upstreamCalls === 1
+        ? Response.json({ error: "boom" }, { status: 500 })
+        : Response.json({ choices: [] });
+    },
+    async () => {
+      const env = { FREE_DAILY_LIMIT: "1", FREE_GLOBAL_DAILY_LIMIT: "1" };
+      const payload = { model: "huli-free", messages: [] };
+      assert.equal((await freeChat("203.0.113.40", payload, env)).status, 500);
+      assert.equal((await freeChat("203.0.113.40", payload, env)).status, 200);
     },
   );
 });

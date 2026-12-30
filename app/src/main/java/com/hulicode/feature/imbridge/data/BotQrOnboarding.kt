@@ -40,13 +40,22 @@ private const val WECOM_POLL_MS = 3_000L
 private const val FEISHU_REGISTRATION_URL = "https://accounts.feishu.cn/oauth/v1/app/registration"
 private const val LARK_REGISTRATION_URL = "https://accounts.larksuite.com/oauth/v1/app/registration"
 private const val FEISHU_QR_MAX_TTL_MS = 10 * 60_000L
+private const val BOT_QR_MAX_RESPONSE_BYTES = 64 * 1024
 
-/** 二维码链接只允许平台官方域名，避免接口被劫持时把用户引到钓鱼页。 */
+/**
+ * 二维码链接只允许平台官方精确主机（不认子域名后缀），避免接口被
+ * 劫持时把用户引到钓鱼页；带 userInfo/非 443 端口一律拒绝。
+ * 注意扫码绑定弱点（平台流程固有）：二维码本身即凭据凭证，任何人
+ * 扫码确认都会把其机器人/应用凭据返回给本机轮询方，截图转发等于
+ * 转交凭据。缓解：短 TTL、只在本机内存轮询、界面明示勿截图转发、
+ * 扫码页受禁止截屏保护；平台未提供设备绑定时无法根治。
+ */
 internal fun isTrustedBotQrUrl(url: String, allowedHosts: Set<String>): Boolean {
     val uri = runCatching { URI(url) }.getOrNull() ?: return false
     if (uri.scheme != "https" || uri.userInfo != null) return false
+    if (uri.port != -1 && uri.port != 443) return false
     val host = uri.host?.lowercase() ?: return false
-    return allowedHosts.any { host == it || host.endsWith(".$it") }
+    return host in allowedHosts
 }
 
 internal data class WecomQrSession(val scode: String, val authUrl: String)
@@ -99,7 +108,7 @@ suspend fun createWecomBotWithQrcode(
     val generateUrl = "$WECOM_GENERATE_URL?source=hulicode&sourceID=hulicode&plat=3"
     val session = parseWecomQrGenerate(getText(client, generateUrl))
     onQrcode(session.authUrl)
-    onStatus("waiting", "用手机企业微信扫描二维码并确认创建智能机器人（5 分钟内有效）")
+    onStatus("waiting", "用手机企业微信扫描二维码并确认创建智能机器人（5 分钟内有效）。二维码即凭据凭证，请勿截图转发；企业微信此为未公开接口，失效时可改手动填写")
     val deadline = System.currentTimeMillis() + WECOM_QR_TTL_MS
     var scannedNotified = false
     while (isActive() && System.currentTimeMillis() < deadline) {
@@ -147,7 +156,7 @@ internal fun parseFeishuQrBegin(text: String): FeishuQrSession {
             .ifBlank { json.optString("error").trim() }
         throw IOException(if (desc.isNotBlank()) "飞书扫码申请失败：$desc" else "飞书扫码申请失败，请改用手动填写")
     }
-    if (!isTrustedBotQrUrl(url, setOf("feishu.cn", "larksuite.com", "larkoffice.com"))) {
+    if (!isTrustedBotQrUrl(url, setOf("accounts.feishu.cn", "open.feishu.cn", "accounts.larksuite.com", "open.larksuite.com"))) {
         throw IOException("飞书返回的扫码链接域名异常，已拒绝")
     }
     return FeishuQrSession(
@@ -220,7 +229,7 @@ suspend fun createFeishuAppWithQrcode(
         )
     )
     onQrcode(session.verificationUrl)
-    onStatus("waiting", "用手机飞书扫描二维码并确认创建智能体应用")
+    onStatus("waiting", "用手机飞书扫描二维码并确认创建智能体应用。二维码即凭据凭证，请勿截图转发")
     var registrationUrl = FEISHU_REGISTRATION_URL
     var intervalMs = session.intervalSeconds * 1000L
     val ttlMs = minOf(session.expiresInSeconds * 1000L, FEISHU_QR_MAX_TTL_MS)
@@ -263,7 +272,7 @@ private suspend fun getText(client: OkHttpClient, url: String): String {
         .get()
         .build()
     return client.newCall(request).await().use { response ->
-        val text = response.body?.string().orEmpty()
+        val text = response.readBoundedText(BOT_QR_MAX_RESPONSE_BYTES)
         if (!response.isSuccessful) throw IOException("扫码接口请求失败 HTTP ${response.code}")
         text
     }
@@ -279,7 +288,7 @@ private suspend fun postForm(client: OkHttpClient, url: String, fields: Map<Stri
         .post(body)
         .build()
     return client.newCall(request).await().use { response ->
-        val text = response.body?.string().orEmpty()
+        val text = response.readBoundedText(BOT_QR_MAX_RESPONSE_BYTES)
         // 设备码流程的 pending/denied 等状态也可能以非 2xx 返回，交给解析层判定；
         // 只有完全没有 JSON 正文时才按 HTTP 错误处理。
         if (text.isBlank() && !response.isSuccessful) {

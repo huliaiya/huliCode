@@ -25,6 +25,7 @@ RATE_LIMIT_GLOBAL_PER_HOUR = "5000"
 # 把 database_id 写回下方绑定并取消注释（见 README），否则代换口
 # 整体不可用（App 会回退本机 Secret 流程）。
 REQUIRE_D1_RATE_LIMIT = "true"
+REQUIRE_RATE_LIMIT_PEPPER = "true"
 # 过渡期兼容旧 App（无本机秘密意图的代换）默认关闭；只有协调部署
 # 过渡期才临时改 "true"，且必须同时把 ALLOW_LEGACY_EXCHANGE_UNTIL
 # 设为未来 31 天内的 ISO 时间（如 "2027-01-15T00:00:00Z"），缺期限/
@@ -57,4 +58,7 @@ database_id = "d6bad999-dfe5-40a9-96d1-f7c9dde4aa22"
 # binding = "RATE_LIMIT_KV"
 # id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
-# 可选 secret：RATE_LIMIT_PEPPER（限流键哈希 pepper，wrangler secret put）。
+# 必填 secret：RATE_LIMIT_PEPPER（限流键哈希 pepper，至少 16 字符随机串，
+# wrangler secret put RATE_LIMIT_PEPPER）。未配置时代换口 503、/health
+# 报 rate_limit_pepper_not_configured；部署前先设置再 deploy。
+# REQUIRE_RATE_LIMIT_PEPPER 默认 true，只供本地测试改 false。

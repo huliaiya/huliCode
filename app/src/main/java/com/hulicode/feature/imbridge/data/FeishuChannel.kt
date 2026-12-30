@@ -75,7 +75,7 @@ class FeishuChannel(
             .post(JSONObject().put("AppID", appId).put("AppSecret", appSecret).toString().toRequestBody(JSON))
             .build()
         val response = client.newCall(request).await().use { it }
-        val text = response.body?.string().orEmpty()
+        val text = response.readBoundedText()
         if (!response.isSuccessful) throw IOException("飞书端点发现失败 HTTP ${response.code}")
         val json = runCatching { JSONObject(text) }.getOrNull() ?: throw IOException("飞书端点响应不是合法 JSON")
         if (json.optInt("code", 0) != 0) throw IOException("飞书端点发现失败：${json.optString("msg")}")
@@ -97,6 +97,7 @@ class FeishuChannel(
         override fun onOpen(webSocket: WebSocket, response: Response) = Unit
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (bytes.size > IM_BRIDGE_MAX_RESPONSE_BYTES) return
             val frame = runCatching { decodeFrame(bytes.toByteArray()) }.getOrNull() ?: return
             if (frame.method == 0) {
                 // CONTROL 帧
@@ -197,7 +198,7 @@ class FeishuChannel(
             .build()
         client.newCall(request).await().use { response ->
             if (!response.isSuccessful) {
-                throw IOException("飞书发送失败 HTTP ${response.code}: ${(response.body?.string() ?: "").take(160)}")
+                throw IOException("飞书发送失败 HTTP ${response.code}: ${response.readBoundedText().take(160)}")
             }
         }
     }
@@ -214,7 +215,7 @@ class FeishuChannel(
             .post(body.toString().toRequestBody(JSON))
             .build()
         val response = client.newCall(request).await().use { it }
-        val json = runCatching { JSONObject(response.body?.string().orEmpty()) }.getOrNull()
+        val json = runCatching { JSONObject(response.readBoundedText()) }.getOrNull()
             ?: throw IOException("飞书 token 响应不是合法 JSON")
         if (json.optInt("code", 0) != 0) throw IOException("飞书 token 失败：${json.optString("msg")}")
         tenantTokenCache = json.optString("tenant_access_token")

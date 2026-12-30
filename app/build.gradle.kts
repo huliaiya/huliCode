@@ -12,9 +12,11 @@ plugins {
 }
 
 // 从本地 keystore.properties 读取 release 签名密钥（已 gitignore，不入库）。
-// 若文件不存在则 release 产出 unsigned 包（CI build job 正是如此，签名在
-// 独立 sign job 用 apksigner 完成）；本地正式打包传 -Papp.requireSigning=true
-// 时缺失直接报错，不静默产出 unsigned 包误发。
+// 若文件不存在则 release 产出 unsigned 包：CI build job 正是如此（无密钥、
+// 只读 token），签名在独立 sign job 用 apksigner 完成（该 job 不 checkout、
+// 不跑 Gradle/仓库代码，正式密钥不进构建进程）；preview 同走 sign job。
+// 本地正式打包传 -Papp.requireSigning=true 时缺失直接报错，不静默产出
+// unsigned 包误发。
 val keystorePropertiesFile = file("keystore.properties")
 if (providers.gradleProperty("app.requireSigning").orNull == "true" &&
     !keystorePropertiesFile.exists()
@@ -127,13 +129,17 @@ android {
     defaultConfig {
         applicationId = "com.hulicode"
         minSdk = 26
-        // 仍锁 targetSdk 28，但阻塞项已不是 PRoot：proot 全套改由 jniLibs 装到 nativeLibraryDir
+        // 仍锁 targetSdk 28（不要贸然升：升版是整包行为变更，需真机逐项验收）。
+        // 阻塞项已不是 PRoot：proot 全套改由 jniLibs 装到 nativeLibraryDir
         // （见 sourceSets 与 packaging.jniLibs 注释），W^X 不再挡容器启动。升级前待解决：
-        //   1. 外部工作区（EXTERNAL_LOCAL）目前用 File API 直读 /storage/emulated/0，29+ 需改走
-        //      MANAGE_EXTERNAL_STORAGE；
-        //   2. TerminalKeepaliveService 的 dataSync 前台服务在 35 上有 24 小时内累计 6 小时上限，
-        //      保活需换 specialUse。
-        // 代价：不能上 Google Play。
+        //   1. 外部工作区（EXTERNAL_LOCAL）目前用 File API 直读 /storage/emulated/0，29+ 分区
+        //      存储下需改走 MANAGE_EXTERNAL_STORAGE 或 SAF，并处理旧路径迁移；
+        //   2. TerminalKeepaliveService 等 dataSync 前台服务在 35 上有 24 小时内累计
+        //      6 小时上限，保活需换 specialUse 并逐服务声明类型；
+        //   3. 30+ 包可见性、31+ 精确闹钟/前台服务启动限制、33+ 通知与媒体权限、
+        //      34+ 部分权限与无障碍/超级岛厂商门控（OPPO 流体云 targetSdk 门控、
+        //      vivo 白名单）都要逐项回归，不能只改数字。
+        // 代价：不能上 Google Play、部分新系统权限模型用不上。
         targetSdk = 28
         versionCode = baseVersionCode * 10
         versionName = appVersionName ?: gitVersionName()
