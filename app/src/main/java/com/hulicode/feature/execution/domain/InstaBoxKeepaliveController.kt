@@ -173,22 +173,22 @@ class InstaBoxKeepaliveController @Inject constructor(
             val now = System.currentTimeMillis()
             if (now >= nextLeaseAt) {
                 handleResult(machineId, gen, api.renewLease(machineId, taskId(), LEASE_TTL_SECONDS)) {
-                    setStatus(gen) } { it.copy(leaseRenewedAt = System.currentTimeMillis())
+                    setStatus(gen) { it.copy(leaseRenewedAt = System.currentTimeMillis()) }
                 }
                 nextLeaseAt = System.currentTimeMillis() + LEASE_RENEW_INTERVAL_MS
             }
             if (now >= nextActivityAt) {
                 val ok = runCatching { activity.invoke() }.getOrDefault(false)
                 if (ok) {
-                    setStatus(gen) } { it.copy(
+                    setStatus(gen) { it.copy(
                         activityExecutedAt = System.currentTimeMillis(),
                         lastKeepaliveAt = System.currentTimeMillis(),
                         lastResult = "真实活跃已执行",
                         state = "active",
                         cooldownUntilMs = 0L
-                    )
+                    ) }
                 } else {
-                    setStatus(gen) } { it.copy(lastResult = "真实活跃命令未执行成功，正在诊断沙盒状态")
+                    setStatus(gen) { it.copy(lastResult = "真实活跃命令未执行成功，正在诊断沙盒状态") }
                     // 活动失败多半是沙盒已暂停/冷却：立即诊断登记冷却截止，
                     // 不能等下一轮续租才发现，期间 SSH 还假报已连接。
                     diagnoseAndWake(machineId)
@@ -212,31 +212,31 @@ class InstaBoxKeepaliveController @Inject constructor(
         when (result) {
             is InstaBoxApiResult.Ok -> {
                 onSuccess()
-                setStatus(gen) } { it.copy(
+                setStatus(gen) { it.copy(
                     lastKeepaliveAt = System.currentTimeMillis(),
                     lastResult = "活动租约已续期",
                     state = "active",
                     cooldownUntilMs = 0L,
                     pauseReason = ""
-                )
+                ) }
             }
             is InstaBoxApiResult.Cooldown -> {
                 val untilMs = parseEpochMs(result.cooldownUntil)
                     ?: (System.currentTimeMillis() + result.retryAfterSeconds * 1000L)
                 val reason = "沙盒冷却中，${formatClock(untilMs)} 后自动唤醒"
-                setStatus(gen) } { it.copy(
+                setStatus(gen) { it.copy(
                     state = "cooldown",
                     lastResult = reason,
                     pauseReason = "max_runtime_cooldown",
                     cooldownUntilMs = untilMs
-                )
+                ) }
                 FileLogger.d(TAG, "InstaBox 冷却中，不高频重试：$reason")
                 // 不在这里 delay 冷却全长（最长 135 分钟）：maintain 循环
                 // 顶部的冷却分支统一等待、到点 diagnoseAndWake 唤醒；
                 // 在此阻塞会让 stop/换机后的旧协程长时间挂着且状态难收敛。
             }
             is InstaBoxApiResult.OperationConflict -> {
-                setStatus(gen) } { it.copy(state = "waking", lastResult = "正在唤醒")
+                setStatus(gen) { it.copy(state = "waking", lastResult = "正在唤醒") }
                 delay((result.retryAfterSeconds * 1000L).coerceIn(1_000L, 45_000L))
             }
             is InstaBoxApiResult.Failure -> {
@@ -248,7 +248,7 @@ class InstaBoxKeepaliveController @Inject constructor(
                     // 诊断到冷却必须登记截止时间：此前只写文案，
                     // cooldownRemainingMs 恒为 0，SSH 照样反复重连假连接。
                     val untilMs = parseEpochMs(machineState.cooldownUntil)
-                    setStatus(gen) } { it.copy(
+                    setStatus(gen) { it.copy(
                         pauseReason = machineState.pauseReason,
                         lastResult = if (untilMs != null && untilMs > System.currentTimeMillis()) {
                             "沙盒冷却中，${formatClock(untilMs)} 后自动唤醒"
@@ -257,7 +257,7 @@ class InstaBoxKeepaliveController @Inject constructor(
                         },
                         state = if (untilMs != null && untilMs > System.currentTimeMillis()) "cooldown" else _status.value.state,
                         cooldownUntilMs = untilMs ?: _status.value.cooldownUntilMs
-                    )
+                    ) }
                 }
                 FileLogger.d(
                     TAG,
