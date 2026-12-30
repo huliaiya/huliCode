@@ -121,8 +121,11 @@ fun AdaptiveModalBottomSheet(
     val glassGlobal = com.hulicode.core.theme.LocalLiquidGlassGlobal.current &&
         !miuiGlobal
     val baseContainerColor = when {
-        // 调用方传值生效：显式 containerColor（含 alpha=1f）不被覆盖。
-        containerColor != Color.Unspecified -> containerColor
+        // 全透明面色视为未指定：settingsPageBackground() 在全局液态玻璃/
+        // 自定义壁纸时 alpha=0（页面透背景靠它），被当弹层容器色传入时
+        // 整面全透明、下层对话文字直接透进弹层与模型行重叠（换模型弹层
+        // 实测）。有意半透明（alpha>0）仍按调用方原样生效。
+        containerColor != Color.Unspecified && containerColor.alpha > 0f -> containerColor
         globalMaterialSheet && miuiGlobal ->
             MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
         // 默认全不透明不透字；玻璃折射感由下方高光描边保留。

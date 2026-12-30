@@ -438,7 +438,9 @@ internal fun ModelSelectionSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         sheetGesturesEnabled = true,
-        containerColor = settingsPageBackground(),
+        // 页面背景色在全局液态玻璃/自定义壁纸时 alpha=0，作弹层容器色
+        // 必须强制不透明，否则下层对话文字透进弹层与模型行重叠。
+        containerColor = settingsPageBackground().copy(alpha = 1f),
         // 对话内切换模型弹层跟随全局材质：液态玻璃磨砂+高光描边 /
         // 全局 MIUI miuix 面，不再恒实心页面底色。
         globalMaterialSheet = true
