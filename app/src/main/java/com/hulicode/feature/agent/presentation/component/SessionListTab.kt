@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,6 +42,7 @@ import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ExpandableChevronIcon
 import com.hulicode.core.ui.SettingsDivider
+import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.core.workspace.model.WorkspaceRef
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.session.external.ExternalSessionGroup
@@ -81,6 +84,14 @@ internal class SessionListTabState(
     val onWorkspaceOrderChange: (List<WorkspaceRef>) -> Unit,
     val onLongClick: (ChatSession) -> Unit,
     val onOpenSearchHit: (ChatSearchHit) -> Unit,
+    /** 左滑置顶/取消置顶（本地会话）。 */
+    val onTogglePin: (ChatSession) -> Unit = {},
+    /** 左滑删除请求（本地会话）：由调用方走既有二次确认，不直接删。 */
+    val onDeleteRequest: (ChatSession) -> Unit = {},
+    /** 左滑置顶/取消置顶（外部会话）。 */
+    val onTogglePinExternalSession: (ExternalSessionSummary) -> Unit = {},
+    /** 左滑删除请求（外部会话）：由调用方走既有二次确认。 */
+    val onDeleteExternalRequest: (ExternalSessionSummary) -> Unit = {},
 )
 
 /**
@@ -196,6 +207,12 @@ private fun SessionListContent(state: SessionListTabState) {
                             val isExecuting = extSession.running ||
                                 extState is AgentUIState.Loading ||
                                 extState is AgentUIState.Streaming
+                            SwipeSessionRow(
+                                pinned = extSession.isPinned,
+                                swipeEnabled = true,
+                                onTogglePin = { state.onTogglePinExternalSession(extSession) },
+                                onDeleteRequest = { state.onDeleteExternalRequest(extSession) }
+                            ) {
                             ChatSessionRow(
                                 session = ExternalSessionUiMapper.toChatSession(
                                     extSession,
@@ -211,6 +228,7 @@ private fun SessionListContent(state: SessionListTabState) {
                                 onClick = { state.onSelectExternalSession(extSession) },
                                 onLongClick = { state.onLongClickExternalSession(extSession) }
                             )
+                            }
                         }
                     }
                 }
@@ -254,6 +272,12 @@ private fun SessionListContent(state: SessionListTabState) {
                         val subSessions = state.subSessionsByParent[session.id].orEmpty()
                         val expandedSubAgents = session.id in expandedIds
                         Box(modifier = Modifier.padding(vertical = if (session.isPinned) Spacing.xs else 0.dp)) {
+                            SwipeSessionRow(
+                                pinned = session.isPinned,
+                                swipeEnabled = !state.selectionMode,
+                                onTogglePin = { state.onTogglePin(session) },
+                                onDeleteRequest = { state.onDeleteRequest(session) }
+                            ) {
                             ChatSessionRow(
                                 session = session,
                                 selected = !state.selectionMode && state.currentExternalSessionId == null && session.id == state.currentSessionId,
@@ -293,6 +317,7 @@ private fun SessionListContent(state: SessionListTabState) {
                                     }
                                 }
                             )
+                            }
                         }
                         AnimatedVisibility(
                             visible = expandedSubAgents,
@@ -370,5 +395,35 @@ private fun SubAgentExpandToggle(
             size = 16.dp,
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+/**
+ * 会话行左滑容器：左滑露出「置顶/取消置顶 + 删除」双钮，删除走调用方既有二次确认。
+ * 多选模式（swipeEnabled=false）不挂手势、原样渲染；前景透明保侧栏玻璃材质，
+ * 置顶行自身 globalCardSurface 随表层一起滑动。滑开后点表层先收回不误选。
+ */
+@Composable
+private fun SwipeSessionRow(
+    pinned: Boolean,
+    swipeEnabled: Boolean,
+    onTogglePin: () -> Unit,
+    onDeleteRequest: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    if (!swipeEnabled) {
+        content()
+        return
+    }
+    SwipeToDeleteRow(
+        onDelete = onDeleteRequest,
+        transparentForeground = true,
+        onSecondaryAction = onTogglePin,
+        secondaryLabel = stringResource(
+            if (pinned) R.string.chat_unpin_session else R.string.chat_pin_session
+        ),
+        secondaryIcon = Icons.Outlined.PushPin
+    ) {
+        content()
     }
 }

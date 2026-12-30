@@ -76,7 +76,7 @@ Deleting an internal or remote workspace also deletes its project directory. Rem
 
 ### Finding Previous Conversations
 
-Type keywords from the body in the sidebar search box and tap a result to jump to that message; search excludes tool output. Long-press a session to pin, rename, export, or enter batch selection (select all and batch delete). If a session row shows a subagent count, tap the arrow to expand (since 1.11.0). For organizing sessions across workspaces, see [Session Management](/en/guide/session-management).
+Type keywords from the body in the sidebar search box and tap a result to jump to that message; search excludes tool output. Swipe a session left to pin/unpin or delete it (deletion still asks for confirmation); long-press a session to rename, export, or enter batch selection (select all and batch delete). If a session row shows a subagent count, tap the arrow to expand (since 1.11.0). For organizing sessions across workspaces, see [Session Management](/en/guide/session-management).
 
 Sidebar sessions are grouped by Pinned, Today, Yesterday, Last 7 days, Last 30 days and earlier (by month); only Pinned and Today expand by default. Adjust the default expanded groups in [Preferences](/en/guide/general) under "Sidebar default expanded groups"; tapping a group title still expands/collapses temporarily.
 

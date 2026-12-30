@@ -367,7 +367,11 @@ fun ChatDrawerContent(
                         onWorkspacesCollapsedChange = onWorkspacesCollapsedChange,
                         onWorkspaceOrderChange = onWorkspaceOrderChange,
                         onLongClick = { menuSession = it },
-                        onOpenSearchHit = onOpenSearchHit
+                        onOpenSearchHit = onOpenSearchHit,
+                        onTogglePin = onTogglePin,
+                        onDeleteRequest = { pendingDelete = it },
+                        onTogglePinExternalSession = onTogglePinExternalSession,
+                        onDeleteExternalRequest = { pendingExternalDelete = it }
                     )
                 )
                 1 -> FileTreeTab(
