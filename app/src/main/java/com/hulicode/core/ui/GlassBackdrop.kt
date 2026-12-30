@@ -357,7 +357,13 @@ private fun isOverlayWindow(view: android.view.View): Boolean {
     }
     var current: android.view.View? = view
     while (current != null) {
-        if (current.layoutParams is android.view.WindowManager.LayoutParams) return true
+        // PopupLayout 等弹层根以 WindowManager.LayoutParams 挂载；但
+        // Activity 的 DecorView 同样是 WindowManager.LayoutParams，
+        // 不排除它主窗口每个 View 都会被误判为弹层，Backdrop 被清掉、
+        // 全站玻璃退回近不透明白兜底（抽屉/导航栏变大白）。
+        if (current.layoutParams is android.view.WindowManager.LayoutParams &&
+            current.javaClass.simpleName != "DecorView"
+        ) return true
         current = current.parent as? android.view.View
     }
     return false

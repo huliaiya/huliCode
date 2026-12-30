@@ -302,8 +302,10 @@ fun EndModalDrawer(
                         // CornerBasedShape，传给 Kyant lens 会崩（同左抽屉）。
                         Modifier.liquidGlassSurface(
                             RoundedCornerShape(0.dp),
-                            tintAlpha = 0.42f +
-                                0.22f * com.hulicode.core.theme.LocalCardAlpha.current,
+                            // 与左抽屉同一低 tint：采样面不透明已盖住
+                            // 下层文字，高 tint 只会把背景洗成大白。
+                            tintAlpha = 0.20f +
+                                0.16f * com.hulicode.core.theme.LocalCardAlpha.current,
                             strongRefraction = false,
                             // 直角贴屏抽屉高光会画整圈框线，只留弱反光。
                             highlightAlphaScale = 0.25f,

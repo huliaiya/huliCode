@@ -252,15 +252,19 @@ fun ChatDrawerContent(
                 ) {
                     // 抽屉直角轮廓用 0 圆角 RoundedCornerShape：RectangleShape
                     // 不是 CornerBasedShape，传给 Kyant lens 会崩（rc.9 真机）。
-                    // 高不透明主题磨砂 tint + 折射：此前白 tint 0.30~0.55
-                    // 叠半透明容器是半透明白雾，下层对话文字透上来重叠；
-                    // 容器（ModalDrawerSheet/drawerContainerColor，玻璃档
-                    // DRAWER_GLASS_ALPHA）在本层之后，面层再用主题
-                    // surfaceContainerHigh 高 tint 保不透字、边缘仍折射。
+                    // 低 tint + 折射：Backdrop 采样的是不透明静态背景层
+                    // （底色 + 背景图），采样面本身已盖住下层对话文字，
+                    // 不需要高 tint 保可读。此前 tint 0.42+0.22×卡片透明度
+                    // （默认 0.64）叠近白 surfaceContainerHigh，把背景图
+                    // 洗成整块大白、看不出液态玻璃（真机反馈）；降到与
+                    // 全局卡片同一量级，背景透出、边缘折射。无 Backdrop
+                    // 时 liquidGlassSurface 兜底仍近不透明，不透字。
                     Modifier.liquidGlassSurface(
                         RoundedCornerShape(0.dp),
-                        tintAlpha = 0.42f + 0.22f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        tintAlpha = 0.20f + 0.16f * com.hulicode.core.theme.LocalCardAlpha.current,
                         strongRefraction = false,
+                        // 直角贴屏抽屉高光会画整圈框线，只留弱反光（同右抽屉）。
+                        highlightAlphaScale = 0.25f,
                         tintColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     )
                 } else {
