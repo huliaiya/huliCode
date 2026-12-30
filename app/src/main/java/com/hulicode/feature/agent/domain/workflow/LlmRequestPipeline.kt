@@ -1467,11 +1467,11 @@ class LlmRequestPipeline @Inject constructor(
                     compactionProvider = { compactionProvider() },
                     closeCompactionProvider = { closeCompactionProvider() }
                 )
+            )
         } catch (error: Throwable) {
             withContext(NonCancellable) { closeCompactionProvider() }
             throw error
         }
-        )
     }
 
 

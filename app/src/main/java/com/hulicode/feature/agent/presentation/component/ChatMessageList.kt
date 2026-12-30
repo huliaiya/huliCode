@@ -242,7 +242,7 @@ internal fun rememberChatRenderItems(
     // 按条数+总字符判定：≤120 条长消息同样能在主线程同步扫描数 MB
     // 文本，插话落库触发重建即卡死/ANR。字符量只算 length 不复制。
     val totalChars = remember(messages) {
-        messages.sumOf { it.content.length.toLong() + it.reasoning.length }
+        messages.sumOf { it.content.length.toLong() + (it.reasoning?.length ?: 0) }
     }
     val useAsyncItems = messages.size > ASYNC_CHAT_ITEMS_THRESHOLD || totalChars > 200_000L
     var asyncItems by remember { mutableStateOf<AsyncChatItems?>(null) }
