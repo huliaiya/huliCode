@@ -15,6 +15,7 @@ import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCUR
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
 import com.hulicode.feature.agent.domain.provider.model.LEGACY_HULI_GATEWAY_PROVIDER_ID
 import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_BASE_URL
 import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
 import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
 import com.hulicode.feature.agent.domain.provider.model.suppressesBuiltinFreeProvider
@@ -136,6 +137,9 @@ class AIProviderRepositoryImpl @Inject constructor(
      * [builtinStatePrefs]：停用注入为已停用条目，删除不再注入。
      */
     private fun withBuiltinFreeProvider(providers: List<AIProviderConfig>): List<AIProviderConfig> {
+        // 内置 id 已落库（哪怕已填 Key 转付费）时绝不再注入同 id 的空 Key
+        // 免费份，否则列表出现两条同 id、用户以为 Key 被清要重新填。
+        if (providers.any { it.id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID }) return providers
         if (providers.any { it.suppressesBuiltinFreeProvider() }) return providers
         if (builtinState() == BUILTIN_STATE_DELETED) return providers
         return listOf(builtinFreeProvider()) + providers
@@ -162,15 +166,51 @@ class AIProviderRepositoryImpl @Inject constructor(
      * sortOrder 可能陈旧，直接使用会撤销刚完成的排序）；新提供商取最大排序 +1。
      */
     override suspend fun saveProvider(provider: AIProviderConfig): Unit = saveMutex.withLock { saveProviderLocked(provider) }
+
+    /**
+     * 内置免费/旧账号 id + 可用 Key + 免费网关地址（或空地址=预设原址）
+     * 的显式保存，分叉为独立付费条目；其余原样返回。旧网关地址带
+     * Key 不分叉，仍按存量账号令牌清洗，避免旧令牌复活外发。
+     */
+    private fun forkPaidKeyFromFreeEntry(provider: AIProviderConfig): AIProviderConfig {
+        val freeEntryId = provider.id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID ||
+            provider.id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID
+        if (!freeEntryId) return provider
+        if (provider.effectiveApiKeys.isEmpty()) return provider
+        if (provider.baseUrl.isNotBlank() && !isFreeGatewayHost(provider.baseUrl)) return provider
+        return provider.copy(
+            id = java.util.UUID.randomUUID().toString(),
+            name = provider.name.takeIf { it.isNotBlank() && it != "免费模型" } ?: "aiapi 付费",
+            baseUrl = provider.baseUrl.ifBlank { FREE_PROVIDER_BASE_URL },
+            vendorProfileId = null
+        )
+    }
     private suspend fun saveProviderLocked(provider: AIProviderConfig): Unit = withContext(Dispatchers.IO) {
+        // 用户往内置免费/旧账号条目里填付费 Key（aiapi 同址双通道）：
+        // 这两个 id 在清洗/备份/启动清理里都按免费或存量条目处理，Key
+        // 会被清掉、更新后要重新填。显式保存时分叉为新的付费条目
+        // （新 id、档案转自定义），免费条目原样保留，两条并存。
+        val forked = forkPaidKeyFromFreeEntry(provider)
         // 先清洗再落库与同步限流：免费条目传 0/256 也只会写入压过的并发，
         // 权威上限不能再用未清洗的原始值（此前 updateLimit 原样写入绕过并发 2）。
-        val cleaned = provider.sanitized()
+        val cleaned = forked.sanitized()
         agentDatabase.withTransaction {
             val current = aiProviderDao.getProviderById(cleaned.id)
             val sortOrder = current?.sortOrder ?: (aiProviderDao.getMaxSortOrder() + 1)
             FileLogger.i(TAG, "保存提供商 id=${cleaned.id} name=${cleaned.name} sortOrder=$sortOrder")
             aiProviderDao.insertProvider(cleaned.copy(sortOrder = sortOrder).toEntity(current))
+            // 分叉付费条目后，原免费/旧账号行重置为空 Key 免费预设：
+            // 免费入口保留，付费 Key 只在新条目一份，不留双份。
+            if (forked.id != provider.id) {
+                val original = aiProviderDao.getProviderById(provider.id)
+                if (original != null) {
+                    aiProviderDao.insertProvider(
+                        builtinFreeProvider()
+                            .copy(id = provider.id, sortOrder = original.sortOrder)
+                            .toEntity(original)
+                    )
+                }
+            }
         }
         // 保存内置条目即恢复存在：清掉未落库时的停用/删除标记。
         if (cleaned.id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID) setBuiltinState(null)
@@ -285,16 +325,24 @@ class AIProviderRepositoryImpl @Inject constructor(
     override suspend fun setProviderApiKey(id: String, apiKey: String): Unit =
         saveMutex.withLock {
             FileLogger.i(TAG, "更新提供商 API Key id=$id")
-            // 直写 Key 不得绕过清洗给免费/存量条目塞回令牌（内置免费条目
-            // 物化后同样不落 Key）。
-            val current = aiProviderDao.getProviderById(id)
-            // aiapi 自定义条目填 Key 是付费通道，允许直写；只拦旧网关与内置免费条目。
-            val blocked = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID ||
+            // 往内置免费/旧账号条目直写付费 Key：与编辑页保存同口径，
+            // 分叉为独立付费条目保留 Key，不再写空清掉让用户重新填。
+            val freeEntryId = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID ||
                 id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID
+            if (freeEntryId && apiKey.isNotBlank()) {
+                val current = aiProviderDao.getProviderById(id)?.toDomainModel()
+                    ?: builtinFreeProvider().takeIf { id == FreeModelDailyQuota.BUILTIN_PROVIDER_ID }
+                if (current != null &&
+                    (current.baseUrl.isBlank() || isFreeGatewayHost(current.baseUrl))
+                ) {
+                    saveProviderLocked(current.copy(apiKey = apiKey))
+                    return@withLock
+                }
+            }
             if (materializeBuiltinIfNeeded(id)) {
                 aiProviderDao.setProviderApiKey(
                     id,
-                    if (blocked) "" else KeystoreCipher.encryptString(apiKey)
+                    if (freeEntryId) "" else KeystoreCipher.encryptString(apiKey)
                 )
             }
         }

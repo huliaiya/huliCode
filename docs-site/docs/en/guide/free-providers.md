@@ -20,7 +20,7 @@ Entering a paid API key (e.g. SVIP) on the same gateway address (`aiapi.huliaiya
 
 - **Empty key = free**: pinned free model, up to 1000/day subject to server-side rate limiting (in-app count is a local reference only), concurrency 2.
 - **Key entered = paid**: the key, multiple keys, multiple models and auth headers are all kept; the editor shows a plain note ("Key entered: paid channel, more models available") instead of a red warning; model fetching, connectivity tests and chat all send the key as-is so paid models can be selected and called; no free quota counting, no free concurrency slot, no 1000/day limit.
-- **Paid and free coexist**: a paid entry never suppresses the built-in free entry — both stay in the list; clearing the paid entry's key still leaves the free model usable. Paid keys travel only in encrypted backups that include secrets.
+- **Paid and free coexist**: a paid entry never suppresses the built-in free entry — both stay in the list; entering a paid key into the built-in free entry forks it into a separate paid entry on save (the free entry stays), and app updates never clear a saved paid key, so it never needs re-entering; clearing the paid entry's key still leaves the free model usable. Paid keys travel only in encrypted backups that include secrets.
 
 Do not change the free entry's base URL or model — empty-key access no longer applies after such changes. See the [Terms](/en/terms) for fair use.
 

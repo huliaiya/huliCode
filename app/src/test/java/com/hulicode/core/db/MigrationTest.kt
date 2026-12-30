@@ -186,7 +186,8 @@ class MigrationTest {
             baseUrl: String,
             apiKey: String,
             vendorProfileId: String?,
-            customHeaders: String = ""
+            customHeaders: String = "",
+            model: String = "old-model"
         ) {
             db.execSQL(
                 "INSERT INTO ai_providers (id, name, type, apiKey, multiKeyEnabled, apiKeys, " +
@@ -198,7 +199,7 @@ class MigrationTest {
                     "sortOrder, proxyEnabled, proxyType, proxyHost, proxyPort, " +
                     "proxyUsername, proxyPassword, scriptParams, vendor_profile_id) VALUES (" +
                     "'$id', 'old', 'OPENAI', '$apiKey', 0, '', 'SEQUENTIAL', 2, 5, '', 0, " +
-                    "'$baseUrl', 'old-model', '[\"old-model\"]', 'old-model', 1, 0, 0, 0, 1, 0, " +
+                    "'$baseUrl', '$model', '[\"$model\"]', '$model', 1, 0, 0, 0, 1, 0, " +
                     "'', 5, '', '$customHeaders', 0, 0, 'HTTP', '', 0, '', '', '', " +
                     (vendorProfileId?.let { "'$it'" } ?: "NULL") + ")"
             )
@@ -217,6 +218,12 @@ class MigrationTest {
             // 已钉扎免费条目 + 用户后填 Key：不动（不是旧账号令牌）。
             insertProvider(
                 this, "pinned-free", "https://aiapi.huliaiya.icu", "enc-user-key", "hulicode"
+            )
+            // aiapi 同址付费条目选中 huli-free + 付费 Key：不清 Key，
+            // 否则更新后用户必须重新填（73/74/75 顺序执行也救不回）。
+            insertProvider(
+                this, "paid-aiapi", "https://aiapi.huliaiya.icu", "enc-paid-key", null,
+                model = "huli-free"
             )
             // 仿冒主机 + 令牌：不动。
             insertProvider(
@@ -262,6 +269,8 @@ class MigrationTest {
         }
         assertEquals("old", rows.getValue("huli-gateway-notoken")["name"])
         assertEquals("enc-user-key", rows.getValue("pinned-free")["apiKey"])
+        assertEquals("enc-paid-key", rows.getValue("paid-aiapi")["apiKey"])
+        assertEquals("huli-free", rows.getValue("paid-aiapi")["selectedModel"])
         assertEquals("old-model", rows.getValue("pinned-free")["defaultModel"])
         assertEquals("enc-token", rows.getValue("lookalike")["apiKey"])
         assertEquals(

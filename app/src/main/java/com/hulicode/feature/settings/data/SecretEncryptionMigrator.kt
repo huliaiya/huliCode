@@ -90,7 +90,12 @@ class SecretEncryptionMigrator @Inject constructor(
             // Key/多 Key/脚本参数/面板脚本时一并清，不只靠读侧 sanitized 遮蔽。
             // aiapi 填 Key 是付费通道（SVIP 多模型），不清理；只清内置免费条目
             // 与空 Key 免费条目上驻留的脚本/鉴权头等附带字段。
-            val freeWithSecrets = isFreeGatewayHost(p.baseUrl) &&
+            // 内置免费条目已填付费 Key（aiapi 同址双通道）是付费条目，
+            // 启动清理不得清 Key——此前无条件清，更新/重启后用户要重新填。
+            val builtinPaid = p.id == FREE_PROVIDER_GATE_ID &&
+                isFreeGatewayHost(p.baseUrl) &&
+                (p.apiKey.isNotBlank() || p.apiKeys.isNotBlank())
+            val freeWithSecrets = !builtinPaid && isFreeGatewayHost(p.baseUrl) &&
                 (p.defaultModel.trim() == FREE_PROVIDER_MODEL ||
                     p.selectedModel.trim() == FREE_PROVIDER_MODEL) &&
                 (p.id == FREE_PROVIDER_GATE_ID ||
@@ -129,7 +134,9 @@ class SecretEncryptionMigrator @Inject constructor(
                 apiKeys = enc(p.apiKeys),
                 proxyPassword = enc(p.proxyPassword),
                 customHeaders = enc(p.customHeaders),
-                scriptParams = enc(p.scriptParams)
+                scriptParams = enc(p.scriptParams),
+                // 内置条目转付费后档案转自定义，与清洗侧付费保留口径一致。
+                vendorProfileId = if (builtinPaid) null else p.vendorProfileId
             )
         }
         providers.zip(migrated).forEach { (orig, mig) ->
