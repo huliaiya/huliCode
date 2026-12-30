@@ -16,8 +16,9 @@ import java.nio.file.StandardCopyOption
  *    共享内存索引，复制旧 `-shm` 反而可能与 `-wal` 不一致，一律不复制。
  * 2. 打开失败先分类：磁盘满/锁/IO 等**瞬时错误绝不隔离重建**（那会把好端端
  *    的数据变成空库），只有限重试后上抛，等环境恢复下次启动自愈；
- *    只有损坏/迁移路径缺失/schema 不匹配等确定性错误才隔离原库（改名保留，
- *    不删除）后以空库重建，至少能进 App。
+ *    只有损坏/升级迁移路径缺失/schema 不匹配等确定性错误才隔离原库（改名保留，
+ *    不删除）后以空库重建，至少能进 App。降级（库版本高于本版）例外：
+ *    原库完好只是本版太旧，绝不隔离重建，上抛保留原库等装回新版。
  * 3. 重建本身再失败时清理本次新建的半成品空库并上抛，不让每次启动都多
  *    隔离一份、也不在坏文件上反复崩循环；隔离文件保留上限，超限删最旧。
  */
@@ -49,6 +50,16 @@ object DatabaseOpenGuard {
             ) {
                 return OpenFailure.TRANSIENT
             }
+            // 降级缺迁移（from > to）不是损坏：原库完好、只是本版太旧。
+            // 按确定性处理会隔离原库空库重建、会话全丢；按瞬时上抛
+            // 保留原库，装回新版自愈。AgentModule 打开前已显式阻断
+            // 降级，这里兜底版本号读不出来等漏网路径。
+            val migrationRange = MIGRATION_RANGE.find(message)
+            if (migrationRange != null &&
+                migrationRange.groupValues[1].toInt() > migrationRange.groupValues[2].toInt()
+            ) {
+                return OpenFailure.TRANSIENT
+            }
             if (DETERMINISTIC_MESSAGES.any { message.contains(it) } ||
                 (name.contains("SQLiteDatabaseCorruptException") &&
                     TRANSIENT_MESSAGES.none { message.contains(it) })
@@ -65,6 +76,8 @@ object DatabaseOpenGuard {
         // 保留原库等修复/环境恢复，也不误判隔离。
         return OpenFailure.TRANSIENT
     }
+
+    private val MIGRATION_RANGE = Regex("""migration from (\d+) to (\d+)""")
 
     private val DETERMINISTIC_MESSAGES = listOf(
         "migration from", "was required but not found", "no migration",

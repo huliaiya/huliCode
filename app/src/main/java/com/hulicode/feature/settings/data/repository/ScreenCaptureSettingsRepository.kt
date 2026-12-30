@@ -25,7 +25,11 @@ private val Context.screenCaptureDataStore by preferencesDataStore(
  *
  * 开启时各窗口持有者监听 [blockedFlow] 给窗口加
  * [android.view.WindowManager.LayoutParams.FLAG_SECURE]（主窗口、插件浮层、
- * 小狐狸悬浮窗），关闭时立即清除、不用重启 App 或重开浮层。
+ * 小狐狸悬浮窗），关闭时立即清除、不用重启 App 或重开浮层。Compose
+ * Dialog/BottomSheet/Popup 是独立窗口、不继承主窗口标志，经主题层
+ * LocalScreenCaptureBlocked + SecureOverlayWindowEffect 跟随同一开关
+ * （中央入口 AdaptiveModalBottomSheet/AppDropdownMenu 已接；裸
+ * AlertDialog 需在 text 槽首行自行调用该效应）。
  *
  * 另维护一份 SharedPreferences 同步镜像：冷启动首帧前、独立子进程的崩溃页
  * 都要在 DataStore 异步读出前就决定窗口标志，不能先露一帧再遮。

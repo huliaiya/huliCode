@@ -359,8 +359,17 @@ class MainActivity : ComponentActivity() {
                         ?.let { runCatching { FontFamily(Font(it)) }.getOrNull() }
                 }
             }
+            // 禁止截屏录屏开关注入主题层：弹层独立窗口（Dialog/BottomSheet/
+            // Popup）不继承主窗口 FLAG_SECURE，靠 SecureOverlayWindowEffect
+            // 读此值给各自窗口增删标志。初值取同步镜像，避免首帧先放行。
+            val initialScreenCaptureBlocked = remember {
+                ScreenCaptureSettingsRepository.isBlockedSync(applicationContext)
+            }
+            val screenCaptureBlocked by screenCaptureSettings.blockedFlow
+                .collectAsStateWithLifecycle(initialValue = initialScreenCaptureBlocked)
             AIEditorTheme(
                 darkTheme = darkTheme,
+                screenCaptureBlocked = screenCaptureBlocked,
                 fontFamily = appFontFamily,
                 fontScale = fontSettings.fontScale,
                 lineHeightScale = fontSettings.lineHeightScale,

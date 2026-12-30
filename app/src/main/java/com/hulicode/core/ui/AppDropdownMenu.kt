@@ -46,7 +46,11 @@ fun AppDropdownMenu(
             tonalElevation = 0.dp,
             shadowElevation = 4.dp,
             border = BorderStroke(0.75.dp, navBarGlassBorderBrush(popupMenuIsLight())),
-            content = content
+            // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
+            content = {
+                SecureOverlayWindowEffect()
+                content()
+            }
         )
     } else {
         DropdownMenu(
@@ -55,7 +59,11 @@ fun AppDropdownMenu(
             modifier = modifier,
             containerColor = opaqueOverlayColor(),
             tonalElevation = 0.dp,
-            content = content
+            // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
+            content = {
+                SecureOverlayWindowEffect()
+                content()
+            }
         )
     }
 }
@@ -80,7 +88,11 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
             tonalElevation = 0.dp,
             shadowElevation = 4.dp,
             border = BorderStroke(0.75.dp, navBarGlassBorderBrush(popupMenuIsLight())),
-            content = content
+            // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
+            content = {
+                SecureOverlayWindowEffect()
+                content()
+            }
         )
     } else {
         ExposedDropdownMenu(
@@ -89,7 +101,11 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
             modifier = modifier,
             containerColor = opaqueOverlayColor(),
             tonalElevation = 0.dp,
-            content = content
+            // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
+            content = {
+                SecureOverlayWindowEffect()
+                content()
+            }
         )
     }
 }

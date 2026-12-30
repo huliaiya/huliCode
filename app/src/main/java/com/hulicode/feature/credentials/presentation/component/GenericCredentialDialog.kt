@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.SecureOverlayWindowEffect
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.credentials.domain.model.GenericCredential
 import com.hulicode.feature.credentials.domain.model.GenericCredentialType
@@ -83,6 +84,8 @@ fun GenericCredentialDialog(
             )
         },
         text = {
+            // AlertDialog 独立窗口不继承主窗口 FLAG_SECURE：凭据明文必须跟随开关。
+            SecureOverlayWindowEffect()
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(Spacing.md)

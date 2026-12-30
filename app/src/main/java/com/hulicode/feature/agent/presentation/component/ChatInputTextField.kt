@@ -57,6 +57,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.ThemeIcon
+import com.hulicode.core.ui.SecureOverlayWindowEffect
 import com.hulicode.core.ui.rememberImeBottomInset
 import com.hulicode.feature.agent.domain.command.SlashCommandKind
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
@@ -352,6 +353,8 @@ internal fun FullScreenInputDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        // Dialog 独立窗口不继承主窗口 FLAG_SECURE：草稿全文跟随开关。
+        SecureOverlayWindowEffect()
         // dialog 有自己的 window：系统栏图标色要单独按当前主题设置，否则浅色主题下状态栏图标压在浅底上看不见。
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         val lightBackground = MaterialTheme.colorScheme.background.luminance() > 0.5f

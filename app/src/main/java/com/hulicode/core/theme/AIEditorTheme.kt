@@ -92,6 +92,15 @@ val LocalMiuiGlobal = staticCompositionLocalOf { false }
 /** 弹出菜单材质（默认玻璃）：全站下拉/弹出菜单统一走 AppDropdownMenu。 */
 val LocalPopupMenuMaterial = staticCompositionLocalOf { PopupMenuMaterial.GLASS }
 
+/**
+ * 禁止截屏录屏开关（默认开）：MainActivity 由开关流注入。主窗口标志
+ * 不传播到 Dialog/BottomSheet/Popup 独立窗口，弹层靠
+ * core.ui.SecureOverlayWindowEffect 读此值给自己的窗口增删
+ * FLAG_SECURE。默认 true 是 fail-safe：未注入的宿主（预览/子进程页）
+ * 弹层一律按禁止截屏处理。
+ */
+val LocalScreenCaptureBlocked = staticCompositionLocalOf { true }
+
 val MaterialTheme.semanticColors: AppSemanticColors
     @Composable
     @ReadOnlyComposable
@@ -208,6 +217,7 @@ fun AIEditorTheme(
     liquidGlassGlobal: Boolean = false,
     miuiGlobal: Boolean = false,
     popupMenuMaterial: PopupMenuMaterial = PopupMenuMaterial.GLASS,
+    screenCaptureBlocked: Boolean = true,
     hasCustomBackground: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -344,7 +354,8 @@ fun AIEditorTheme(
         LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f),
         LocalLiquidGlassGlobal provides effectiveGlass,
         LocalMiuiGlobal provides miuiGlobal,
-        LocalPopupMenuMaterial provides popupMenuMaterial
+        LocalPopupMenuMaterial provides popupMenuMaterial,
+        LocalScreenCaptureBlocked provides screenCaptureBlocked
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

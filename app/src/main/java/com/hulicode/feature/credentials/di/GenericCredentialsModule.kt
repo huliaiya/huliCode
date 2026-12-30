@@ -46,8 +46,9 @@ class RepositoryCredentialToolPort @Inject constructor(
     )
 
     init {
-        // 凭据被手动修改/重命名/删除/备份还原后，自动按最新值刷新已批准注入的环境文件，
-        // 无需重新添加再批准；use 时也始终读仓储最新值。
+        // 凭据被重命名/删除/备份还原后，按最新值刷新已批准注入的环境文件；
+        // secret 被修改则注入自动撤销（新明文不自动进绑定目录），需重新 use 批准；
+        // env 文件已被 source 自删时 refresh 不复活明文。use 时始终读仓储最新值。
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             repository.getAll().collect { all ->
                 latestCredentials = all

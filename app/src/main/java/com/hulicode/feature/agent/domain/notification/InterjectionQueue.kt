@@ -65,8 +65,13 @@ class InterjectionQueue @Inject constructor() {
     private val queue = mutableMapOf<String, MutableList<AgentInterjection>>()
     private val seqGenerator = AtomicLong(0)
 
-    /** 各会话的丢弃水位（seq <= 水位即丢弃）；clear 后保留，防 restore 复活。 */
-    private val discardThroughSeq = mutableMapOf<String, Long>()
+    /**
+     * 各会话的丢弃水位（seq <= 水位即丢弃）；clear 后保留，防 restore 复活。
+     * 有界保留最近 [MAX_DISCARD_WATERMARKS] 个会话（插入序淘汰最旧）：此前只增不删，
+     * 长期多会话缓慢涨内存。被淘汰会话的旧插话 restore 时另有
+     * [MAX_RESTORE_AGE_MS] 过期过滤兜底，不会复活陈年残留。
+     */
+    private val discardThroughSeq = LinkedHashMap<String, Long>()
 
     /** clearAll 的全局丢弃水位，与会话水位取较大者。 */
     private var discardThroughSeqAll = 0L
@@ -113,7 +118,11 @@ class InterjectionQueue @Inject constructor() {
             InterjectionEnqueueResult(seq, accepted = true)
         }
 
-    /** 入队一条插话，返回其序号（不关心是否被拒的调用方用；用户插话应走 [enqueueWithResult] 并告知拒绝）。 */
+    /**
+     * 入队一条插话，返回其序号。注意：本方法吞掉拒绝结果（队列满/体量超限时
+     * 插话没有进队列却仍返回序号），仅供测试与不关心丢弃的内部注入使用；
+     * 用户插话必须走 [enqueueWithResult] 并把拒绝明确告知用户。
+     */
     fun enqueue(sessionId: String, item: AgentInterjection): Long =
         enqueueWithResult(sessionId, item).seq
 
@@ -139,6 +148,9 @@ class InterjectionQueue @Inject constructor() {
         /** restore 可接受的最大插话年龄：超此视为过期残留不复活。 */
         const val MAX_RESTORE_AGE_MS = 15 * 60 * 1000L
         const val MAX_EXPIRED_RESTORE_SEQS = 1024
+
+        /** 丢弃水位表保留的会话数上限，超出淘汰最旧。 */
+        const val MAX_DISCARD_WATERMARKS = 1024
     }
 
     private fun watermarkLocked(sessionId: String): Long =
@@ -273,7 +285,12 @@ class InterjectionQueue @Inject constructor() {
     fun discardUpToNow(sessionId: String) {
         synchronized(lock) {
             val watermark = maxOf(watermarkLocked(sessionId), seqGenerator.get())
+            // remove+put 刷新插入序，淘汰时先走最久未丢弃的会话。
+            discardThroughSeq.remove(sessionId)
             discardThroughSeq[sessionId] = watermark
+            while (discardThroughSeq.size > MAX_DISCARD_WATERMARKS) {
+                discardThroughSeq.remove(discardThroughSeq.keys.first())
+            }
             liveLocked(sessionId)
         }
     }
@@ -286,6 +303,8 @@ class InterjectionQueue @Inject constructor() {
         synchronized(lock) {
             discardThroughSeqAll = maxOf(discardThroughSeqAll, seqGenerator.get())
             queue.clear()
+            // 全局水位已覆盖全部会话水位，逐会话表可清空防只增不删。
+            discardThroughSeq.clear()
         }
     }
 }

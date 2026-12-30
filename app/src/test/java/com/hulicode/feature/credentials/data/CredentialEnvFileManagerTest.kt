@@ -21,15 +21,19 @@ class CredentialEnvFileManagerTest {
     private fun envText(dir: File) = File(dir, "credential-env.sh").readText()
 
     @Test
-    fun editAfterInject_refreshWritesLatestValues() {
+    fun editSecretAfterInject_refreshRevokesUntilReapproved() {
         val dir = tmp.newFolder()
         val manager = CredentialEnvFileManager(dir)
         manager.inject(cred(), listOf(cred()))
         assertTrue(envText(dir).contains("old-secret"))
 
-        // 手动修改密钥/服务器/用户名后仓储变更触发 refresh，无需重新添加。
+        // secret 被修改后新明文不自动刷新进绑定目录：注入撤销，需重新批准 use。
         val edited = cred(secret = "new-secret", server = "https://b.example", username = "bob")
         manager.refresh(listOf(edited))
+        assertFalse(File(dir, "credential-env.sh").exists())
+
+        // 重新批准后注入最新值。
+        manager.inject(edited, listOf(edited))
         val text = envText(dir)
         assertTrue(text.contains("new-secret"))
         assertTrue(text.contains("https://b.example"))
@@ -43,11 +47,12 @@ class CredentialEnvFileManagerTest {
         val manager = CredentialEnvFileManager(dir)
         manager.inject(cred(name = "old-name"), listOf(cred(name = "old-name")))
 
-        val renamed = cred(name = "new-name", secret = "rotated")
+        // 只重命名（secret 不变）：新旧变量名都导出同一值。
+        val renamed = cred(name = "new-name")
         manager.refresh(listOf(renamed))
         val text = envText(dir)
-        assertTrue(text.contains("export HULICODE_CRED_OLD_NAME='rotated'"))
-        assertTrue(text.contains("export HULICODE_CRED_NEW_NAME='rotated'"))
+        assertTrue(text.contains("export HULICODE_CRED_OLD_NAME='old-secret'"))
+        assertTrue(text.contains("export HULICODE_CRED_NEW_NAME='old-secret'"))
     }
 
     @Test
@@ -133,10 +138,10 @@ class CredentialEnvFileManagerTest {
     fun stateSurvivesRestart_refreshStillUpdates() {
         val dir = tmp.newFolder()
         CredentialEnvFileManager(dir).inject(cred(), listOf(cred()))
-        // 模拟重启/备份还原后新实例：凭注入记录继续刷新最新值。
-        val edited = cred(secret = "after-restore")
-        CredentialEnvFileManager(dir).refresh(listOf(edited))
-        assertTrue(envText(dir).contains("after-restore"))
+        // 模拟重启后新实例：secret 未变时凭注入记录继续刷新；
+        // secret 已变则撤销注入（见 editSecretAfterInject 用例）。
+        CredentialEnvFileManager(dir).refresh(listOf(cred()))
+        assertTrue(envText(dir).contains("old-secret"))
     }
 
     @Test
@@ -174,5 +179,45 @@ class CredentialEnvFileManagerTest {
         val after = envText(dir)
         assertFalse(after.contains("old-secret"))
         assertTrue(after.contains("third-secret"))
+    }
+
+    @Test
+    fun render_selfDeletesAfterSource() {
+        val text = CredentialEnvFileManager.render(
+            listOf(cred() to setOf("HULICODE_CRED_SRV"))
+        )
+        assertTrue(text.trimEnd().endsWith("rm -f -- ~/.hulicode/credential-env.sh"))
+    }
+
+    @Test
+    fun consumedEnvFile_refreshAndInjectDoNotRevive() {
+        val dir = tmp.newFolder()
+        val stateDir = tmp.newFolder()
+        val manager = CredentialEnvFileManager(dir, stateDir)
+        val first = cred()
+        val second = GenericCredential(id = "id2", name = "api", secret = "api-key")
+        val all = listOf(first, second)
+        manager.inject(first, all)
+        // 模拟 shell source 后自删。
+        assertTrue(File(dir, "credential-env.sh").delete())
+        // 仓储变更触发的 refresh 不得复活已消费明文。
+        manager.refresh(all)
+        assertFalse(File(dir, "credential-env.sh").exists())
+        // 之后批准另一条：文件只含新批准的，不带回已消费的旧凭据。
+        manager.inject(second, all)
+        val text = envText(dir)
+        assertTrue(text.contains("api-key"))
+        assertFalse(text.contains("old-secret"))
+    }
+
+    @Test
+    fun consumedBeforeRestart_notRevivedOnRefresh() {
+        val dir = tmp.newFolder()
+        val stateDir = tmp.newFolder()
+        CredentialEnvFileManager(dir, stateDir).inject(cred(), listOf(cred()))
+        assertTrue(File(dir, "credential-env.sh").delete())
+        // 重启后新实例：注入记录不得把已消费明文写回绑定目录。
+        CredentialEnvFileManager(dir, stateDir).refresh(listOf(cred()))
+        assertFalse(File(dir, "credential-env.sh").exists())
     }
 }

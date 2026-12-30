@@ -46,6 +46,10 @@
         <package android:name="com.meizu.safe" />
     </queries>
 
+    <!-- 明文 HTTP 口径见 res/xml/network_security_config.xml 与 core/net/CleartextPolicy：
+         平台层放开（局域网私有段无法用 domain-config 枚举），应用层拦截公网明文。
+         不再写 usesCleartextTraffic：有 networkSecurityConfig 时该属性被平台忽略，
+         留着只会让扫描器误报全量放行、掩盖应用层策略。 -->
     <application
         android:name=".AIEditorApp"
         android:allowBackup="false"
@@ -54,7 +58,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.HuliCode"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:usesCleartextTraffic="true"
         android:localeConfig="@xml/locales_config">
 
         <!-- configChanges 自行接管旋转、窗口尺寸与系统深浅色切换：Compose 会跟着新 Configuration 重组，

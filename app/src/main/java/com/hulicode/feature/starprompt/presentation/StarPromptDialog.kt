@@ -50,6 +50,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.SecureOverlayWindowEffect
 
 /**
  * 求 Star 弹窗：居中精致卡片，提供「前往 GitHub 点 Star」「下次一定」「不再提示」三项操作。
@@ -65,6 +66,7 @@ fun StarPromptDialog(
         onDismissRequest = onSnooze,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        SecureOverlayWindowEffect()
         Surface(
             modifier = Modifier
                 .fillMaxWidth()

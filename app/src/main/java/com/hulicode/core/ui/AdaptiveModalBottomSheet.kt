@@ -154,6 +154,8 @@ fun AdaptiveModalBottomSheet(
             properties = properties,
             sheetGesturesEnabled = sheetGesturesEnabled
         ) {
+            // 底栏是独立窗口，主窗口 FLAG_SECURE 不传播：跟随开关给本窗口增删。
+            SecureOverlayWindowEffect()
             // 独立窗口内清掉背景 Backdrop：跨窗口采样主窗口 GraphicsLayer
             // 不可靠，弹层内玻璃控件走同材质兜底（见 GlassBackdrop）。
             CompositionLocalProvider(LocalGlassBackdrop provides null) {
@@ -171,6 +173,8 @@ fun AdaptiveModalBottomSheet(
             onDismissRequest = onDismissRequest,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            // 宽屏 Dialog 分支同样是独立窗口，标志口径与贴底分支一致。
+            SecureOverlayWindowEffect()
             Surface(
                 modifier = modifier
                     .widthIn(min = 280.dp, max = dialogMaxWidth)

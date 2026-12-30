@@ -162,6 +162,8 @@ fun ImageViewerHost(
             decorFitsSystemWindows = false
         )
     ) {
+        // Dialog 独立窗口不继承主窗口 FLAG_SECURE：查看的图片跟随开关。
+        SecureOverlayWindowEffect()
         // 浅色主题下系统栏图标是深色，压在黑底上看不见。dialog 有自己的 window，单独调它的图标色。
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {

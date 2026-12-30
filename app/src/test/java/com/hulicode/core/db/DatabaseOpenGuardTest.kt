@@ -60,6 +60,12 @@ class DatabaseOpenGuardTest {
             DatabaseOpenGuard.OpenFailure.DETERMINISTIC,
             DatabaseOpenGuard.classify(IllegalStateException("A migration from 60 to 63 was required but not found"))
         )
+        // 降级缺迁移（from > to）：原库完好只是本版太旧，绝不隔离重建
+        // 把会话变空库；按瞬时上抛保留原库，装回新版自愈。
+        assertEquals(
+            DatabaseOpenGuard.OpenFailure.TRANSIENT,
+            DatabaseOpenGuard.classify(IllegalStateException("A migration from 76 to 72 was required but not found"))
+        )
     }
 
     @Test

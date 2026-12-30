@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -61,6 +62,29 @@ import com.kyant.backdrop.shadow.Shadow
 val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 /**
+ * 低端机玻璃降级判定（进程内只算一次）：isLowRamDevice 或
+ * memoryClass<=128MB。全局液态玻璃时列表每张卡都是一个 drawBackdrop
+ * 采样，低端 GPU 上逐卡 blur+vibrancy+lens 是滚动掉帧主因；降级只
+ * 砍弱档卡片（见 liquidGlassSurface），强档（滑块/水滴/主按钮，数量
+ * 少）保持原配方。普通机型判定为 false，观感零变化。真机帧率未验，
+ * 阈值保守取低端段，避免中端机被误降级改观感。
+ */
+private object GlassPerfTier {
+    @Volatile
+    private var degraded: Boolean? = null
+
+    fun isDegraded(context: android.content.Context): Boolean {
+        degraded?.let { return it }
+        val am = context.applicationContext
+            .getSystemService(android.content.Context.ACTIVITY_SERVICE)
+            as? android.app.ActivityManager
+        val result = am != null && (am.isLowRamDevice || am.memoryClass <= 128)
+        degraded = result
+        return result
+    }
+}
+
+/**
  * 液态玻璃面：有背景 Backdrop 时真采样折射（上游 LiquidButton 配方
  * vibrancy + blur(2dp) + lens(12dp, 24dp)，tint 只做低透明提亮，
  * 不是整块白雾盖住背景）；无 Backdrop（弹层/预览）时退化为半透明
@@ -85,6 +109,11 @@ fun Modifier.liquidGlassSurface(
     highlightAlphaScale: Float = 1f
 ): Modifier {
     val backdrop = LocalGlassBackdrop.current
+    // 低端机弱档卡片降级：跳过 blur+vibrancy（逐卡离屏模糊是最贵一档，
+    // 1dp 模糊去掉观感几乎无差）、lens 减半保留边缘折射、高光/tint 不变，
+    // 不回毛玻璃白雾。强档数量少不降级。
+    val glassContext = LocalContext.current
+    val degradedWeak = !strongRefraction && GlassPerfTier.isDegraded(glassContext)
     // 键盘弹出/收起动画期间逐帧位移：每张玻璃卡都重跑 blur+lens 着色器
     // 采样，是全局液态玻璃点输入框卡顿主因。只读动画起止布尔（derivedStateOf
     // 仅在动画开始/结束翻转，不随 inset 逐帧重组），动画期间暂停折射
@@ -130,14 +159,15 @@ fun Modifier.liquidGlassSurface(
                 // 滚动时逐卡跑 blur+lens 着色器采样静态背景层，是卡顿主因。
                 // 弱档（卡片）blur 2dp->1dp、lens 10/20->8/16dp，边缘折射与
                 // 高光保留不回毛玻璃；强档（滑块/水滴/主按钮）保持原配方。
-                if (!imeAnimating) {
+                if (!imeAnimating && !degradedWeak) {
                     vibrancy()
                     blur((if (strongRefraction) 2f else 1f).dp.toPx())
                 }
                 if (lensSupported && !imeAnimating) {
+                    val lensFactor = if (degradedWeak) 0.5f else 1f
                     lens(
-                        (if (strongRefraction) 12f else 8f).dp.toPx() * lensScale,
-                        (if (strongRefraction) 24f else 16f).dp.toPx() * lensScale
+                        (if (strongRefraction) 12f else 8f).dp.toPx() * lensScale * lensFactor,
+                        (if (strongRefraction) 24f else 16f).dp.toPx() * lensScale * lensFactor
                     )
                 }
             },

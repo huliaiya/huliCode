@@ -56,12 +56,18 @@ object SecureFileIo {
         parent.mkdirs()
         val tmp = File.createTempFile(".hulicode-", ".tmp", parent)
         try {
+            // 写明文前先显式收紧到 owner-only（600）：createTempFile 在
+            // POSIX 上虽默认 600，但 setReadable(true, true) 只加 owner 位、
+            // 不清 group/other，umask/文件系统差异下可能留下 644 窗口。
+            // 注意：容器进程与 App 同 UID（proot 伪 root），600 挡不住
+            // 容器内进程，只挡其他 App/用户，属纵深防御而非隔离边界。
+            restrictToOwner(tmp)
             FileOutputStream(tmp).use { out ->
                 out.write(bytes)
                 out.flush()
                 runCatching { out.fd.sync() }
             }
-            runCatching { tmp.setReadable(true, true); tmp.setWritable(true, true) }
+            restrictToOwner(tmp)
             try {
                 Files.move(
                     tmp.toPath(), file.toPath(),
@@ -75,7 +81,18 @@ object SecureFileIo {
         } finally {
             if (tmp.exists()) tmp.delete()
         }
-        runCatching { file.setReadable(true, true); file.setWritable(true, true) }
+        restrictToOwner(file)
+    }
+
+    /** 清除 group/other 读写执行位，只保留 owner 读写（600）。 */
+    private fun restrictToOwner(file: File) {
+        runCatching {
+            file.setReadable(false, false)
+            file.setWritable(false, false)
+            file.setExecutable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(true, true)
+        }
     }
 
     /** 路径任一已存在组件是符号链接时返回 true（用于拒绝跟随链接读/写）。 */

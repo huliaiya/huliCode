@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.SecureOverlayWindowEffect
 import com.hulicode.core.ui.dialogTextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -56,6 +57,8 @@ fun CredentialPromptDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.credential_prompt_title, host)) },
         text = {
+            // AlertDialog 独立窗口不继承主窗口 FLAG_SECURE：凭据输入必须跟随开关。
+            SecureOverlayWindowEffect()
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
                 AppTextField(
                     value = host,

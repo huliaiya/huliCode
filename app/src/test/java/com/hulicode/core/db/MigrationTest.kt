@@ -24,8 +24,10 @@ import java.io.File
  * 故用 [guardEnvironment] 在非标准 Linux 环境跳过——跳过不算失败；
  * CI（ubuntu x86_64）与普通开发机上真实执行。
  *
- * 历史版本（8~49）的 schema json 当年未导出，[MigrationTestHelper] 只能覆盖
- * 「当前版本及以后」的路径；历史路径的连续/无重复由 [MigrationFilesParseTest] 与
+ * 历史版本（8~49、51、52）的 schema json 当年未导出（51/52 的 entity
+ * 状态与迁移并不同步、无法事后如实重构，见 check_migrations.py 的
+ * KNOWN_MISSING_SCHEMA_VERSIONS），[MigrationTestHelper] 覆盖不了
+ * 以它们为起点的路径；历史路径的连续/无重复由 [MigrationFilesParseTest] 与
  * scripts/check_migrations.py 双向兜底。
  */
 @RunWith(AndroidJUnit4::class)
@@ -173,6 +175,31 @@ class MigrationTest {
         assertEquals(null, repoPath)
     }
 
+    private fun insertProvider(
+        db: androidx.sqlite.db.SupportSQLiteDatabase,
+        id: String,
+        baseUrl: String,
+        apiKey: String,
+        vendorProfileId: String?,
+        customHeaders: String = "",
+        model: String = "old-model"
+    ) {
+        db.execSQL(
+            "INSERT INTO ai_providers (id, name, type, apiKey, multiKeyEnabled, apiKeys, " +
+                "keyRotationStrategy, keyFailoverThreshold, keyCooldownMinutes, " +
+                "keySwitchStatusCodes, maxConcurrentRequests, baseUrl, defaultModel, " +
+                "models, selectedModel, isEnabled, useFullUrl, useResponseApi, " +
+                "useResponseWebSocket, anthropicCacheBreakpoints, openaiChatCacheKey, " +
+                "balanceScriptPath, balanceRefreshInterval, userAgent, customHeaders, " +
+                "sortOrder, proxyEnabled, proxyType, proxyHost, proxyPort, " +
+                "proxyUsername, proxyPassword, scriptParams, vendor_profile_id) VALUES (" +
+                "'$id', 'old', 'OPENAI', '$apiKey', 0, '', 'SEQUENTIAL', 2, 5, '', 0, " +
+                "'$baseUrl', '$model', '[\"$model\"]', '$model', 1, 0, 0, 0, 1, 0, " +
+                "'', 5, '', '$customHeaders', 0, 0, 'HTTP', '', 0, '', '', '', " +
+                (vendorProfileId?.let { "'$it'" } ?: "NULL") + ")"
+        )
+    }
+
     /**
      * 迁移 73：存量账号供应商（旧 id/旧网关主机且带令牌）改写为免费预设
      * 并清令牌；无令牌同名条目、已钉扎免费条目（用户后填的 Key）、
@@ -182,31 +209,6 @@ class MigrationTest {
      */
     @Test
     fun migrate_72_to_73_rewritesLegacyGatewayProvidersWithTokenOnly() {
-        fun insertProvider(
-            db: androidx.sqlite.db.SupportSQLiteDatabase,
-            id: String,
-            baseUrl: String,
-            apiKey: String,
-            vendorProfileId: String?,
-            customHeaders: String = "",
-            model: String = "old-model"
-        ) {
-            db.execSQL(
-                "INSERT INTO ai_providers (id, name, type, apiKey, multiKeyEnabled, apiKeys, " +
-                    "keyRotationStrategy, keyFailoverThreshold, keyCooldownMinutes, " +
-                    "keySwitchStatusCodes, maxConcurrentRequests, baseUrl, defaultModel, " +
-                    "models, selectedModel, isEnabled, useFullUrl, useResponseApi, " +
-                    "useResponseWebSocket, anthropicCacheBreakpoints, openaiChatCacheKey, " +
-                    "balanceScriptPath, balanceRefreshInterval, userAgent, customHeaders, " +
-                    "sortOrder, proxyEnabled, proxyType, proxyHost, proxyPort, " +
-                    "proxyUsername, proxyPassword, scriptParams, vendor_profile_id) VALUES (" +
-                    "'$id', 'old', 'OPENAI', '$apiKey', 0, '', 'SEQUENTIAL', 2, 5, '', 0, " +
-                    "'$baseUrl', '$model', '[\"$model\"]', '$model', 1, 0, 0, 0, 1, 0, " +
-                    "'', 5, '', '$customHeaders', 0, 0, 'HTTP', '', 0, '', '', '', " +
-                    (vendorProfileId?.let { "'$it'" } ?: "NULL") + ")"
-            )
-        }
-
         helper.createDatabase(dbName, 72).apply {
             // 旧 id + 令牌：改写。
             insertProvider(this, "huli-gateway", "https://example.com", "enc-token", null)
@@ -308,5 +310,77 @@ class MigrationTest {
             "https://gateway.huliaiya.icu.evil.com",
             rows.getValue("lookalike")["baseUrl"]
         )
+    }
+
+    /**
+     * 起点在 73（73 已执行、74 未跑）：用户在 73 上重新填的付费 Key
+     * 会被冻结的 74 第二条 UPDATE 再清一次，快照窗口含 73 必须保住。
+     * 此前只有 72 起点用例，73 起点是真机未验的盲区。
+     */
+    @Test
+    fun migrate_73_start_snapshotRescuesRefilledPaidKeyFromFrozen74() {
+        helper.createDatabase(dbName, 73).apply {
+            insertProvider(
+                this, "paid-aiapi", "https://aiapi.huliaiya.icu", "enc-refilled-key",
+                "hulicode", model = "huli-free"
+            )
+        }.close()
+
+        val rescued = PaidProviderRescue.snapshotBeforeFrozenCleanup(
+            context.getDatabasePath(dbName), currentVersion = 73
+        )
+        assertEquals("73 起点应快照到重新填的付费供应商", 1, rescued)
+
+        val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
+            .addMigrations(*MigrationLoader.loadMigrations(context))
+            .build()
+        var apiKey: String? = null
+        var vendor: String? = "sentinel"
+        db.openHelper.writableDatabase.query(
+            "SELECT apiKey, vendor_profile_id FROM ai_providers WHERE id = 'paid-aiapi'"
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                apiKey = cursor.getString(0)
+                vendor = cursor.getString(1)
+            }
+        }
+        db.close()
+        assertEquals("76 号应恢复 73 起点快照的付费 Key", "enc-refilled-key", apiKey)
+        assertEquals(null, vendor)
+    }
+
+    /**
+     * 起点在 74（误清已发生）：不快照、76 号空操作，被清的 Key
+     * 救不回——本用例把这一不可逆后果钉死，防止误以为 76 能救
+     * 已在 74/75 的设备。恢复只能靠升级前备份文件人工找回。
+     */
+    @Test
+    fun migrate_74_start_alreadyClearedKeyIsNotRescued() {
+        helper.createDatabase(dbName, 74).apply {
+            insertProvider(
+                this, "paid-aiapi", "https://aiapi.huliaiya.icu", "",
+                "hulicode", model = "huli-free"
+            )
+        }.close()
+
+        val rescued = PaidProviderRescue.snapshotBeforeFrozenCleanup(
+            context.getDatabasePath(dbName), currentVersion = 74
+        )
+        assertEquals("74 起点误清已发生，不应快照", 0, rescued)
+
+        val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
+            .addMigrations(*MigrationLoader.loadMigrations(context))
+            .build()
+        var apiKey: String? = "sentinel"
+        db.openHelper.writableDatabase.query(
+            "SELECT apiKey FROM ai_providers WHERE id = 'paid-aiapi'"
+        ).use { cursor -> if (cursor.moveToFirst()) apiKey = cursor.getString(0) }
+        val rescueTableLeft = db.openHelper.writableDatabase.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+            arrayOf<Any>(PaidProviderRescue.RESCUE_TABLE)
+        ).use { cursor -> cursor.moveToFirst() }
+        db.close()
+        assertEquals("", apiKey)
+        assertTrue("76 号空操作后不应留快照表", !rescueTableLeft)
     }
 }

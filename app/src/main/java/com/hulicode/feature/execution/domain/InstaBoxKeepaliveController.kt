@@ -32,7 +32,7 @@ data class InstaBoxKeepaliveStatus(
 
 /**
  * InstaBox 双通道保活（依据官方 auto-pause 文档）：
- * 1. 活动租约：PUT /v1/machines/{id}/activity-leases/{taskID}，ttlSeconds=3600，每 20 分钟续租，关闭时 DELETE 释放；
+ * 1. 活动租约：PUT /v1/machines/{id}/activity-leases/{taskID}，ttlSeconds=3600，每 16 分钟续租（与 4 分钟活跃节拍对齐，合并手机射频唤醒），关闭时 DELETE 释放；
  *    租约只防闲置暂停，不算「使用」，不能延长免费档运行时长。
  * 2. 真实活跃：每 4 分钟通过 exec 执行 75 秒 CPU+内存双路波动负载
  *    （命令见 RemoteSshConnection 的 KEEPALIVE_COMMAND），制造平台认可的
@@ -127,7 +127,10 @@ class InstaBoxKeepaliveController @Inject constructor(
             val cooldownLeft = cooldownRemainingMs()
             if (cooldownLeft > 0L) {
                 // 冷却期不续租、不 exec 撞网关；到点先诊断唤醒再立即续租+活动。
-                delay(cooldownLeft.coerceAtMost(30_000L))
+                // 睡满冷却剩余（上限 10 分钟防时钟回拨）：此前每 30 秒醒一次
+                // 只查时间，冷却数小时就是数百次无谓唤醒耗电；状态倒计时由
+                // 界面按 cooldownUntilMs 自行计算，不依赖本循环刷新。
+                delay(cooldownLeft.coerceAtMost(MAX_WAIT_MS))
                 if (cooldownRemainingMs() <= 0L) {
                     diagnoseAndWake(machineId)
                     nextLeaseAt = 0L
@@ -160,7 +163,7 @@ class InstaBoxKeepaliveController @Inject constructor(
                 }
                 nextActivityAt = System.currentTimeMillis() + ACTIVITY_INTERVAL_MS
             }
-            // 直接睡到最近的 deadline（租约 20min / 活跃 10min），不再每 30s 空转醒来查时间。
+            // 直接睡到最近的 deadline（租约 16min / 活跃 4min 且对齐），不再空转醒来查时间。
             // 下限 1s 防 deadline 已过时忙等；上限 10min 防系统时钟回拨导致睡过头。
             val waitMs = (minOf(nextLeaseAt, nextActivityAt) - System.currentTimeMillis())
                 .coerceIn(MIN_WAIT_MS, MAX_WAIT_MS)
@@ -310,7 +313,10 @@ class InstaBoxKeepaliveController @Inject constructor(
     private companion object {
         const val TAG = "InstaBoxKeepalive"
         const val LEASE_TTL_SECONDS = 3600
-        const val LEASE_RENEW_INTERVAL_MS = 15L * 60_000L
+        // 16 分钟 = 活跃节拍 4 分钟的整数倍：续租与活跃 exec 同轮执行，
+        // 手机只醒一次；此前 15 分钟与 4 分钟错位，每小时多 3~4 次单独
+        // 射频唤醒。TTL 3600 秒，16 分钟续租余量仍 >3 倍。
+        const val LEASE_RENEW_INTERVAL_MS = 16L * 60_000L
         // 每 4 分钟跑 75 秒持续负载：官方按最近 30 分钟「使用分钟数」
         // 决定是否延长运行时长（>=5 分钟才延长），瞬时命令测不到。
         const val ACTIVITY_INTERVAL_MS = 4L * 60_000L

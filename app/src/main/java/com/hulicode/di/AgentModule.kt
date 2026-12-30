@@ -119,6 +119,10 @@ object AgentModule {
     @Provides
     @Singleton
     fun provideAgentDatabase(@ApplicationContext context: Context): AgentDatabase {
+        // 绝不加 fallbackToDestructiveMigration（含 OnDowngrade 变体）：
+        // 它会在降级/迁移缺失时静默 DROP 全部实体表重建空库，会话数据
+        // 无声丢失。降级在下方打开前显式阻断并保留原库；升级迁移缺失
+        // 走 DatabaseOpenGuard 分类（隔离保留原文件），都不静默删库。
         fun build(): AgentDatabase = Room.databaseBuilder(
             context,
             AgentDatabase::class.java,
@@ -175,6 +179,19 @@ object AgentModule {
             ) {
                 throw IllegalStateException(
                     "数据库升级前备份失败，已阻断打开以免无备份迁移（原库未动）"
+                )
+            }
+            if (currentVersion > AgentDatabase.SCHEMA_VERSION) {
+                // 降级（装回旧版）：没有反向迁移，Room 打开必然抛
+                // 「migration from 高 to 低 was required but not found」，
+                // 若放行会被分类为确定性失败、隔离原库后空库重建——
+                // 用户看到的是会话全没了。备份已在上面完成，此处在打开
+                // 前阻断、原库一字不动，装回新版即可继续用原数据。
+                // 代价是旧版进不去（上抛），但绝不拿会话数据换能打开。
+                throw IllegalStateException(
+                    "数据库版本 v$currentVersion 高于本版支持的 " +
+                        "v${AgentDatabase.SCHEMA_VERSION}（降级安装），" +
+                        "已保留原库未做任何删除，请装回较新版本"
                 )
             }
             // 已发布迁移 73/74 会误清 aiapi 付费条目的 Key（文件冻结不可改）：

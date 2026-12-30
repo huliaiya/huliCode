@@ -155,7 +155,7 @@ class ManageCredentialsTool @Inject constructor(
                             val result = outcome.result
                             ToolResult.Success(JsonPrimitive(
                                 "已批准并注入凭据「${result.name}」。在 Bash 里先执行 ${result.sourceCommand}，再用 \$${result.envVarName} 引用密钥（用户名/服务器变量为 \$${result.envVarName}_USERNAME / \$${result.envVarName}_SERVER）。" +
-                                    "不要 cat 环境文件、不要 echo 变量值、不要把密钥写进代码或日志。用完调用 revoke 撤销。"
+                                    "环境文件 source 后自删：必须在同一条 Bash 命令内先 source 再使用，跨命令再次使用需重新 use 批准。不要 cat 环境文件、不要 echo 变量值、不要把密钥写进代码或日志。用完调用 revoke 撤销。"
                             ))
                         }
                         is CredentialToolPort.RequestUseResult.Failed -> ToolResult.Error(

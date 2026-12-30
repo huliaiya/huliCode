@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.MarkdownContent
+import com.hulicode.core.ui.SecureOverlayWindowEffect
 import com.hulicode.core.util.LogLevel
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.mcp.McpPresets
@@ -452,6 +453,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     viewModel.markContainerAnnouncementShown()
                 }
                 Dialog(onDismissRequest = dismiss) {
+                    SecureOverlayWindowEffect()
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -517,6 +519,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     viewModel.markPromptsAnnouncementShown()
                 }
                 Dialog(onDismissRequest = dismiss) {
+                    SecureOverlayWindowEffect()
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,

@@ -5,8 +5,14 @@
 
 1. 连续性：assets/migrations 里的版本号严格递增、连续、无重复
    （防止增删迁移文件后出现缺档，导致某档用户升级被 fallback 清库）；
-2. 一致性：AgentDatabase.kt 的 SCHEMA_VERSION 必须等于最大迁移版本；
-3. 已发布冻结：版本号小于等于任一 v* tag 上 SCHEMA_VERSION 的迁移文件，
+2. 一致性：AgentDatabase.kt 的 SCHEMA_VERSION 必须等于迁移链终点
+   （文件式迁移最大版本，或其后衔接的 @AutoMigration 链终点）；
+3. schema 基线：app/schemas 下导出的 schema json 自基线版本起连续
+   （已知历史缺号 51/52 除外，见 KNOWN_MISSING_SCHEMA_VERSIONS）、
+   当前版本 schema 必须存在、文件内 version/identityHash 自洽；
+   @AutoMigration 的 from/to 两端都必须有 schema json（Room 生成
+   自动迁移与 MigrationTestHelper 都以它为基线，缺号即不可用）；
+4. 已发布冻结：版本号小于等于任一 v* tag 上 SCHEMA_VERSION 的迁移文件，
    内容必须与该 tag 上的一字不差——已打 tag 发布的迁移不可修改、不可复用。
    违反时说明 main 未在 hotfix 合流时把未发布迁移后移，或有人篡改了已发布迁移。
 
@@ -15,6 +21,7 @@
 无 v* tag（浅克隆）默认失败而非假绿；确无已发布版本时显式加 --allow-no-tags。
 """
 
+import json
 import os
 import re
 import subprocess
@@ -25,6 +32,18 @@ MIGRATIONS_REL = "app/src/main/assets/migrations"
 DB_REL = "app/src/main/java/com/hulicode/feature/agent/data/local/database/AgentDatabase.kt"
 MIGRATIONS_DIR = os.path.join(ROOT, MIGRATIONS_REL)
 DB_FILE = os.path.join(ROOT, DB_REL)
+SCHEMAS_REL = "app/schemas"
+SCHEMAS_DIR = os.path.join(ROOT, SCHEMAS_REL)
+
+# 已知历史缺号：schema json 自 50 起导出，51/52 当年未导出。且那段时期
+# entity 与迁移并不同步（53.json 已含 54 号迁移才加的 customHeaders、
+# 又缺 51 号加的 keySwitchStatusCodes 与 50.json 有的 userAgent，
+# 直到 57 号重建才统一），无法事后如实重构 51/52 的 entity 状态与
+# identityHash——伪造一份会让 MigrationTestHelper/AutoMigration 以
+# 错误基线生成/校验，比缺号更危险。故只登记豁免、不补造；后果是
+# createDatabase(51/52) 与 @AutoMigration(from=51/52) 不可用，
+# 新增缺号一律报错，不许再往这个集合里加。
+KNOWN_MISSING_SCHEMA_VERSIONS = {51, 52}
 
 errors = []
 notes = []
@@ -59,32 +78,111 @@ if versions:
         errors.append("迁移版本不连续：缺失 %s，现有 %s" % (missing, all_vers))
     notes.append("本地迁移版本 %d..%d，共 %d 个" % (all_vers[0], all_vers[-1], len(all_vers)))
 
-# ---------- 2. SCHEMA_VERSION ----------
+# ---------- 2. SCHEMA_VERSION 与迁移链终点 ----------
 with open(DB_FILE, encoding="utf-8") as f:
     db_src = f.read()
 m = re.search(r"const val SCHEMA_VERSION = (\d+)", db_src)
 schema_ver = int(m.group(1)) if m else None
 if schema_ver is None:
     errors.append("在 %s 中找不到 SCHEMA_VERSION" % DB_REL)
-elif versions and schema_ver != max(versions):
-    errors.append("SCHEMA_VERSION=%d 与最大迁移版本 %d 不一致" % (schema_ver, max(versions)))
 
 # ---------- 3. AutoMigration 与文件式迁移的衔接 ----------
+# 迁移链 = 文件式迁移（..max_file）+ 其后衔接的 @AutoMigration 链。
+# 旧校验要求每个 AutoMigration 的 to 都等于 SCHEMA_VERSION、同时
+# SCHEMA_VERSION 又等于 max_file，两者不可兼得——真加 AutoMigration
+# 必然误报。现按链校验：首个 from 衔接 max_file、逐个 to=from+1
+# 且与下一个 from 相接、链终点等于 SCHEMA_VERSION。
 auto_migs = [
     (int(a), int(b))
-    for a, b in re.findall(r"@AutoMigration\s*\(\s*from\s*=\s*(\d+)\s*,\s*to\s*=\s*(\d+)", db_src)
+    # Room 写法是 @Database(autoMigrations = [AutoMigration(from=.., to=..)])，
+    # AutoMigration 前没有 @（也可能写全限定名）；旧正则要求 @AutoMigration
+    # 永远匹配不到，等于这段校验从未生效。
+    for a, b in re.findall(
+        r"(?:@)?(?:[\w.]+\.)?AutoMigration\s*\(\s*from\s*=\s*(\d+)\s*,\s*to\s*=\s*(\d+)",
+        db_src,
+    )
 ]
 auto_migs.sort()
+max_file = max(versions) if versions else None
+chain_end = max_file
 for frm, to in auto_migs:
-    if to != schema_ver:
-        errors.append("@AutoMigration(from=%d, to=%d) 的 to 与 SCHEMA_VERSION=%d 不一致" % (frm, to, schema_ver))
     if to != frm + 1:
         errors.append("@AutoMigration(from=%d, to=%d) 必须满足 to = from + 1" % (frm, to))
-max_file = max(versions) if versions else None
-if auto_migs and max_file is not None and auto_migs[0][0] != max_file:
-    errors.append(
-        "@AutoMigration 起始版本 %d 必须衔接文件式迁移最大版本 %d（一个版本只能二选一）"
-        % (auto_migs[0][0], max_file)
+    if chain_end is not None and frm != chain_end:
+        errors.append(
+            "@AutoMigration(from=%d, to=%d) 必须衔接迁移链当前终点 %d"
+            "（文件式迁移与 AutoMigration 一个版本只能二选一、不得缺档）" % (frm, to, chain_end)
+        )
+    chain_end = to
+if schema_ver is not None and chain_end is not None and schema_ver != chain_end:
+    errors.append("SCHEMA_VERSION=%d 与迁移链终点 %d 不一致" % (schema_ver, chain_end))
+if auto_migs:
+    notes.append("@AutoMigration 链 %s，终点 %d" % (auto_migs, chain_end))
+
+# ---------- 3b. schema json 基线 ----------
+schema_versions = {}  # version -> path
+if not os.path.isdir(SCHEMAS_DIR):
+    errors.append("找不到 %s：exportSchema 导出的 schema json 是 AutoMigration 与迁移测试的基线" % SCHEMAS_REL)
+else:
+    for sub in sorted(os.listdir(SCHEMAS_DIR)):
+        sub_dir = os.path.join(SCHEMAS_DIR, sub)
+        if not os.path.isdir(sub_dir):
+            continue
+        for name in sorted(os.listdir(sub_dir)):
+            m = re.match(r"(\d+)\.json$", name)
+            if not m:
+                continue
+            ver = int(m.group(1))
+            path = os.path.join(sub_dir, name)
+            if ver in schema_versions:
+                errors.append("schema 版本 %d 出现多次：%s 与 %s" % (ver, schema_versions[ver], path))
+            schema_versions[ver] = path
+            try:
+                with open(path, encoding="utf-8") as f:
+                    database = json.load(f)["database"]
+            except Exception as e:
+                errors.append("schema %s 解析失败：%s" % (path, e))
+                continue
+            if database.get("version") != ver:
+                errors.append(
+                    "schema %s 文件名版本 %d 与内容 database.version=%r 不一致"
+                    % (path, ver, database.get("version"))
+                )
+            identity = database.get("identityHash") or ""
+            setup = " ".join(database.get("setupQueries") or [])
+            if not identity or identity not in setup:
+                errors.append("schema %s 的 identityHash 与 setupQueries 不自洽" % path)
+if schema_versions:
+    baseline = min(schema_versions)
+    top = max(schema_versions)
+    missing = [
+        v for v in range(baseline, top + 1)
+        if v not in schema_versions and v not in KNOWN_MISSING_SCHEMA_VERSIONS
+    ]
+    if missing:
+        errors.append(
+            "schema json 缺号 %s（基线 %d..%d，已知历史缺号 %s 除外）："
+            "缺号版本的 AutoMigration 与 MigrationTestHelper 基线不可用，"
+            "升版时须提交 Room 导出的新 schema json"
+            % (missing, baseline, top, sorted(KNOWN_MISSING_SCHEMA_VERSIONS))
+        )
+    if schema_ver is not None and schema_ver not in schema_versions:
+        errors.append(
+            "当前 SCHEMA_VERSION=%d 没有 schema json：下一次升版的 "
+            "@AutoMigration(from=%d) 与迁移测试无基线可用" % (schema_ver, schema_ver)
+        )
+    if schema_ver is not None and top > schema_ver:
+        errors.append("schema json 最大版本 %d 大于 SCHEMA_VERSION %d：残留未来版本 schema" % (top, schema_ver))
+    for frm, to in auto_migs:
+        for ver in (frm, to):
+            if ver not in schema_versions:
+                errors.append(
+                    "@AutoMigration(from=%d, to=%d) 缺 %d.json schema 基线，Room 无法生成自动迁移"
+                    % (frm, to, ver)
+                )
+    notes.append(
+        "schema json 基线 %d..%d，共 %d 个（已知历史缺号 %s）"
+        % (baseline, top, len(schema_versions), sorted(KNOWN_MISSING_SCHEMA_VERSIONS))
     )
 
 # ---------- 4. 已发布冻结校验 ----------

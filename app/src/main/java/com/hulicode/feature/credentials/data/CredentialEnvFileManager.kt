@@ -26,6 +26,15 @@ import javax.crypto.spec.SecretKeySpec
  * 明文驻留上限：每条批准注入只在各自的 [INJECT_TTL_MS] 内有效（逐条计时），
  * 过期后 refresh/init 自动移除该条，需重新批准 use——批准一次不等于永久明文
  * 驻留绑定目录，新注入一条也不会复活/延长其他已过期或将过期的注入。
+ *
+ * 一次性消费：env 文件末尾带自删行，shell `source` 后立即 unlink 明文文件，
+ * 明文只在「批准 → 首次 source」窗口内驻留绑定目录；文件被消费（或被删）
+ * 后 refresh/inject 不得按旧注入记录复活明文，需重新批准 use。代价是同一
+ * 批准只能支撑一次 source：AI 须在同一条 Bash 命令内 source 并使用，
+ * 跨命令再次使用要重新走 use 审批（fail-closed，可恢复）。
+ * 注意同 UID 边界不变：容器进程与 App 同 UID 且 proot 伪 root，窗口内
+ * 任意容器进程仍可读该文件，600 权限与自删只缩短窗口、不构成隔离；
+ * 真隔离需改走进程环境注入（见审查报告），不在本补丁范围。
  */
 class CredentialEnvFileManager(
     private val envDir: File,
@@ -63,6 +72,9 @@ class CredentialEnvFileManager(
     /** id -> 批准时 secret 的 SHA-256：secret 被修改后注入自动撤销，需重新批准。 */
     private var secretHashById: MutableMap<String, String> = mutableMapOf()
 
+    /** 本实例已写出 env 文件且尚未确认其消失：消失即视为已被 source 消费。 */
+    private var envFileWritten = false
+
     init {
         val (loadedInjected, loadedExpiry, loadedHashes) = loadState()
         injected = loadedInjected
@@ -70,6 +82,15 @@ class CredentialEnvFileManager(
         secretHashById = loadedHashes
         // 启动即清理过期注入的明文，不等下一次 refresh。
         val removedExpired = purgeExpired()
+        if (injected.isNotEmpty() && !envFile.exists()) {
+            // 上次运行期间 env 文件已被 source 自删（或被删）：注入记录
+            // 不得在重启后把明文复活回绑定目录，整批作废需重新批准。
+            injected.clear()
+            expiresAtById.clear()
+            secretHashById.clear()
+            stateFile.delete()
+        }
+        envFileWritten = envFile.exists()
         if (injected.isEmpty()) {
             // 无有效注入记录时绑定目录里的 env 文件一律删除（旧版/伪造/过期残留）。
             envFile.delete()
@@ -127,7 +148,8 @@ class CredentialEnvFileManager(
 
     @Synchronized
     fun inject(credential: GenericCredential, all: List<GenericCredential>) {
-        // 先清过期条目：新注入绝不能复活已过期的旧注入。
+        // 先清已消费/过期条目：新注入绝不能复活已 source 自删或已过期的旧注入。
+        clearIfConsumed()
         purgeExpired()
         injected.getOrPut(credential.id) { mutableSetOf() } += effectiveEnvVarName(credential, all)
         // 只给本条计时，不延长其他条目的驻留期限。
@@ -139,7 +161,20 @@ class CredentialEnvFileManager(
     /** 仓储变更后调用：按最新凭据值重写环境文件，失效（已删除）注入自动清除。 */
     @Synchronized
     fun refresh(all: List<GenericCredential>) {
+        // env 文件已被 source 自删时，仓储变更触发的 refresh 不得复活明文。
+        clearIfConsumed()
         refreshLocked(all)
+    }
+
+    /** env 文件消失（source 自删/被删）即整批作废注入记录，防 refresh 复活。 */
+    private fun clearIfConsumed() {
+        if (envFileWritten && injected.isNotEmpty() && !envFile.exists()) {
+            injected.clear()
+            expiresAtById.clear()
+            secretHashById.clear()
+            stateFile.delete()
+        }
+        if (!envFile.exists()) envFileWritten = false
     }
 
     @Synchronized
@@ -225,6 +260,7 @@ class CredentialEnvFileManager(
         writeAtomically(envFile, render(injected.mapNotNull { (id, aliases) ->
             byId[id]?.let { it to aliases }
         }))
+        envFileWritten = true
         saveState()
         scheduleExpiryCleanup()
     }
@@ -332,7 +368,7 @@ class CredentialEnvFileManager(
         fun render(entries: List<Pair<GenericCredential, Set<String>>>): String {
             fun quoted(value: String) = "'" + value.replace("'", "'\\''") + "'"
             return buildString {
-                appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件；15 分钟后自动删除，凭据修改后需重新批准")
+                appendLine("# 由 HuliCode 凭据审批注入，请勿打印或提交此文件；source 后自删，未用则 15 分钟后自动删除，凭据修改后需重新批准")
                 entries.forEach { (credential, aliases) ->
                     aliases.sorted().filter { isValidEnvVarName(it) }.forEach { envVar ->
                         appendLine("export $envVar=${quoted(credential.secret)}")
@@ -340,6 +376,11 @@ class CredentialEnvFileManager(
                         appendLine("export ${envVar}_SERVER=${quoted(credential.server)}")
                     }
                 }
+                // 一次性消费：source 执行到末行即 unlink 本文件（已打开的
+                // fd 不受影响，变量已导出到当前 shell）。路径与
+                // sourceCommand 的 ~/.hulicode/credential-env.sh 对齐；
+                // HOME 不符时自删落空，明文仍受 15 分钟 TTL 兜底删除。
+                appendLine("rm -f -- ~/.hulicode/credential-env.sh")
             }
         }
     }
