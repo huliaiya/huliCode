@@ -49,7 +49,8 @@ fun AppDropdownMenu(
             // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
             content = {
                 SecureOverlayWindowEffect()
-                content()
+                // Popup 独立窗口：清掉主窗口 Backdrop，菜单内玻璃控件走磨砂兜底。
+                OverlayGlassContent { content() }
             }
         )
     } else {
@@ -62,7 +63,8 @@ fun AppDropdownMenu(
             // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
             content = {
                 SecureOverlayWindowEffect()
-                content()
+                // Popup 独立窗口：清掉主窗口 Backdrop，菜单内玻璃控件走磨砂兜底。
+                OverlayGlassContent { content() }
             }
         )
     }
@@ -91,7 +93,8 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
             // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
             content = {
                 SecureOverlayWindowEffect()
-                content()
+                // Popup 独立窗口：清掉主窗口 Backdrop，菜单内玻璃控件走磨砂兜底。
+                OverlayGlassContent { content() }
             }
         )
     } else {
@@ -104,7 +107,8 @@ fun ExposedDropdownMenuBoxScope.AppExposedDropdownMenu(
             // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
             content = {
                 SecureOverlayWindowEffect()
-                content()
+                // Popup 独立窗口：清掉主窗口 Backdrop，菜单内玻璃控件走磨砂兜底。
+                OverlayGlassContent { content() }
             }
         )
     }

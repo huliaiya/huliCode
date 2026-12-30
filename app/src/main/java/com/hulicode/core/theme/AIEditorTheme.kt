@@ -247,9 +247,12 @@ fun AIEditorTheme(
     val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent, miuiGlobal, darkTheme) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
         // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
-        // 乘算而非取更透一档：此前 min(滑块,0.35) 让卡片几乎全透且滑块大半程无效。
-        // 默认滑块 0% 透明时玻璃卡约 0.68 磨砂可读，拉到 70% 透明时约 0.20。
-        val a = if (miuiGlobal) 1f else if (effectiveGlass) maxOf(cardAlpha.coerceIn(0.3f, 1f) * 0.68f, 0.86f) else cardAlpha.coerceIn(0.3f, 1f)
+        // 玻璃卡面 alpha 必须随滑块单调变化：此前 maxOf(cardAlpha*0.68, 0.86)
+        // 因 cardAlpha<=1 恒等于 0.86，滑块全程无效。现线性映射到
+        // 0.20（滑块 70% 透明）~0.68（默认不透明），折射层另有 tint 提亮。
+        val a = if (miuiGlobal) 1f else if (effectiveGlass) {
+            0.20f + 0.48f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+        } else cardAlpha.coerceIn(0.3f, 1f)
         if (miuiGlobal) {
             // 全局 MIUI 照 compose-miuix-ui/miuix 的 light/darkColorScheme 中性面：
             // 浅色页面灰底 #F7F7F7（miuix surface）+ 白卡（surfaceContainer），
@@ -285,7 +288,9 @@ fun AIEditorTheme(
     // surfaceContainerHigh + DRAWER_GLASS_ALPHA（玻璃档）/1（其余档），
     // 此前全局玻璃把整套 surface* 压到 0.5，弹层/菜单/抽屉下层文字透上来重叠。
     // 页面透背景只靠 background/pageBackground 透明 + 卡面低 alpha，不再牺牲弹层可读性。
-    val cardA = if (miuiGlobal) 1f else if (effectiveGlass) maxOf(cardAlpha.coerceIn(0.3f, 1f) * 0.68f, 0.86f) else cardAlpha.coerceIn(0.3f, 1f)
+    val cardA = if (miuiGlobal) 1f else if (effectiveGlass) {
+        0.20f + 0.48f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+    } else cardAlpha.coerceIn(0.3f, 1f)
     val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA, miuiGlobal, darkTheme) {
         val baseScheme = if (miuiGlobal) {
             // miuix light/darkColorScheme 原色值（Colors.kt）：primary 浅 #3482FF /

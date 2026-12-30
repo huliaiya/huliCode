@@ -156,7 +156,7 @@ data class ThemePackPersonalization(
     val customSecondary: String? = null,
     val customTertiary: String? = null,
     val customBackground: String? = null,
-    /** 背景图不透明度 0~0.2（作用于个人背景图；主题包自带背景图仍用 background.opacity）。 */
+    /** 背景图不透明度 0~1（1=完全显示；作用于个人背景图，主题包自带背景图仍用 background.opacity）。 */
     val backgroundAlpha: Float? = null,
     /** 字体来源：SYSTEM / SANS_SERIF / SERIF / MONOSPACE（自定义字体文件不进主题包）。 */
     val fontMode: String? = null,
@@ -296,7 +296,7 @@ object ThemePackAssetReader {
             }
         }
         spec.background?.let {
-            checkAsset(it.opacity in 0f..0.2f, "background.opacity")
+            checkAsset(it.opacity in 0f..1f, "background.opacity")
             backgroundAsset(root, it.file)
         }
         spec.personalization?.let { p ->
@@ -306,7 +306,7 @@ object ThemePackAssetReader {
             p.navBarAlpha?.let { checkAsset(it in 0.4f..1f, "personalization.navBarAlpha") }
             p.backgroundBlurDp?.let { checkAsset(it in 0f..24f, "personalization.backgroundBlurDp") }
             p.cardCornerRadiusDp?.let { checkAsset(it in 0f..28f, "personalization.cardCornerRadiusDp") }
-            p.backgroundAlpha?.let { checkAsset(it in 0f..0.2f, "personalization.backgroundAlpha") }
+            p.backgroundAlpha?.let { checkAsset(it in 0f..1f, "personalization.backgroundAlpha") }
             p.fontScale?.let { checkAsset(it in 0.85f..1.3f, "personalization.fontScale") }
             p.lineHeightScale?.let { checkAsset(it in 0.9f..1.5f, "personalization.lineHeightScale") }
             p.navBarStyle?.let { checkAsset(it in setOf("DEFAULT", "LIQUID_GLASS", "MIUI"), "personalization.navBarStyle") }

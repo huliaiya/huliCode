@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
@@ -108,12 +109,24 @@ fun Modifier.liquidGlassSurface(
     frostedOverlay: Boolean = false,
     highlightAlphaScale: Float = 1f
 ): Modifier {
-    val backdrop = LocalGlassBackdrop.current
+    // 弹层清理：AlertDialog/Popup/BottomSheet 都是独立窗口，CompositionLocal
+    // 会把主窗口 Backdrop 原样带进去，跨窗口采样坐标/生命周期不可靠。
+    // 底栏已显式清掉，这里再按窗口父链兜底识别（DialogWindowProvider 或
+    // WindowManager 布局参数），所有弹层内的玻璃控件统一走磨砂兜底，
+    // 不依赖每个 AlertDialog/Popup 调用点记得手动清。
+    val hostView = LocalView.current
+    val inOverlayWindow = remember(hostView) { isOverlayWindow(hostView) }
+    val backdrop = if (inOverlayWindow) null else LocalGlassBackdrop.current
     // 低端机弱档卡片降级：跳过 blur+vibrancy（逐卡离屏模糊是最贵一档，
     // 1dp 模糊去掉观感几乎无差）、lens 减半保留边缘折射、高光/tint 不变，
     // 不回毛玻璃白雾。强档数量少不降级。
     val glassContext = LocalContext.current
-    val degradedWeak = !strongRefraction && GlassPerfTier.isDegraded(glassContext)
+    // Android 12 以下没有 RenderEffect blur（API 31 起），lens 折射在
+    // 低版本上也无可靠实现：弱档卡片在 API<31 直接降级（见下方兜底），
+    // 强档数量少保留采样但不跑 blur/vibrancy。
+    val belowBlurApi = android.os.Build.VERSION.SDK_INT < 31
+    val degradedWeak = !strongRefraction &&
+        (belowBlurApi || GlassPerfTier.isDegraded(glassContext))
     // 键盘弹出/收起动画期间逐帧位移：每张玻璃卡都重跑 blur+lens 着色器
     // 采样，是全局液态玻璃点输入框卡顿主因。只读动画起止布尔（derivedStateOf
     // 仅在动画开始/结束翻转，不随 inset 逐帧重组），动画期间暂停折射
@@ -139,14 +152,16 @@ fun Modifier.liquidGlassSurface(
         else Color.Black.copy(alpha = effectiveTintAlpha * alphaScale)
     // alphaScale 是导航透明度：必须作用于整个折射面，只乘 tint 时采样层仍不透明、滑块像没用。
     // graphicsLayer 会连内容一起淡，钳下限保图标/文字可读。
-    val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.65f, 1f) } else Modifier
+    // 导航透明度滑杆范围 0.4~1：此前钳下限 0.65，滑杆后半程无效。
+    // 只钳到滑杆本身的下限 0.4，整段行程都有效。
+    val surfaceAlpha = if (alphaScale < 1f) Modifier.graphicsLayer { alpha = alphaScale.coerceIn(0.4f, 1f) } else Modifier
     // Kyant lens 只支持 CornerBasedShape，非此类 shape 传入会在绘制期抛
     // UnsupportedOperationException（rc.9 抽屉 RectangleShape 真机崩溃）。
     // RectangleShape 归一为 0 圆角（轮廓不变、保留 lens）；其他非
     // CornerBasedShape（如 GenericShape）保留原轮廓、降级为无 lens。
     val lensSupported = shape is CornerBasedShape || shape == RectangleShape
     val backdropShape = if (shape == RectangleShape) RoundedCornerShape(0.dp) else shape
-    return if (backdrop != null) {
+    return if (backdrop != null && !degradedWeak) {
         this.then(surfaceAlpha).then(
         // 卡片/轨道类同样真折射：此前弱档只 blur(6dp) 无 lens，叠高 tint
         // 就是白毛玻璃（rc.8 首页/对话/设置卡片）；现照 Kyant0 卡片配方
@@ -159,12 +174,12 @@ fun Modifier.liquidGlassSurface(
                 // 滚动时逐卡跑 blur+lens 着色器采样静态背景层，是卡顿主因。
                 // 弱档（卡片）blur 2dp->1dp、lens 10/20->8/16dp，边缘折射与
                 // 高光保留不回毛玻璃；强档（滑块/水滴/主按钮）保持原配方。
-                if (!imeAnimating && !degradedWeak) {
+                if (!imeAnimating && !belowBlurApi) {
                     vibrancy()
                     blur((if (strongRefraction) 2f else 1f).dp.toPx())
                 }
                 if (lensSupported && !imeAnimating) {
-                    val lensFactor = if (degradedWeak) 0.5f else 1f
+                    val lensFactor = if (belowBlurApi) 0.5f else 1f
                     lens(
                         (if (strongRefraction) 12f else 8f).dp.toPx() * lensScale * lensFactor,
                         (if (strongRefraction) 24f else 16f).dp.toPx() * lensScale * lensFactor
@@ -237,8 +252,10 @@ fun Modifier.globalCardSurface(
                 else MaterialTheme.colorScheme.surfaceContainer).copy(
                     // 卡片透明度滑块在 MIUI 下此前完全不生效；钳 0.88 下限
                     // 保纯色面可读，只让滑块低档时微微透出页面底。
-                    alpha = (0.88f + 0.12f *
-                        com.hulicode.core.theme.LocalCardAlpha.current).coerceIn(0.88f, 1f)
+                    // 卡片透明度滑杆在 MIUI 下也要整段有效：此前
+                    // 0.88+0.12*alpha 只在 0.92~1 间动，几乎看不出。
+                    alpha = (0.70f + 0.30f *
+                        com.hulicode.core.theme.LocalCardAlpha.current).coerceIn(0.70f, 1f)
                 )
             )
         glass -> liquidGlassSurface(
@@ -325,4 +342,29 @@ fun GlobalPrimaryButton(
             content = content
         )
     }
+}
+
+/**
+ * 当前组合是否在独立弹层窗口（Dialog/BottomSheet 的 DialogWindowProvider，
+ * 或 Popup 的 WindowManager 布局参数）。主窗口内容两者皆无。
+ * 与 SecureOverlayWindowEffect 同一识别口径。
+ */
+private fun isOverlayWindow(view: android.view.View): Boolean {
+    var parent: android.view.ViewParent? = view.parent
+    while (parent != null) {
+        if (parent is androidx.compose.ui.window.DialogWindowProvider) return true
+        parent = parent.parent
+    }
+    var current: android.view.View? = view
+    while (current != null) {
+        if (current.layoutParams is android.view.WindowManager.LayoutParams) return true
+        current = current.parent as? android.view.View
+    }
+    return false
+}
+
+/** 弹层内容显式清理 Backdrop 的包装：菜单/弹窗入口统一用它包内容。 */
+@Composable
+fun OverlayGlassContent(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalGlassBackdrop provides null) { content() }
 }

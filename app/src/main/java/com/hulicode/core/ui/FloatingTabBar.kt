@@ -52,6 +52,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -125,10 +127,14 @@ private fun StyledFloatingTabBar(
         },
         label = "subtab-thumb"
     )
+    // RTL 镜像：Row 右起排，offset/拖动 x 左起算，逻辑序号需镜像换算
+    // （与 SegmentedTabs 同口径），否则滑块停对面段、拖动反向。
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     fun handleDrag(positionX: Float, trackWidthPx: Int) {
         if (items.size <= 1 || trackWidthPx <= 0) return
-        val fraction = (positionX / (trackWidthPx.toFloat() / items.size) - 0.5f)
+        val visualFraction = (positionX / (trackWidthPx.toFloat() / items.size) - 0.5f)
             .coerceIn(0f, items.lastIndex.toFloat())
+        val fraction = if (isRtl) items.lastIndex - visualFraction else visualFraction
         dragFraction = fraction
         val target = fraction.roundToInt().coerceIn(0, items.lastIndex)
         if (target != latestSelected) latestOnSelect(target)
@@ -176,7 +182,7 @@ private fun StyledFloatingTabBar(
             if (items.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .offset(x = itemWidth * thumbFraction)
+                        .offset(x = itemWidth * if (isRtl) (items.lastIndex - thumbFraction) else thumbFraction)
                         .width(itemWidth)
                         .fillMaxHeight()
                         .graphicsLayer {
