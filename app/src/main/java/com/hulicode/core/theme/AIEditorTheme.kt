@@ -242,8 +242,13 @@ fun AIEditorTheme(
     // RGB 保留，luminance 深浅判定不受 alpha 影响。
     // 互斥兜底：存储层已保证二选一，主题包等异常双开时 MIUI 优先，玻璃不生效。
     val effectiveGlass = liquidGlassGlobal && !miuiGlobal
-    // MIUI 纯色面不吃自定义背景透明与卡片透明度，否则白卡透字、边缘成线。
-    val pageTransparent = !miuiGlobal && (effectiveGlass || hasCustomBackground)
+    // MIUI 卡面保持纯色（下方 a/cardA 恒 1），但页面底不能跟着不透明：
+    // 此前 miuiGlobal 直接关掉 pageTransparent，background/pageBackground
+    // 刷成 #F7F7F7/黑实心，盖住内容之后的自定义背景图层，设置页等
+    // 用 settingsPageBackground 的页面背景图整页消失。有自定义背景图时
+    // 页面底透明、卡片间隙露出背景图，纯色卡面保可读、不透字；
+    // 无背景图时仍是 miuix 灰底/黑底。
+    val pageTransparent = effectiveGlass || hasCustomBackground
     val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent, miuiGlobal, darkTheme) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
         // 此前 0.55 白面叠水印背景就是整页白雾；与卡片透明度取更透一档。
