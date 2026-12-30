@@ -7,13 +7,16 @@ package com.hulicode.feature.editor.domain
 enum class MediaFileKind { IMAGE, VIDEO, AUDIO, PDF }
 
 private val IMAGE_EXTENSIONS = setOf(
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "avif"
+    "png", "jpg", "jpeg", "jfif", "jpe", "gif", "webp", "bmp", "ico",
+    "heic", "heif", "avif", "tif", "tiff"
 )
 private val VIDEO_EXTENSIONS = setOf(
-    "mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "3gpp", "ts", "mpg", "mpeg"
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "3gp", "3gpp", "3g2",
+    "ts", "mts", "m2ts", "mpg", "mpeg", "flv", "ogv", "wmv"
 )
 private val AUDIO_EXTENSIONS = setOf(
-    "mp3", "wav", "wave", "flac", "aac", "ogg", "oga", "opus", "m4a", "amr", "mid", "midi"
+    "mp3", "wav", "wave", "flac", "aac", "ogg", "oga", "opus", "m4a",
+    "m4b", "amr", "mid", "midi", "aif", "aiff", "wma"
 )
 
 /** 按扩展名识别；SVG 是文本，仍进编辑器编辑，不算图片预览。 */
@@ -80,4 +83,42 @@ fun mediaKindForMagic(bytes: ByteArray): MediaFileKind? {
 fun detectMediaKind(path: String, head: ByteArray?): MediaFileKind? {
     val byMagic = head?.let(::mediaKindForMagic)
     return byMagic ?: mediaKindForPath(path)
+}
+
+/**
+ * 按文件头魔数识别真实 MIME：扩展名与内容不符时外部应用按扩展名
+ * MIME 打不开，分享/打开前优先用真实类型。识别不出返回 null。
+ */
+fun mediaMimeTypeForMagic(bytes: ByteArray): String? {
+    fun asciiAt(offset: Int, text: String): Boolean =
+        bytes.size >= offset + text.length &&
+            text.indices.all { bytes[offset + it].toInt().toChar() == text[it] }
+    fun startsWith(vararg values: Int): Boolean =
+        bytes.size >= values.size && values.indices.all { bytes[it].toInt() and 0xFF == values[it] }
+    return when {
+        asciiAt(0, "%PDF-") -> "application/pdf"
+        startsWith(0x89, 0x50, 0x4E, 0x47) -> "image/png"
+        startsWith(0xFF, 0xD8, 0xFF) -> "image/jpeg"
+        asciiAt(0, "GIF8") -> "image/gif"
+        asciiAt(0, "BM") -> "image/bmp"
+        startsWith(0x00, 0x00, 0x01, 0x00) -> "image/x-icon"
+        asciiAt(0, "RIFF") && asciiAt(8, "WEBP") -> "image/webp"
+        asciiAt(0, "RIFF") && asciiAt(8, "WAVE") -> "audio/wav"
+        asciiAt(0, "RIFF") && asciiAt(8, "AVI ") -> "video/x-msvideo"
+        asciiAt(4, "ftyp") -> when {
+            asciiAt(8, "M4A") || asciiAt(8, "M4B") -> "audio/mp4"
+            asciiAt(8, "heic") || asciiAt(8, "heix") || asciiAt(8, "hevc") -> "image/heic"
+            asciiAt(8, "mif1") -> "image/heif"
+            asciiAt(8, "avif") -> "image/avif"
+            asciiAt(8, "qt  ") -> "video/quicktime"
+            else -> "video/mp4"
+        }
+        startsWith(0x1A, 0x45, 0xDF, 0xA3) -> "video/x-matroska"
+        asciiAt(0, "ID3") || startsWith(0xFF, 0xFB) -> "audio/mpeg"
+        asciiAt(0, "fLaC") -> "audio/flac"
+        asciiAt(0, "OggS") -> "audio/ogg"
+        asciiAt(0, "#!AMR") -> "audio/amr"
+        asciiAt(0, "MThd") -> "audio/midi"
+        else -> null
+    }
 }

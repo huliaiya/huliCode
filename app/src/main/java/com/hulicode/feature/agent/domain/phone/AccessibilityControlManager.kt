@@ -141,9 +141,14 @@ class AccessibilityControlManager @Inject constructor(
      * 重新检测状态并更新 [status]/[enabled]；检测到掉线（曾经开启、现在开关已关）
      * 且不在提醒冷却期内时，发一次恢复通知。开机/更新后由广播接收器调用同一入口。
      */
+    @Volatile private var lastOwnerRegistered: Boolean? = null
+    @Volatile private var lastKeeperCheckAtMs = 0L
+    @Volatile private var lastRefreshState: AccessibilityState? = null
+
     fun refresh() {
         val enabledInSettings = isServiceEnabled()
-        if (enabledInSettings) {
+        // was_enabled 只在变化时写：此前每次 refresh 都写 prefs。
+        if (enabledInSettings && !prefs.getBoolean(KEY_WAS_ENABLED, false)) {
             prefs.edit().putBoolean(KEY_WAS_ENABLED, true).apply()
         }
         val wasEnabledBefore = prefs.getBoolean(KEY_WAS_ENABLED, false)
@@ -159,27 +164,36 @@ class AccessibilityControlManager @Inject constructor(
             lastConnectedAtMs = prefs.getLong(KEY_LAST_CONNECTED_AT, 0L)
         )
         _enabled.value = state != AccessibilityState.DISABLED
-        if (state != AccessibilityState.DISABLED) {
-            // 开关已开（含待重绑）就保活：进程活着系统重绑才快，
-            // 退后台也不易被厂商清理。后台启动前台服务被拒时静默，
-            // 下次前台/连接时再登记。
-            TerminalKeepaliveService.startSession(
-                context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
-            )
-        } else {
-            // 开关已关：摘除保活 owner。此前 refresh 只登记不摘除，
-            // detach 未触发（设置里关开关、系统解绑无回调）时前台
-            // 服务常驻、划掉任务仍保留。
-            TerminalKeepaliveService.stopSession(
-                context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
-            )
+        // 保活 owner 只在状态迁移时登记/摘除：此前每次 refresh 都
+        // start/stop，与 keeper 回调互相触发时反复抖动前台服务。
+        val wantOwner = state != AccessibilityState.DISABLED
+        if (lastOwnerRegistered != wantOwner) {
+            lastOwnerRegistered = wantOwner
+            if (wantOwner) {
+                TerminalKeepaliveService.startSession(
+                    context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
+                )
+            } else {
+                TerminalKeepaliveService.stopSession(
+                    context, TerminalKeepaliveService.OWNER_ACCESSIBILITY
+                )
+            }
         }
         _autoRestoreEnabled.value = keeper.autoRestoreEnabled
         _writeSecureGranted.value = keeper.writeSecureSettingsGranted()
         // 自动恢复检查：启动/前台/状态变化/开机更新广播都汇入 refresh，
         // 名单被摘写回、在名单未绑定宽限后摘除重加；未授权/开关关时
         // Keeper 内部直接 NONE，掉线仍走下方通知引导手动开启。
-        if (state != AccessibilityState.CONNECTED) keeper.checkAsync("状态刷新")
+        // 状态变化立即查；状态未变 5 秒内不重复触发，防 refresh 与
+        // keeper 回调循环互相唤醒。
+        val nowMs = System.currentTimeMillis()
+        if (state != AccessibilityState.CONNECTED &&
+            (state != lastRefreshState || nowMs - lastKeeperCheckAtMs >= 5_000L)
+        ) {
+            lastKeeperCheckAtMs = nowMs
+            keeper.checkAsync("状态刷新")
+        }
+        lastRefreshState = state
         if (dropped && !_writeSecureGranted.value) maybeNotifyDropped()
     }
 

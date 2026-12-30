@@ -30,11 +30,16 @@ object KeeperPlan {
         granted: Boolean,
         inEnabledList: Boolean,
         serviceConnected: Boolean,
-        rebindGraceElapsed: Boolean
+        rebindGraceElapsed: Boolean,
+        manualOffSuspected: Boolean = false
     ): KeeperAction = when {
         !featureEnabled || !autoRestoreEnabled -> KeeperAction.NONE
         !granted -> KeeperAction.NONE
         serviceConnected -> KeeperAction.NONE
+        // 疑似用户在系统设置手动关闭：不再自动加回（REBIND 不受影响，
+        // 名单里有自己说明用户没关）。用户在应用内重开自动恢复或
+        // 在系统设置重新开启后标志清除。
+        !inEnabledList && manualOffSuspected -> KeeperAction.NONE
         !inEnabledList -> KeeperAction.ADD
         // 名单里有自己但未绑定：等系统自绑宽限期过了再摘除重加，
         // 避免刚开机/刚写回就反复摘加。
@@ -104,6 +109,10 @@ class A11yKeeper(
     @Volatile private var notConnectedSinceMs = 0L
     @Volatile private var periodicScheduled = false
     @Volatile private var observerRegistered = false
+    /** 本进程内服务曾连接过：此后被实时摘除名单疑似手动关闭。 */
+    @Volatile private var everConnectedThisProcess = false
+    /** REBIND 摘除窗口：自己摘的不能误判手动关闭。 */
+    @Volatile private var rebindInProgress = false
 
     val autoRestoreEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_RESTORE, true)
@@ -118,6 +127,8 @@ class A11yKeeper(
             }
             FileLogger.i(TAG, "自动恢复无障碍已在应用内关闭，停止一切写回")
         } else {
+            // 用户在应用内重新打开自动恢复：清除手动关闭嫌疑，恢复写回。
+            prefs.edit().putBoolean(KEY_MANUAL_OFF, false).apply()
             checkAsync("开关开启")
         }
     }
@@ -128,9 +139,10 @@ class A11yKeeper(
 
     /** 注册名单变化监听（幂等）：系统里单独关掉无障碍也能触发恢复。 */
     fun ensureObserver() {
-        if (observerRegistered) return
-        observerRegistered = true
-        runCatching {
+        synchronized(lock) {
+            if (observerRegistered) return
+            // 注册成功才置位：此前先置位，注册失败永不重试。
+            val ok = runCatching {
             val thread = HandlerThread("a11y-keeper-observer").apply { start() }
             val observer = object : ContentObserver(Handler(thread.looper)) {
                 override fun onChange(selfChange: Boolean) {
@@ -146,7 +158,9 @@ class A11yKeeper(
                 Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED),
                 false, observer
             )
-        }.onFailure { FileLogger.w(TAG, "名单监听注册失败: ${it.message}") }
+            }.onFailure { FileLogger.w(TAG, "名单监听注册失败: ${it.message}") }
+            observerRegistered = ok.isSuccess
+        }
     }
 
     fun checkAsync(reason: String, delayMs: Long = 0L) {
@@ -157,6 +171,11 @@ class A11yKeeper(
 
     /** 服务稳定连接 60 秒后清零退避。 */
     fun onConnected() {
+        everConnectedThisProcess = true
+        rebindInProgress = false
+        if (prefs.getBoolean(KEY_MANUAL_OFF, false)) {
+            prefs.edit().putBoolean(KEY_MANUAL_OFF, false).apply()
+        }
         notConnectedSinceMs = 0L
         runCatching {
             executor.schedule({
@@ -186,13 +205,31 @@ class A11yKeeper(
         synchronized(lock) {
             // 锁内复查开关/授权/连接，防与用户关闭开关竞态。
             if (isServiceConnected()) return
+            val inList = KeeperPlan.contains(readEnabledList(), me())
+            if (inList && prefs.getBoolean(KEY_MANUAL_OFF, false)) {
+                // 名单里重新出现自己：用户已在系统设置重新开启。
+                prefs.edit().putBoolean(KEY_MANUAL_OFF, false).apply()
+            }
+            if (!inList && everConnectedThisProcess && !rebindInProgress &&
+                wasEnabledBefore() && autoRestoreEnabled &&
+                !prefs.getBoolean(KEY_MANUAL_OFF, false)
+            ) {
+                // 服务在本进程存活期间被实时摘除名单：大概率用户在
+                // 系统设置手动关闭。此前 was_enabled 永不清除，手动
+                // 关掉立刻被写回，用户根本关不掉。置持久化嫌疑标志
+                // 抑制 ADD（重启后也不自动加回）；代价是厂商在本进程
+                // 存活时实时摘除同样被抑制，需用户重开一次开关恢复。
+                prefs.edit().putBoolean(KEY_MANUAL_OFF, true).apply()
+                FileLogger.i(TAG, "无障碍疑似被手动关闭，停止自动加回（应用内重开自动恢复可恢复）")
+            }
             val action = KeeperPlan.next(
                 featureEnabled = wasEnabledBefore(),
                 autoRestoreEnabled = autoRestoreEnabled,
                 granted = writeSecureSettingsGranted(),
-                inEnabledList = KeeperPlan.contains(readEnabledList(), me()),
+                inEnabledList = inList,
                 serviceConnected = false,
-                rebindGraceElapsed = now - notConnectedSinceMs >= REBIND_GRACE_MS
+                rebindGraceElapsed = now - notConnectedSinceMs >= REBIND_GRACE_MS,
+                manualOffSuspected = prefs.getBoolean(KEY_MANUAL_OFF, false)
             )
             if (action == KeeperAction.NONE) {
                 schedulePeriodicIfNeeded()
@@ -206,11 +243,16 @@ class A11yKeeper(
             when (action) {
                 KeeperAction.ADD -> {
                     // 写前锁内重读最新名单再合并，不覆盖刚发生的变化。
-                    writeEnabledList(KeeperPlan.withMe(readEnabledList(), me()), enable = true)
+                    val ok = writeEnabledList(KeeperPlan.withMe(readEnabledList(), me()), enable = true)
                     recordAttempt(now)
-                    FileLogger.i(TAG, "无障碍被摘掉已合并写回名单（$reason）")
+                    if (ok) {
+                        FileLogger.i(TAG, "无障碍被摘掉已合并写回名单（$reason）")
+                    } else {
+                        FileLogger.w(TAG, "无障碍名单写回失败，退避后重试（$reason）")
+                    }
                 }
                 KeeperAction.REBIND -> {
+                    rebindInProgress = true
                     writeEnabledList(KeeperPlan.withoutMe(readEnabledList(), me()), enable = false)
                     recordAttempt(now)
                     FileLogger.i(TAG, "无障碍在名单未绑定，摘除后重加（$reason）")
@@ -226,6 +268,7 @@ class A11yKeeper(
     /** REBIND 第二步：执行前再次核对开关/授权，用户中途关闭绝不加回。 */
     private fun reAddAfterRebind() {
         synchronized(lock) {
+            rebindInProgress = false
             if (isServiceConnected()) return
             if (!wasEnabledBefore() || !autoRestoreEnabled || !writeSecureSettingsGranted()) {
                 FileLogger.i(TAG, "重加前开关/授权已变化，放弃加回")
@@ -238,18 +281,25 @@ class A11yKeeper(
         schedulePeriodicIfNeeded()
     }
 
-    /** 未连接且可恢复时 2 秒周期复查；连接/关闭/未授权后自然停。 */
+    /** 未连接且可恢复时周期复查；退避期按退避间隔睡，不再固定 2 秒空转。 */
     private fun schedulePeriodicIfNeeded() {
         if (periodicScheduled) return
         if (isServiceConnected() || !wasEnabledBefore() || !autoRestoreEnabled ||
             !writeSecureSettingsGranted()
         ) return
         periodicScheduled = true
+        val backoff = KeeperPlan.backoffMs(consecutiveFailures)
+        val elapsed = if (lastAttemptAtMs > 0L) {
+            System.currentTimeMillis() - lastAttemptAtMs
+        } else {
+            Long.MAX_VALUE
+        }
+        val delayMs = maxOf(PERIODIC_MS, backoff - elapsed)
         runCatching {
             executor.schedule({
                 periodicScheduled = false
                 runCatching { check("周期复查") }
-            }, PERIODIC_MS, TimeUnit.MILLISECONDS)
+            }, delayMs, TimeUnit.MILLISECONDS)
         }.onFailure { periodicScheduled = false }
     }
 
@@ -267,7 +317,7 @@ class A11yKeeper(
         )
     }.getOrNull()
 
-    private fun writeEnabledList(list: String, enable: Boolean) {
+    private fun writeEnabledList(list: String, enable: Boolean): Boolean =
         runCatching {
             val resolver = context.contentResolver
             Settings.Secure.putString(
@@ -276,12 +326,12 @@ class A11yKeeper(
             if (enable) {
                 Settings.Secure.putInt(resolver, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
             }
-        }.onFailure { FileLogger.w(TAG, "写回无障碍名单失败: ${it.message}") }
-    }
+        }.onFailure { FileLogger.w(TAG, "写回无障碍名单失败: ${it.message}") }.isSuccess
 
     private companion object {
         const val TAG = "A11yKeeper"
         const val KEY_AUTO_RESTORE = "auto_restore_enabled"
+        const val KEY_MANUAL_OFF = "manual_off_suspected"
         const val REBIND_GRACE_MS = 10_000L
         const val REBIND_DELAY_MS = 1_000L
         const val PERIODIC_MS = 2_000L

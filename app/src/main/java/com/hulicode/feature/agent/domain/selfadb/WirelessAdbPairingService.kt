@@ -39,6 +39,10 @@ class WirelessAdbPairingService : Service() {
     @Volatile
     private var pairingPort: Int? = null
 
+    /** 防重复 start 多开 mDNS 发现、防重复 submit 并发配对。 */
+    private val discovering = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val submitting = java.util.concurrent.atomic.AtomicBoolean(false)
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -65,10 +69,15 @@ class WirelessAdbPairingService : Service() {
     private fun startPairing() {
         createChannel()
         startForegroundCompat(buildNotification(searching = true))
+        if (!discovering.compareAndSet(false, true)) return
         scope.launch {
-            val port = selfAdbManager.discoverPairingPort()
-            pairingPort = port
-            notify(buildNotification(searching = port == null))
+            try {
+                val port = selfAdbManager.discoverPairingPort()
+                pairingPort = port
+                notify(buildNotification(searching = port == null))
+            } finally {
+                discovering.set(false)
+            }
         }
     }
 
@@ -77,7 +86,9 @@ class WirelessAdbPairingService : Service() {
             notify(buildNotification(searching = pairingPort == null, error = true))
             return
         }
+        if (!submitting.compareAndSet(false, true)) return
         scope.launch {
+          try {
             // 配对端口可能还没发现完，等发现结果（弹窗打开期间才有服务）。
             val port = pairingPort ?: selfAdbManager.discoverPairingPort(30_000L)
             if (port == null) {
@@ -105,6 +116,9 @@ class WirelessAdbPairingService : Service() {
                 )
             }
             stopSelf()
+          } finally {
+            submitting.set(false)
+          }
         }
     }
 

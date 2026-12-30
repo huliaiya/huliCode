@@ -16,6 +16,9 @@ object TombstoneParser {
 
     /** 渲染文本长度上限，避免超大 tombstone 撑爆按天日志。 */
     private const val MAX_CHARS = 200_000
+    private const val MAX_THREADS = 256
+    private const val MAX_STORED_FRAMES = 512
+    private const val MAX_STRING_BYTES = 8_192
 
     /** 解析并渲染；格式不符或截断时返回 null。 */
     fun parse(bytes: ByteArray): String? = runCatching { Parser(bytes).render() }.getOrNull()
@@ -27,20 +30,23 @@ object TombstoneParser {
         private fun readVarint(): Long {
             var shift = 0
             var result = 0L
-            while (true) {
+            // varint 最多 10 字节（64 位）；此前 shift 检查在自增后，
+            // 第 11 字节 shl 70 会被掩码成 shl 6 静默错位。
+            for (i in 0 until 10) {
                 if (pos >= end) throw IllegalStateException("varint 越界")
                 val b = buf[pos++].toInt() and 0xFF
-                result = result or ((b.toLong() and 0x7F) shl shift)
+                if (shift < 64) result = result or ((b.toLong() and 0x7F) shl shift)
                 if (b and 0x80 == 0) return result
                 shift += 7
-                if (shift > 63) throw IllegalStateException("varint 过长")
             }
+            throw IllegalStateException("varint 过长")
         }
 
         private fun readLen(): Int {
-            val n = readVarint().toInt()
-            if (n < 0 || pos + n > end) throw IllegalStateException("length-delimited 越界")
-            return n
+            val n = readVarint()
+            // 用 Long 比较防 pos+n 整数溢出绕过越界检查。
+            if (n < 0 || n > (end - pos).toLong()) throw IllegalStateException("length-delimited 越界")
+            return n.toInt()
         }
 
         private fun skip(wire: Int) {
@@ -61,9 +67,11 @@ object TombstoneParser {
 
         private fun readString(): String {
             val n = readLen()
-            val s = String(buf, pos, n, Charsets.UTF_8)
+            // 字符串封顶：异常/恶意数据里超长字符串不整段进内存渲染。
+            val take = minOf(n, MAX_STRING_BYTES)
+            val s = String(buf, pos, take, Charsets.UTF_8)
             pos += n
-            return s
+            return if (take < n) "$s…[截断]" else s
         }
 
         /** 读取一个 length-delimited 子消息（共享底层 buffer，不做拷贝）。 */
@@ -80,15 +88,25 @@ object TombstoneParser {
          */
         private inline fun fields(action: (Parser, Int, Int) -> Boolean) {
             while (!eof()) {
-                val tag = readVarint().toInt()
-                val field = tag ushr 3
-                val wire = tag and 7
+                val tag = readVarint()
+                val field = (tag ushr 3).toInt()
+                val wire = (tag and 7).toInt()
+                if (field < 1) throw IllegalStateException("非法字段号 $field")
                 if (!action(this, field, wire)) skip(wire)
             }
         }
 
         fun render(): String {
-            val t = parseTombstone()
+            // 截断（调用方 4MB 封顶）时尽量渲染已解析部分，而不是
+            // 整体失败回退乱码过滤把线程栈全丢掉。
+            var partial = false
+            val t = Tombstone()
+            try {
+                parseTombstone(t)
+            } catch (e: Exception) {
+                if (t.pid == 0 && t.threads.isEmpty() && t.signal == null) throw e
+                partial = true
+            }
             val sb = StringBuilder()
             sb.append("arch=").append(archName(t.arch))
             if (t.buildFingerprint.isNotEmpty()) sb.append(" fingerprint=").append(t.buildFingerprint)
@@ -128,6 +146,7 @@ object TombstoneParser {
                 }
             }
 
+            if (partial) sb.append("... (tombstone 数据截断，以上为已解析部分)\n")
             if (sb.length > MAX_CHARS) {
                 sb.setLength(MAX_CHARS)
                 sb.append("\n... (渲染文本超限已截断)")
@@ -154,8 +173,7 @@ object TombstoneParser {
             if (fr.buildId.isNotEmpty()) append(" [").append(fr.buildId).append(']')
         }
 
-        private fun parseTombstone(): Tombstone {
-            val t = Tombstone()
+        private fun parseTombstone(t: Tombstone) {
             fields { r, f, w ->
                 when (f) {
                     1 -> if (w == 0) { t.arch = r.readVarint().toInt(); true } else false
@@ -165,16 +183,15 @@ object TombstoneParser {
                     6 -> if (w == 0) { t.tid = r.readVarint().toInt(); true } else false
                     7 -> if (w == 0) { t.uid = r.readVarint().toInt(); true } else false
                     8 -> if (w == 2) { t.selinuxLabel = r.readString(); true } else false
-                    9 -> if (w == 2) { t.commandLine += r.readString(); true } else false
+                    9 -> if (w == 2) { val v = r.readString(); if (t.commandLine.size < 32) t.commandLine += v; true } else false
                     10 -> if (w == 2) { t.signal = parseSignal(r.sub()); true } else false
                     14 -> if (w == 2) { t.abortMessage = r.readString(); true } else false
-                    15 -> if (w == 2) { parseCause(r.sub())?.let { t.causes += it }; true } else false
+                    15 -> if (w == 2) { parseCause(r.sub())?.let { if (t.causes.size < 32) t.causes += it }; true } else false
                     16 -> if (w == 2) { parseThreadEntry(r.sub(), t.threads); true } else false
                     20 -> if (w == 0) { t.processUptime = r.readVarint().toInt(); true } else false
                     else -> false
                 }
             }
-            return t
         }
 
         /** `map<uint32, Thread> threads`：entry 是 { 1: key(uint32), 2: value(Thread) }。 */
@@ -188,7 +205,7 @@ object TombstoneParser {
                     else -> false
                 }
             }
-            if (value != null) out[key] = value!!
+            if (value != null && out.size < MAX_THREADS) out[key] = value!!
         }
 
         private fun parseThread(p: Parser): ThreadInfo {
@@ -197,7 +214,11 @@ object TombstoneParser {
                 when (f) {
                     1 -> if (w == 0) { th.id = r.readVarint().toInt(); true } else false
                     2 -> if (w == 2) { th.name = r.readString(); true } else false
-                    4 -> if (w == 2) { th.backtrace += parseFrame(r.sub()); true } else false
+                    4 -> if (w == 2) {
+                        val fr = parseFrame(r.sub())
+                        if (th.backtrace.size < MAX_STORED_FRAMES) th.backtrace += fr
+                        true
+                    } else false
                     else -> false
                 }
             }
@@ -229,8 +250,12 @@ object TombstoneParser {
                     2 -> if (w == 2) { s.name = r.readString(); true } else false
                     3 -> if (w == 0) { s.code = r.readVarint().toInt(); true } else false
                     4 -> if (w == 2) { s.codeName = r.readString(); true } else false
-                    8 -> if (w == 0) { s.hasFaultAddress = r.readVarint() != 0L; true } else false
-                    9 -> if (w == 0) { s.faultAddress = r.readVarint(); true } else false
+                    // tombstone.proto Signal: 5=has_fault_address,
+                    // 6=fault_address, 7=has_sender, 8=sender_uid,
+                    // 9=sender_pid。此前误读 8/9，把发送者 uid/pid
+                    // 当 fault_addr 渲染。
+                    5 -> if (w == 0) { s.hasFaultAddress = r.readVarint() != 0L; true } else false
+                    6 -> if (w == 0) { s.faultAddress = r.readVarint(); true } else false
                     else -> false
                 }
             }

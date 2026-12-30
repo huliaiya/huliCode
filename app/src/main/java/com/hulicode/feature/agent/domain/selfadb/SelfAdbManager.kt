@@ -36,6 +36,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
@@ -95,6 +98,13 @@ class SelfAdbManager @Inject constructor(
     @Volatile
     private var connectionManager: ConnectionManager? = null
 
+    /**
+     * 操作互斥：pair/connect/reset 共用同一 ConnectionManager 与状态，
+     * 此前无互斥，并发调用会互相 disconnect/改状态。忙时直接拒绝
+     * （返回 false），不排队执行过期意图。
+     */
+    private val operationMutex = Mutex()
+
     private fun initialState(): SelfAdbState = when {
         Build.VERSION.SDK_INT < Build.VERSION_CODES.R ->
             SelfAdbState(SelfAdbStatus.UNSUPPORTED)
@@ -108,6 +118,7 @@ class SelfAdbManager @Inject constructor(
     /** 启动前台配对服务（mDNS 搜索 + 通知栏输入配对码）。 */
     fun startPairing() {
         if (!isSupported) return
+        if (_state.value.status == SelfAdbStatus.PAIRING) return
         _state.value = SelfAdbState(SelfAdbStatus.PAIRING)
         val intent = Intent(context, WirelessAdbPairingService::class.java)
             .setAction(WirelessAdbPairingService.ACTION_START)
@@ -132,7 +143,16 @@ class SelfAdbManager @Inject constructor(
      * 用配对码与本机 adbd 配对。host 固定回环，只连自己；
      * port 为 mDNS 发现或用户手动填写的配对端口。
      */
-    suspend fun pair(port: Int, code: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pair(port: Int, code: String): Boolean {
+        if (!operationMutex.tryLock()) return false
+        try {
+            return pairLocked(port, code)
+        } finally {
+            operationMutex.unlock()
+        }
+    }
+
+    private suspend fun pairLocked(port: Int, code: String): Boolean = withContext(Dispatchers.IO) {
         if (!isSupported || port !in 1..65535 || !code.matches(Regex("\\d{6}"))) {
             _state.value = SelfAdbState(SelfAdbStatus.FAILED, "配对端口或配对码无效")
             return@withContext false
@@ -189,7 +209,17 @@ class SelfAdbManager @Inject constructor(
             }
             try {
                 mdns.start()
-                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+                // 分段等待响应协程取消：此前 latch.await 一等最长 60 秒，
+                // 服务销毁/流程取消也停不下来。
+                var remaining = timeoutMs
+                while (remaining > 0L) {
+                    currentCoroutineContext().ensureActive()
+                    val step = minOf(remaining, 200L)
+                    if (latch.await(step, TimeUnit.MILLISECONDS)) break
+                    remaining -= step
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: Exception) {
                 // 发现失败按未找到处理，界面给手动兜底。
             } finally {
@@ -229,7 +259,16 @@ class SelfAdbManager @Inject constructor(
      * 校验不通过立即断开不执行写命令。成功与否以调用方
      * checkSelfPermission 复核为准。
      */
-    suspend fun connectAndGrantWriteSecureSettings(): Boolean =
+    suspend fun connectAndGrantWriteSecureSettings(): Boolean {
+        if (!operationMutex.tryLock()) return false
+        try {
+            return connectAndGrantLocked()
+        } finally {
+            operationMutex.unlock()
+        }
+    }
+
+    private suspend fun connectAndGrantLocked(): Boolean =
         withContext(Dispatchers.IO) {
             if (!isSupported || !isPaired) return@withContext false
             val manager = runCatching { manager() }.getOrElse {
@@ -297,20 +336,38 @@ class SelfAdbManager @Inject constructor(
                 return@withContext false
             }
             _state.value = SelfAdbState(SelfAdbStatus.CONNECTED)
-            shell(
+            val grantOutput = shell(
                 manager,
                 "pm grant ${context.packageName} " +
                     "android.permission.WRITE_SECURE_SETTINGS"
             )
+            // pm grant 校验：输出含异常或权限实际未授予都算失败，
+            // 此前忽略输出无条件 return true，界面误报已授权。
+            val granted = context.checkSelfPermission(
+                android.Manifest.permission.WRITE_SECURE_SETTINGS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val outputFailed = grantOutput.contains("Exception", ignoreCase = true) ||
+                grantOutput.contains("Error", ignoreCase = true) ||
+                grantOutput.contains("not allowed", ignoreCase = true)
+            if (!granted || outputFailed) {
+                _state.value = SelfAdbState(
+                    SelfAdbStatus.FAILED,
+                    "授权未生效：${grantOutput.trim().ifBlank { "pm grant 无输出且权限未授予" }}"
+                )
+                return@withContext false
+            }
             true
         }
 
     /** 执行一条白名单 shell 命令并读完输出（上限截断、防卡死）。 */
     private suspend fun shell(manager: ConnectionManager, command: String): String {
+        // 超时要关 stream 打断阻塞 read：withTimeoutOrNull 取消不了
+        // 阻塞 IO，此前超时后读线程与 stream 一直挂着。
+        val streamRef = java.util.concurrent.atomic.AtomicReference<java.io.Closeable?>(null)
         val output = withTimeoutOrNull(SHELL_TIMEOUT_MS) {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    manager.openStream("shell:$command").use { stream ->
+                    manager.openStream("shell:$command").also { streamRef.set(it) }.use { stream ->
                         val buffer = ByteArray(4096)
                         val builder = StringBuilder()
                         val input = stream.openInputStream()
@@ -324,11 +381,23 @@ class SelfAdbManager @Inject constructor(
                 }.getOrDefault("")
             }
         }
+        if (output == null) runCatching { streamRef.get()?.close() }
         return output.orEmpty()
     }
 
     /** 重置配对：删本地密钥与配对标记，下次需重新配对。 */
     fun resetPairing() {
+        // 与进行中的 pair/connect 互斥：忙时拒绝，避免删密钥时
+        // 另一协程正拿旧 manager 操作。
+        if (!operationMutex.tryLock()) return
+        try {
+            resetPairingLocked()
+        } finally {
+            operationMutex.unlock()
+        }
+    }
+
+    private fun resetPairingLocked() {
         runCatching { connectionManager?.disconnect() }
         connectionManager = null
         runCatching { keyFile().delete() }
