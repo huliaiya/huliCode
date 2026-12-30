@@ -13,8 +13,13 @@ routes = [
 FREE_PER_MINUTE_LIMIT = "20"
 FREE_DAILY_LIMIT = "1000"
 FREE_GLOBAL_DAILY_LIMIT = "20000"
+# 付费透传限流/体上限（0 = 关闭该项；不写则用代码默认值，见 README）。
+PAID_PER_MINUTE_LIMIT = "120"
+PAID_IP_PER_MINUTE_LIMIT = "300"
+PAID_MAX_BODY_BYTES = "33554432"
 
-# 生产绑 D1 做精确限流计数（原子自增、多 isolate 共享）。
+# 生产必须绑 D1 做精确限流计数（原子自增、多 isolate 共享）；
+# 未绑定/故障时免费通道 fail-closed 503，付费透传不受影响（见 README）。
 # 表 free_rate_limit 首次请求自动建。
 [[d1_databases]]
 binding = "FREE_RATE_LIMIT_DB"

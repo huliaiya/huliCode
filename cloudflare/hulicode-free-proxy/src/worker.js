@@ -10,7 +10,10 @@
 //   api-key 非空）：只放行生成与模型类端点白名单（见
 //   isPaidEndpointAllowed），其余 403；白名单内原样透传回源
 //   New API，不注入免费令牌、不锁模型，拉模型返回该 Key 实际
-//   可用的全部模型；凭据真伪与额度由 New API 判定。
+//   可用的全部模型；凭据真伪与额度由 New API 判定。透传另有
+//   按 IP+凭据摘要的每分钟限流与请求体上限（见下），防伪造
+//   凭据借本域名刷上游/撞 Key；计数存储故障时付费只降级到
+//   单 isolate 内存计数，不因免费计数后端故障中断付费透传。
 // - 不带凭据：免费通道，注入环境密钥，只放行免费模型 huli-free
 //   与只读模型列表，其余一律拒绝；并按 IP 限流防刷（见下）。
 //
@@ -19,18 +22,29 @@
 //   每 IP 每日生成额度（默认 1000 次，上海时区日期，与软件侧
 //   口径一致；只计 chat/responses 生成请求，模型列表不占日额度），
 //   全局每日生成上限（默认 20000，env 可配，0=关闭）。超限 429
-//   并带 Retry-After。IP 只以 SHA-256 摘要进计数键，不存原文。
+//   并带 Retry-After。IP 只以现有 secret（FREE_GATEWAY_TOKEN）
+//   做 HMAC 的加盐摘要进计数键，不存原文、无盐摘要可反查 IPv4
+//   的问题也不存在；凭据同理只以 HMAC 摘要进付费计数键。
 // - 计数存储优先级：D1 绑定 FREE_RATE_LIMIT_DB（UPSERT 原子
 //   自增，多 isolate 精确）> KV 绑定 FREE_RATE_LIMIT_KV
-//   （读-改-写非原子、且同键写入有节流，只作尽力而为）>
-//   全局内存 Map（单 isolate 内有效，多 isolate/重启即重置，
-//   仅兜底）。生产应绑 D1，绑定示例见 wrangler.toml 注释与
-//   README；存储故障时回退内存计数，不因计数后端挂掉而放行
-//   无限刷、也不直接拒绝正常用户。
+//   （读-改-写非原子、且同键写入有节流，只作尽力而为）。
+//   免费通道 fail-closed：D1/KV 都未绑定、或绑定故障时免费
+//   请求直接 503（明确文案+Retry-After），绝不降级单 isolate
+//   内存计数稀释限流；/health 与付费透传不受此影响。唯一例外
+//   是显式设 FREE_RATE_LIMIT_ALLOW_MEMORY=1（仅本地开发/测试
+//   的有界降级，生产禁止开启，见 README）。某项限额设 0 是
+//   运维显式关闭该项，不计数也不触发 fail-closed。
 // - 请求体上限 8MB（按 UTF-8 字节计），max_tokens /
 //   max_completion_tokens / max_output_tokens 上限 640000
-//   （免费模型输出上限的产品口径，超限钳到上限），n 钳到 1，
-//   tools/functions 超过 128 个直接 400（截断会悄悄弄丢工具）。
+//   （免费模型输出上限的产品口径，超限钳到上限），n 钳到 1；
+//   这些字段非 number（字符串等）直接 400 不转发，null 视为
+//   未设置并剥离，tools/functions 超过 128 个直接 400
+//   （截断会悄悄弄丢工具）。
+// - 付费透传限流：按 IP+凭据摘要默认 120 次/分钟，另按 IP
+//   （需 FREE_GATEWAY_TOKEN 已配置才有加盐摘要键）默认
+//   300 次/分钟挡轮换凭据撞 Key，env 可配、0=关闭；请求体
+//   上限默认 32MB（声明长度先查，流式转发时实际字节再计数，
+//   超限中止回源并 413）。
 //
 // 查询串一律不转发回源（免费与付费都不带）：上游不需要它，
 // 带上只会给参数走私留口子；凭据也只认请求头，不认 ?key=。
@@ -49,6 +63,9 @@ const MAX_TOOLS = 128;
 const DEFAULT_PER_MINUTE_LIMIT = 20;
 const DEFAULT_DAILY_LIMIT = 1000;
 const DEFAULT_GLOBAL_DAILY_LIMIT = 20000;
+const DEFAULT_PAID_PER_MINUTE_LIMIT = 120;
+const DEFAULT_PAID_IP_PER_MINUTE_LIMIT = 300;
+const DEFAULT_PAID_MAX_BODY_BYTES = 32 * 1024 * 1024;
 
 // 内存兜底计数：key -> { count, expiresAtSec }。只在单个 isolate
 // 内有效，isolate 回收/扩容后计数不共享，所以只是尽力而为。
@@ -68,14 +85,17 @@ export default {
     // 空 Bearer / 空 x-api-key 等视为没带凭据，仍走下面的免费通道。
     // 透传只限生成与模型端点白名单，其余端点带 Key 也不放行，
     // 避免借本域名把管理类接口暴露在 Worker 路由之后。
-    if (hasClientCredential(request.headers)) {
+    const clientCredential = getClientCredential(request.headers);
+    if (clientCredential !== null) {
       if (!isPaidEndpointAllowed(request.method, path)) {
         return json(
           { error: { message: "endpoint not allowed", type: "free_proxy_error" } },
           403,
         );
       }
-      return passthrough(request, url.origin, path);
+      const paidLimited = await checkPaidLimits(request, env, clientCredential);
+      if (paidLimited) return paidLimited;
+      return passthrough(request, env, url.origin, path);
     }
 
     if (!env.FREE_GATEWAY_TOKEN) {
@@ -97,9 +117,15 @@ export default {
     }
 
     // 每分钟限流在读请求体之前：刷子的大包不该先把内存吃掉。
-    const ipHash = await hashIp(clientIp(request.headers));
+    const ipHash = await hashIp(clientIp(request.headers), env);
     const minuteLimit = envLimit(env, "FREE_PER_MINUTE_LIMIT", DEFAULT_PER_MINUTE_LIMIT);
-    const minuteCheck = await checkLimit(env, `m:${ipHash}:${minuteBucket()}`, minuteLimit, minuteBucketExpirySec());
+    let minuteCheck;
+    try {
+      minuteCheck = await checkLimit(env, `m:${ipHash}:${minuteBucket()}`, minuteLimit, minuteBucketExpirySec(), { strict: true });
+    } catch (error) {
+      if (error instanceof RateLimitStoreUnavailable) return rateLimitStoreUnavailable();
+      throw error;
+    }
     if (!minuteCheck.allowed) {
       return tooManyRequests("rate limit exceeded, slow down", secondsToNextMinute());
     }
@@ -128,25 +154,30 @@ export default {
       body = capped.changed ? JSON.stringify(parsed) : text;
 
       // 每日额度在参数校验通过后才扣：无效请求只占分钟限流，
-      // 不烧正常用户的日额度；全局上限最后查，IP 已超限时
-      // 不再占用全局计数。
+      // 不烧正常用户的日额度。
       const dailyLimit = envLimit(env, "FREE_DAILY_LIMIT", DEFAULT_DAILY_LIMIT);
-      const dailyCheck = await checkLimit(
-        env,
-        `d:${ipHash}:${shanghaiDate()}`,
-        dailyLimit,
-        shanghaiDayExpirySec(),
-      );
+      const globalLimit = envLimit(env, "FREE_GLOBAL_DAILY_LIMIT", DEFAULT_GLOBAL_DAILY_LIMIT);
+      let dailyCheck;
+      let globalCheck;
+      try {
+        dailyCheck = await checkLimit(
+          env,
+          `d:${ipHash}:${shanghaiDate()}`,
+          dailyLimit,
+          shanghaiDayExpirySec(),
+          { strict: true },
+        );
+        // 全局上限最后查，IP 已超限时不再占用全局计数。
+        globalCheck = dailyCheck.allowed
+          ? await checkLimit(env, `g:${shanghaiDate()}`, globalLimit, shanghaiDayExpirySec(), { strict: true })
+          : { allowed: true };
+      } catch (error) {
+        if (error instanceof RateLimitStoreUnavailable) return rateLimitStoreUnavailable();
+        throw error;
+      }
       if (!dailyCheck.allowed) {
         return tooManyRequests("daily free quota exceeded for this IP", secondsToShanghaiMidnight());
       }
-      const globalLimit = envLimit(env, "FREE_GLOBAL_DAILY_LIMIT", DEFAULT_GLOBAL_DAILY_LIMIT);
-      const globalCheck = await checkLimit(
-        env,
-        `g:${shanghaiDate()}`,
-        globalLimit,
-        shanghaiDayExpirySec(),
-      );
       if (!globalCheck.allowed) {
         return tooManyRequests("daily free quota exceeded", secondsToShanghaiMidnight());
       }
@@ -172,40 +203,89 @@ export default {
 /**
  * 免费生成参数上限：输出 token 钳到产品上限 640000、n 钳到 1；
  * tools/functions 超量直接报错（静默截断会让模型调不到工具，
- * 比明确 400 更难查）。返回是否改动了请求体。
+ * 比明确 400 更难查）。非 number 的数值字段（字符串 "99999999"
+ * 之类）不转发给上游猜，直接 400；null 视为未设置并剥离；
+ * 小数向下取整，非正数 400。返回是否改动了请求体。
  */
 function capGenerationParams(parsed) {
   let changed = false;
-  for (const field of ["max_tokens", "max_completion_tokens", "max_output_tokens"]) {
-    if (typeof parsed[field] === "number" && parsed[field] > MAX_OUTPUT_TOKENS) {
-      parsed[field] = MAX_OUTPUT_TOKENS;
+  for (const field of ["max_tokens", "max_completion_tokens", "max_output_tokens", "n"]) {
+    if (!(field in parsed) || parsed[field] === undefined) continue;
+    if (parsed[field] === null) {
+      delete parsed[field];
+      changed = true;
+      continue;
+    }
+    if (typeof parsed[field] !== "number" || !Number.isFinite(parsed[field]) || parsed[field] < 1) {
+      return { error: `${field} must be a positive number` };
+    }
+    const cap = field === "n" ? 1 : MAX_OUTPUT_TOKENS;
+    const value = Math.min(Math.floor(parsed[field]), cap);
+    if (value !== parsed[field]) {
+      parsed[field] = value;
       changed = true;
     }
   }
-  if (typeof parsed.n === "number" && parsed.n > 1) {
-    parsed.n = 1;
-    changed = true;
-  }
   for (const field of ["tools", "functions"]) {
-    if (Array.isArray(parsed[field]) && parsed[field].length > MAX_TOOLS) {
+    if (!(field in parsed) || parsed[field] === undefined || parsed[field] === null) continue;
+    if (!Array.isArray(parsed[field])) {
+      return { error: `${field} must be an array` };
+    }
+    if (parsed[field].length > MAX_TOOLS) {
       return { error: `too many ${field}, max ${MAX_TOOLS}` };
     }
   }
   return { changed };
 }
 
-/** 客户端是否带了非空自备凭据（任一常见鉴权头）。 */
-function hasClientCredential(headers) {
+/**
+ * 客户端自备凭据原文（任一常见鉴权头非空），没有则 null。
+ * 原文只用于付费计数键的 HMAC 摘要与原样透传头，绝不进
+ * 计数键/日志。空 Bearer / 空 x-api-key 视为没带凭据。
+ */
+function getClientCredential(headers) {
+  const parts = [];
   const authorization = (headers.get("Authorization") || "").trim();
   if (authorization) {
     const bearer = /^Bearer(?:\s+(.+))?$/i.exec(authorization);
     // "Bearer" 后面没令牌不算带凭据；其它形态（Basic 等）原样透传给源站判定。
-    if (!bearer || (bearer[1] || "").trim()) return true;
+    if (!bearer || (bearer[1] || "").trim()) parts.push(`authorization:${authorization}`);
   }
   for (const name of ["x-api-key", "x-goog-api-key", "api-key", "api_key"]) {
-    if ((headers.get(name) || "").trim()) return true;
+    const value = (headers.get(name) || "").trim();
+    if (value) parts.push(`${name}:${value}`);
   }
-  return false;
+  return parts.length > 0 ? parts.join("\n") : null;
+}
+
+/**
+ * 付费透传限流：IP+凭据摘要每分钟上限为主，IP 每分钟上限
+ * 挡轮换伪造凭据撞 Key。计数存储故障/未绑定时降级内存
+ * （有界、单 isolate），不中断付费透传——fail-closed 只
+ * 约束免鉴权的免费通道。超限返回 429 响应，未超限返回 null。
+ */
+async function checkPaidLimits(request, env, credential) {
+  const perMinute = envLimit(env, "PAID_PER_MINUTE_LIMIT", DEFAULT_PAID_PER_MINUTE_LIMIT);
+  const ipPerMinute = envLimit(env, "PAID_IP_PER_MINUTE_LIMIT", DEFAULT_PAID_IP_PER_MINUTE_LIMIT);
+  if (perMinute <= 0 && ipPerMinute <= 0) return null;
+  const ip = clientIp(request.headers);
+  const bucket = minuteBucket();
+  const expiry = minuteBucketExpirySec();
+  if (perMinute > 0) {
+    // 有现有 secret 就用它做 HMAC 盐；没有时以凭据本身为键
+    // 材料，摘要同样不暴露 IP/凭据原文。
+    const digest = await hmacDigest(env.FREE_GATEWAY_TOKEN || credential, "paid", `${ip}\0${credential}`);
+    const check = await checkLimit(env, `p:${digest}:${bucket}`, perMinute, expiry);
+    if (!check.allowed) return tooManyRequests("paid rate limit exceeded, slow down", secondsToNextMinute());
+  }
+  // IP 单独桶需要加盐摘要才不存可反查的无盐 IP 哈希；secret
+  // 未配置时跳过这一桶（生产免费令牌已配置，正常生效）。
+  if (ipPerMinute > 0 && env.FREE_GATEWAY_TOKEN) {
+    const ipHash = await hashIp(ip, env);
+    const check = await checkLimit(env, `pi:${ipHash}:${bucket}`, ipPerMinute, expiry);
+    if (!check.allowed) return tooManyRequests("paid rate limit exceeded, slow down", secondsToNextMinute());
+  }
+  return null;
 }
 
 /**
@@ -243,7 +323,14 @@ function isPaidEndpointAllowed(method, path) {
  * Key 拉模型/调用范围由 New API 按该令牌的权限返回，端点范围
  * 由上面的白名单限定。回源目标固定为本域名，不构成开放代理。
  */
-async function passthrough(request, origin, path) {
+async function passthrough(request, env, origin, path) {
+  // 请求体上限：声明长度已超限直接 413 不回源；谎报/未声明的
+  // 在下面流式转发时按实际字节计数，超限中止并 413。
+  const maxBodyBytes = envLimit(env, "PAID_MAX_BODY_BYTES", DEFAULT_PAID_MAX_BODY_BYTES);
+  const declaredLength = Number(request.headers.get("Content-Length"));
+  if (maxBodyBytes > 0 && Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+    return json({ error: { message: "request too large", type: "free_proxy_error" } }, 413);
+  }
   const headers = new Headers();
   for (const [name, value] of request.headers) {
     const lower = name.toLowerCase();
@@ -264,12 +351,29 @@ async function passthrough(request, origin, path) {
   // 不需要；先带上构造，运行时拒绝再退回不带 duplex 的构造。
   const target = new URL(path, origin).toString();
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body;
+  let body = hasBody ? request.body : undefined;
+  let bodyTooLarge = false;
+  if (hasBody && maxBodyBytes > 0) {
+    let seen = 0;
+    const counting = new TransformStream({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen > maxBodyBytes) {
+          bodyTooLarge = true;
+          controller.error(new Error("request too large"));
+          return;
+        }
+        controller.enqueue(chunk);
+      },
+    });
+    body = request.body.pipeThrough(counting);
+  }
   let upstreamRequest;
   try {
     upstreamRequest = new Request(target, {
       method: request.method,
       headers,
-      body: hasBody ? request.body : undefined,
+      body,
       duplex: hasBody ? "half" : undefined,
       redirect: "manual",
     });
@@ -277,11 +381,19 @@ async function passthrough(request, origin, path) {
     upstreamRequest = new Request(target, {
       method: request.method,
       headers,
-      body: hasBody ? request.body : undefined,
+      body,
       redirect: "manual",
     });
   }
-  const upstream = await fetch(upstreamRequest);
+  let upstream;
+  try {
+    upstream = await fetch(upstreamRequest);
+  } catch (error) {
+    if (bodyTooLarge) {
+      return json({ error: { message: "request too large", type: "free_proxy_error" } }, 413);
+    }
+    throw error;
+  }
   return stripSetCookie(upstream);
 }
 
@@ -301,19 +413,48 @@ function envLimit(env, name, fallback) {
  * （省一次存储写入）。超限的请求也已计数，刷子不会因为被拒
  * 就把计数顶回去。
  */
-async function checkLimit(env, key, limit, expiresAtSec) {
+async function checkLimit(env, key, limit, expiresAtSec, options = {}) {
   if (limit <= 0) return { allowed: true, count: 0 };
-  const count = await incrementCounter(env, key, expiresAtSec);
+  const count = await incrementCounter(env, key, expiresAtSec, options.strict === true);
   return { allowed: count <= limit, count };
 }
 
-async function incrementCounter(env, key, expiresAtSec) {
+/** 免费计数存储不可用（未绑定或故障）：免费通道 fail-closed。 */
+class RateLimitStoreUnavailable extends Error {}
+
+function rateLimitStoreUnavailable() {
+  return json(
+    {
+      error: {
+        message: "free rate limit store unavailable, try again later",
+        type: "free_proxy_error",
+      },
+    },
+    503,
+    { "Retry-After": "60" },
+  );
+}
+
+/** 显式允许内存计数的有界降级开关（仅本地开发/测试，生产禁止）。 */
+function allowMemoryCounters(env) {
+  const raw = String(env.FREE_RATE_LIMIT_ALLOW_MEMORY ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+/**
+ * strict（免费通道）：D1/KV 未绑定或故障直接抛
+ * RateLimitStoreUnavailable，由调用方 503 fail-closed，
+ * 不降级内存稀释限流；仅显式 ALLOW_MEMORY 时才用内存。
+ * 非 strict（付费透传）：故障/未绑定降级单 isolate 内存
+ * 有界计数，付费可用性不受免费计数后端影响。
+ */
+async function incrementCounter(env, key, expiresAtSec, strict) {
   const db = env.FREE_RATE_LIMIT_DB || env.FREE_RATE_LIMIT_D1;
   if (db && typeof db.prepare === "function") {
     try {
       return await incrementD1(db, key, expiresAtSec);
-    } catch {
-      // D1 故障回退内存计数（尽力而为），不整站拒绝免费用户。
+    } catch (error) {
+      if (strict) throw new RateLimitStoreUnavailable(String(error && error.message || error));
       return incrementMemory(key, expiresAtSec);
     }
   }
@@ -321,9 +462,13 @@ async function incrementCounter(env, key, expiresAtSec) {
   if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
     try {
       return await incrementKv(kv, key, expiresAtSec);
-    } catch {
+    } catch (error) {
+      if (strict) throw new RateLimitStoreUnavailable(String(error && error.message || error));
       return incrementMemory(key, expiresAtSec);
     }
+  }
+  if (strict && !allowMemoryCounters(env)) {
+    throw new RateLimitStoreUnavailable("no rate limit store bound");
   }
   return incrementMemory(key, expiresAtSec);
 }
@@ -403,19 +548,38 @@ function clientIp(headers) {
   return "unknown";
 }
 
-/** IP 只以摘要进计数键，KV/D1/内存里都不存原文。 */
-async function hashIp(ip) {
+/** IP 只以加盐 HMAC 摘要进计数键，KV/D1/内存里都不存原文。 */
+async function hashIp(ip, env) {
+  return hmacDigest(env.FREE_GATEWAY_TOKEN || "", "ip", ip);
+}
+
+/**
+ * 以现有 secret 为键的 HMAC-SHA-256 摘要（截 128 bit 分桶足够）。
+ * 无盐 SHA-256(IP) 可枚举整个 IPv4 空间反查，故必须加盐；
+ * label 做域分离，IP 桶与付费凭据桶摘要互不通用。不新增
+ * 明文 secret，盐就是已有的 FREE_GATEWAY_TOKEN。
+ */
+async function hmacDigest(secret, label, value) {
+  const message = `${label}\0${value}`;
   try {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(ip));
-    return [...new Uint8Array(digest)]
+    const key = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(String(secret)),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+    return [...new Uint8Array(signature)]
       .slice(0, 16)
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
   } catch {
-    // 极少数无 WebCrypto 的运行时：FNV-1a 兜底，仅作分桶用。
+    // 极少数无 WebCrypto 的运行时：带盐 FNV-1a 兜底，仅作分桶用。
+    const salted = `${secret}\0${message}`;
     let hash = 0x811c9dc5;
-    for (let i = 0; i < ip.length; i++) {
-      hash ^= ip.charCodeAt(i);
+    for (let i = 0; i < salted.length; i++) {
+      hash ^= salted.charCodeAt(i);
       hash = Math.imul(hash, 0x01000193) >>> 0;
     }
     return hash.toString(16).padStart(8, "0");

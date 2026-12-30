@@ -14,7 +14,7 @@ test("rejects other models before upstream", async () => {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ model: "other", messages: [] }),
-  }), { FREE_GATEWAY_TOKEN: "x" });
+  }), { FREE_GATEWAY_TOKEN: "x", FREE_RATE_LIMIT_ALLOW_MEMORY: "1" });
   assert.equal(res.status, 403);
 });
 
@@ -84,7 +84,7 @@ test("empty bearer still uses free channel model lock", async () => {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " },
     body: JSON.stringify({ model: "other", messages: [] }),
-  }), { FREE_GATEWAY_TOKEN: "x" });
+  }), { FREE_GATEWAY_TOKEN: "x", FREE_RATE_LIMIT_ALLOW_MEMORY: "1" });
   assert.equal(res.status, 403);
 });
 
@@ -94,6 +94,7 @@ test("keyless models injects free token upstream", async () => {
     async (calls) => {
       const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models"), {
         FREE_GATEWAY_TOKEN: "free-token",
+        FREE_RATE_LIMIT_ALLOW_MEMORY: "1",
       });
       assert.equal(res.status, 200);
       assert.equal(calls.length, 1);
@@ -102,13 +103,13 @@ test("keyless models injects free token upstream", async () => {
   );
 });
 
-/** 免费请求带独立 IP，避免内存计数在用例之间串扰。 */
+/** 免费请求带独立 IP，避免内存计数在用例之间串扰。默认显式允许内存计数（本地降级开关），fail-closed 用例自己覆盖掉。 */
 function freeChat(ip, payload, env = {}) {
   return worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/chat/completions?key=should-not-forward", {
     method: "POST",
     headers: { "Content-Type": "application/json", "cf-connecting-ip": ip },
     body: JSON.stringify(payload),
-  }), { FREE_GATEWAY_TOKEN: "free-token", ...env });
+  }), { FREE_GATEWAY_TOKEN: "free-token", FREE_RATE_LIMIT_ALLOW_MEMORY: "1", ...env });
 }
 
 test("paid key outside endpoint whitelist is 403 before upstream", async () => {
@@ -182,7 +183,7 @@ test("free per-minute limit returns 429 with Retry-After", async () => {
   await withUpstream(
     () => Response.json({ data: [{ id: "huli-free" }] }),
     async (calls) => {
-      const env = { FREE_GATEWAY_TOKEN: "free-token", FREE_PER_MINUTE_LIMIT: "2" };
+      const env = { FREE_GATEWAY_TOKEN: "free-token", FREE_RATE_LIMIT_ALLOW_MEMORY: "1", FREE_PER_MINUTE_LIMIT: "2" };
       const make = () => worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
         headers: { "cf-connecting-ip": "203.0.113.13" },
       }), env);
@@ -231,6 +232,136 @@ test("KV binding is used for free counters when present", async () => {
       for (const key of store.keys()) assert.equal(key.includes("203.0.113.15"), false);
     },
   );
+});
+
+
+test("free channel fail-closed 503 when no rate limit store bound, health and paid unaffected", async () => {
+  await withUpstream(
+    () => Response.json({ data: [{ id: "paid-model-a" }] }),
+    async (calls) => {
+      const env = { FREE_GATEWAY_TOKEN: "free-token" };
+      const free = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "cf-connecting-ip": "203.0.113.20" },
+        body: JSON.stringify({ model: "huli-free", messages: [] }),
+      }), env);
+      assert.equal(free.status, 503);
+      assert.match((await free.json()).error.message, /rate limit store unavailable/);
+      assert.equal(free.headers.get("Retry-After"), "60");
+      assert.equal(calls.length, 0);
+      // /health 与付费透传不被免费 fail-closed 影响。
+      assert.equal((await worker.fetch(new Request("https://aiapi.huliaiya.icu/health"), env)).status, 200);
+      const paid = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
+        headers: { Authorization: "Bearer paid-key-failclosed", "cf-connecting-ip": "203.0.113.20" },
+      }), env);
+      assert.equal(paid.status, 200);
+      assert.equal(calls.length, 1);
+    },
+  );
+});
+
+test("free channel fail-closed 503 when D1 faults, paid falls back to memory", async () => {
+  const brokenDb = {
+    prepare() { throw new Error("d1 down"); },
+  };
+  await withUpstream(
+    () => Response.json({ data: [] }),
+    async (calls) => {
+      const env = { FREE_GATEWAY_TOKEN: "free-token", FREE_RATE_LIMIT_DB: brokenDb };
+      const free = await freeChat("203.0.113.21", { model: "huli-free", messages: [] }, env);
+      assert.equal(free.status, 503);
+      assert.equal(calls.length, 0);
+      const paid = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
+        headers: { Authorization: "Bearer paid-key-d1down", "cf-connecting-ip": "203.0.113.21" },
+      }), env);
+      assert.equal(paid.status, 200);
+      assert.equal(calls.length, 1);
+    },
+  );
+});
+
+test("paid passthrough rate limited per IP plus credential digest", async () => {
+  await withUpstream(
+    () => Response.json({ data: [] }),
+    async (calls) => {
+      const env = { FREE_GATEWAY_TOKEN: "free-token", PAID_PER_MINUTE_LIMIT: "2", PAID_IP_PER_MINUTE_LIMIT: "100" };
+      const make = (key) => worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
+        headers: { Authorization: `Bearer ${key}`, "cf-connecting-ip": "203.0.113.22" },
+      }), env);
+      assert.equal((await make("paid-key-limit-a")).status, 200);
+      assert.equal((await make("paid-key-limit-a")).status, 200);
+      const limited = await make("paid-key-limit-a");
+      assert.equal(limited.status, 429);
+      assert.ok(Number(limited.headers.get("Retry-After")) >= 1);
+      // 换凭据是另一个 IP+凭据桶，IP 桶未超限时仍放行。
+      assert.equal((await make("paid-key-limit-b")).status, 200);
+      assert.equal(calls.length, 3);
+    },
+  );
+});
+
+test("paid passthrough rejects body over limit before completing upstream", async () => {
+  await withUpstream(
+    async (call) => {
+      // 假源站真读请求体，流式计数超限会让读取报错。
+      await call.request.clone().text();
+      return Response.json({ choices: [] });
+    },
+    async () => {
+      const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer paid-key-body",
+          "cf-connecting-ip": "203.0.113.23",
+        },
+        body: JSON.stringify({ model: "paid-model-a", messages: [{ role: "user", content: "a".repeat(1024) }] }),
+      }), { FREE_GATEWAY_TOKEN: "free-token", PAID_MAX_BODY_BYTES: "64" });
+      assert.equal(res.status, 413);
+    },
+  );
+});
+
+test("free channel rejects non-number max_tokens and n, strips null", async () => {
+  await withUpstream(
+    () => Response.json({ choices: [] }),
+    async (calls) => {
+      const payload = { model: "huli-free", messages: [] };
+      assert.equal((await freeChat("203.0.113.24", { ...payload, max_tokens: "99999999" })).status, 400);
+      assert.equal((await freeChat("203.0.113.25", { ...payload, n: "8" })).status, 400);
+      assert.equal((await freeChat("203.0.113.26", { ...payload, max_output_tokens: true })).status, 400);
+      assert.equal(calls.length, 0);
+      const ok = await freeChat("203.0.113.27", { ...payload, max_tokens: null, n: null });
+      assert.equal(ok.status, 200);
+      const sent = JSON.parse(calls[0].init.body);
+      assert.equal("max_tokens" in sent, false);
+      assert.equal("n" in sent, false);
+    },
+  );
+});
+
+test("IP counter keys are HMAC salted with the existing secret", async () => {
+  const keysByToken = [];
+  for (const token of ["free-token-a", "free-token-b"]) {
+    const store = new Map();
+    const kv = {
+      async get(key) { return store.get(key) ?? null; },
+      async put(key, value) { store.set(key, value); },
+    };
+    await withUpstream(
+      () => Response.json({ data: [{ id: "huli-free" }] }),
+      async () => {
+        const res = await worker.fetch(new Request("https://aiapi.huliaiya.icu/v1/models", {
+          headers: { "cf-connecting-ip": "203.0.113.28" },
+        }), { FREE_GATEWAY_TOKEN: token, FREE_RATE_LIMIT_KV: kv });
+        assert.equal(res.status, 200);
+      },
+    );
+    keysByToken.push([...store.keys()]);
+    for (const key of store.keys()) assert.equal(key.includes("203.0.113.28"), false);
+  }
+  // 同一 IP、不同 secret 必须落到不同计数键（无盐摘要则相同、可反查）。
+  assert.notDeepEqual(keysByToken[0], keysByToken[1]);
 });
 
 test("D1 binding counts atomically and enforces global daily limit", async () => {
