@@ -283,12 +283,19 @@ internal fun LiquidGlassBottomBar(
                 }
             }
 
-            // 底栏本体：真采样页面背景，vibrancy + blur + lens 折射。
-            // 流光必须常驻：此前本体没挂 highlight/shadow/innerShadow，边缘高光
-            // 只在按压选中滑块时才出现（滑块那层 alpha=pressProgress），加上
-            // lens 被削到 12dp，滚动时折射流光时有时无。现照 Kyant 卡片配方
-            // 给本体常驻 Highlight + 内阴影并恢复 lens 强度，tint 仍低透明
-            // 不回白胶囊；常驻参数不随帧变化，静止时不额外重绘。
+            // 底栏本体：真采样页面内容（静态背景图 + 滚动内容合并层），
+            // vibrancy + blur + lens 折射，设置等列表从胶囊后方滑过时
+            // 内容在栏内模糊透出。blur 必须够强（8dp）：此前照 Kyant 卡片
+            // 配方削到 2dp，卡片采样静态背景图看不出差别，但主栏采样的是
+            // 滚动内容，2dp 近乎锐利、加上全局液态玻璃下卡片本身透明，
+            // 栏后滑过的内容几乎看不见模糊（真机反馈）。卡片/子栏仍走
+            // liquidGlassSurface 的 2dp，不受影响；单胶囊一处 8dp 模糊
+            // 成本可控。流光必须常驻：此前本体没挂 highlight/shadow/
+            // innerShadow，边缘高光只在按压选中滑块时才出现（滑块那层
+            // alpha=pressProgress），加上 lens 被削到 12dp，滚动时折射
+            // 流光时有时无。现给本体常驻 Highlight + 内阴影并保持 lens
+            // 强度，tint 仍低透明不回白胶囊；常驻参数不随帧变化，
+            // 静止时不额外重绘。
             Row(
                 Modifier
                     .graphicsLayer { translationX = panelOffset; alpha = navAlpha.coerceIn(0.4f, 1f) }
@@ -297,7 +304,7 @@ internal fun LiquidGlassBottomBar(
                         shape = { androidx.compose.foundation.shape.RoundedCornerShape(50) },
                         effects = {
                             vibrancy()
-                            blur(2f.dp.toPx())
+                            blur(8f.dp.toPx())
                             lens(18f.dp.toPx(), 24f.dp.toPx())
                         },
                         highlight = { Highlight.Default.copy(alpha = 0.9f) },
