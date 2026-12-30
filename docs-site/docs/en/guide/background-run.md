@@ -8,6 +8,8 @@ When on, a foreground notification shows, preventing the process being terminate
 
 Enable before long tasks like builds.
 
+On Android 14+ the keepalive foreground service uses the specialUse type, so it is not subject to the dataSync cumulative 6-hour timeout that used to drop protection mid-run on long background tasks. If starting the foreground service from the background is rejected (for example a bot-triggered task, or re-registering after an OEM kill), an exact alarm retries the start one minute later under the system exemption. Swiping the app away or one-tap cleaning while a task is running no longer locks keepalive into the suppressed state; the running task's registration restores it.
+
 ::: tip Auto-keepalive while the AI executes
 Even with this switch off, when the AI starts executing it auto-lights the same resident notification and keeps the CPU awake (avoiding reply interruption and stuck tools after screen-off), retracting automatically when all sessions' tasks end; keepalive stays up across queued follow-ups, notification-triggered turns, commands/compaction, and goal Pro retry backoff, and relaunches itself if the system reclaims it mid-run. Manually enabling means "resident even when idle": keep it on if background commands you run yourself in the terminal must not be interrupted. AI-run keepalive registers the foreground service under its own independent owner and neither impersonates nor changes the manual resident switch: when tasks end it releases only its own share — with the manual switch on the service stays resident, with it off it retracts when tasks finish.
 :::

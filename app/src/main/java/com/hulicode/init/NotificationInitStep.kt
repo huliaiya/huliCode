@@ -12,15 +12,21 @@ class NotificationInitStep : AppInitStep {
     override fun execute(app: AIEditorApp) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = app.getSystemService(NotificationManager::class.java)
+            // v2 渠道升 IMPORTANCE_DEFAULT（静音无振动）：旧 terminal_service
+            // 是 LOW 且重要性创建后不可改，低重要性常驻通知在部分厂商被当
+            // 可清理后台服务，后台任务莫名中断；换 id 重建、删旧渠道。
             val channel = NotificationChannel(
-                "terminal_service",
+                "terminal_service_v2",
                 app.getString(R.string.notification_channel_terminal_service),
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = app.getString(R.string.notification_channel_terminal_service_desc)
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
+            notificationManager.deleteNotificationChannel("terminal_service")
             notificationManager.createNotificationChannel(channel)
 
             // Agent 完成通知：需要弹窗+声音，区别于 terminal_service 的静默常驻通知。

@@ -9,8 +9,11 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <!-- 两个前台服务均声明 foregroundServiceType="dataSync"，Android 14+ 需对应的类型权限。 -->
+    <!-- 插件浮层/无线配对声明 dataSync，Android 14+ 需对应的类型权限。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 保活服务 Android 14+ 用 specialUse：dataSync 在 Android 15+ 有累计 6 小时
+         超时，超时停前台后长任务失去保护被系统/厂商回收（后台莫名中断）。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -112,7 +115,17 @@
             android:name=".feature.terminal.service.TerminalKeepaliveService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Long-running AI agent, terminal and SSH sessions explicitly started by the user must keep running while the app is in the background" />
+        </service>
+
+        <!-- 后台启动前台服务被拒时的精确闹钟重试入口（闹钟触发属系统豁免）。 -->
+        <receiver
+            android:name=".feature.terminal.service.KeepaliveRetryReceiver"
+            android:exported="false" />
 
         <service
             android:name=".feature.plugin.overlay.PluginOverlayService"

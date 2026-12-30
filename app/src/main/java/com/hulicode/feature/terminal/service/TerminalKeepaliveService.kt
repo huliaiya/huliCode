@@ -1,8 +1,10 @@
 package com.hulicode.feature.terminal.service
 
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
@@ -10,6 +12,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -147,11 +150,20 @@ class TerminalKeepaliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // 无障碍保活例外：用户已在系统设置开启无障碍并要求退后台不被关，
-        // 划掉任务的抑制不得挡它（否则小米等厂商划掉即杀进程并关无障碍开关）。
-        val isAccessibilityAction = intent?.getStringExtra(EXTRA_OWNER) == OWNER_ACCESSIBILITY &&
+        // 活跃工作例外：无障碍保活与正在执行的 AI/终端/SSH 会话不得被划掉抑制挡住。
+        // 此前仅无障碍例外：服务被厂商杀后重建、owner 登记表为空的窗口里用户
+        // 一键清理/划掉任务即写入抑制，看门狗此后每周期 startSession 都被拒，
+        // 运行在无前台保护下被冻结/回收——后台莫名停止的主链之一。
+        // 活跃 owner 的 start 本身即证明有任务在跑，清抑制并恢复保活；
+        // 常驻保活（无任务）仍受抑制，不会划掉后自己弹回。
+        val intentOwner = intent?.getStringExtra(EXTRA_OWNER)
+        val isActiveWorkAction = intentOwner != null && intentOwner in ACTIVE_WORK_OWNERS &&
             (intent?.action == ACTION_START_SESSION || intent?.action == ACTION_STOP_SESSION)
-        if ((taskRemoved || isTaskRemovedSuppressed(this)) && !isAccessibilityAction) {
+        if (isActiveWorkAction && intent?.action == ACTION_START_SESSION) {
+            taskRemoved = false
+            if (isTaskRemovedSuppressed(this)) setTaskRemovedSuppression(this, false)
+        }
+        if ((taskRemoved || isTaskRemovedSuppressed(this)) && !isActiveWorkAction) {
             // 划掉任务后任何拉起（看门狗 startSession、START_STICKY 重建、
             // Worker/初始化恢复）一律拒绝且不粘性重启，用户前台打开 app 后才恢复。
             stopForegroundAndSelf()
@@ -250,8 +262,10 @@ class TerminalKeepaliveService : Service() {
             .setOngoing(true)
             // 锁屏只显示应用名与脱敏提示，不暴露会话数量等细节。
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(true)
+            // 立即展示：DEFERRED 会被部分厂商当低优先级后台服务治理。
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
 
         // 渠道兜底：正常由 NotificationInitStep 在 Application.onCreate 创建，
@@ -259,10 +273,17 @@ class TerminalKeepaliveService : Service() {
         // 被迫 stopSelf，退后台后整轮运行失去前台保活。进前台前幂等补建。
         ensureNotificationChannel()
         runCatching {
-            // 显式传 dataSync 类型（与 Manifest 声明一致）：targetSdk 提升到
-            // 34+ 后不传 type 会抛 MissingForegroundServiceTypeException，
-            // 现在传对类型也避免系统按无类型服务做更严的后台限制。
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Android 14+ 传 specialUse（Manifest 同步声明）：dataSync 在
+            // Android 15+ 累计 6 小时超时，onTimeout 停前台后长任务失去
+            // 保护被回收；specialUse 无此超时，适合用户显式启动的长任务。
+            // 低版本回落 dataSync（与 Manifest 声明的并集一致）。
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
                     NOTIFICATION_ID,
                     notification,
@@ -299,10 +320,12 @@ class TerminalKeepaliveService : Service() {
                 android.app.NotificationChannel(
                     CHANNEL_ID,
                     getString(R.string.notification_channel_terminal_service),
-                    android.app.NotificationManager.IMPORTANCE_LOW
+                    android.app.NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = getString(R.string.notification_channel_terminal_service_desc)
                     setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
                     lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
                 }
             )
@@ -384,7 +407,9 @@ class TerminalKeepaliveService : Service() {
         // 心跳 5 分钟：仅有 owner 时续锁，唤醒锁超时 6 小时足够覆盖。
         private const val HEARTBEAT_INTERVAL_MS = 5L * 60_000L
         private const val NOTIFICATION_ID = 1
-        private const val CHANNEL_ID = "terminal_service"
+        // v2：旧渠道 IMPORTANCE_LOW 创建后不可改，低重要性常驻通知在部分厂商
+        // 被当可清理后台服务；换 id 升 DEFAULT（静音无振动，只借重要性保活）。
+        private const val CHANNEL_ID = "terminal_service_v2"
         const val ACTION_START_SESSION = "com.hulicode.action.START_SESSION"
         const val ACTION_STOP_SESSION = "com.hulicode.action.STOP_SESSION"
         const val ACTION_ENABLE_PERSISTENT = "com.hulicode.action.ENABLE_PERSISTENT"
@@ -394,6 +419,11 @@ class TerminalKeepaliveService : Service() {
         private const val OWNER_LEGACY = "legacy"
         const val OWNER_TERMINAL = "terminal-background"
         const val OWNER_SSH = "ssh"
+        /** AI 运行 owner（与 RunKeepalive.OWNER 同值）。 */
+        const val OWNER_AGENT_RUN = "agent-run"
+        /** 有真实任务在跑的 owner：划掉抑制不得挡其保活登记。 */
+        private val ACTIVE_WORK_OWNERS =
+            setOf(OWNER_ACCESSIBILITY, OWNER_AGENT_RUN, OWNER_TERMINAL, OWNER_SSH)
         /** 无障碍保活 owner：轻量档，只保前台服务不持双锁，划掉任务不撤。 */
         const val OWNER_ACCESSIBILITY = "accessibility"
         private val LIGHTWEIGHT_OWNERS = setOf(OWNER_ACCESSIBILITY)
@@ -431,7 +461,8 @@ class TerminalKeepaliveService : Service() {
                 true
             }.onFailure {
                 if (isBackgroundStartRestriction(it)) {
-                    FileLogger.i(TAG, "enablePersistent skipped: app in background, keepalive deferred")
+                    FileLogger.i(TAG, "enablePersistent skipped: app in background, alarm retry scheduled")
+                    scheduleRetry(context, owner = null, generation = null)
                 } else {
                     FileLogger.e(TAG, "enablePersistent startService failed", it)
                 }
@@ -440,6 +471,7 @@ class TerminalKeepaliveService : Service() {
 
         /** 关闭常驻保活（幂等）。仅在确曾启动或服务运行中时发送停止动作，避免后台凭空拉起服务。 */
         fun disablePersistent(context: Context) {
+            cancelRetry(context, owner = null)
             if (!startRequested && !isRunning(context)) return
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_DISABLE_PERSISTENT
@@ -460,9 +492,11 @@ class TerminalKeepaliveService : Service() {
          * 同一 owner 的 start/stop 须用单调递增的 generation，stop 大于其 start。
          */
         fun startSession(context: Context, owner: String, generation: Long? = null): Boolean {
-            // 划掉抑制期看门狗不得拉回服务（agent 侧 RunKeepalive 同样经此入口被挡）；
-            // 无障碍保活例外，见 onStartCommand。
-            if (owner != OWNER_ACCESSIBILITY && isTaskRemovedSuppressed(context)) return false
+            // 划掉抑制只挡常驻保活自拉回；活跃工作 owner 登记即证明任务在跑，
+            // 清抑制恢复保活（见 onStartCommand 同口径说明）。
+            if (owner in ACTIVE_WORK_OWNERS) {
+                if (isTaskRemovedSuppressed(context)) setTaskRemovedSuppression(context, false)
+            } else if (isTaskRemovedSuppressed(context)) return false
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_START_SESSION
                 putExtra(EXTRA_OWNER, owner)
@@ -474,7 +508,11 @@ class TerminalKeepaliveService : Service() {
                 true
             }.onFailure {
                 if (isBackgroundStartRestriction(it)) {
-                    FileLogger.i(TAG, "startSession skipped: app in background, deferred")
+                    // 后台启动 FGS 被拒（机器人触发/服务被杀后看门狗补登记）：
+                    // 精确闹钟触发属系统豁免，1 分钟后经闹钟重试拉起，
+                    // 不再靠看门狗在后台反复被拒、运行无保护被冻结。
+                    FileLogger.i(TAG, "startSession skipped: app in background, alarm retry scheduled")
+                    scheduleRetry(context, owner, generation)
                 } else {
                     FileLogger.e(TAG, "startSession startService failed", it)
                 }
@@ -483,6 +521,7 @@ class TerminalKeepaliveService : Service() {
 
         /** 摘除 owner 的保活登记。服务未启动且未运行中时跳过，避免在后台拉起已停止服务。 */
         fun stopSession(context: Context, owner: String, generation: Long? = null) {
+            cancelRetry(context, owner)
             if (!startRequested && !isRunning(context)) return
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_STOP_SESSION
@@ -497,6 +536,59 @@ class TerminalKeepaliveService : Service() {
                         FileLogger.e(TAG, "stopSession startService failed", it)
                     }
                 }
+        }
+
+        private const val RETRY_DELAY_MS = 60_000L
+        internal const val EXTRA_RETRY_OWNER = "retry_owner"
+        internal const val EXTRA_RETRY_GENERATION = "retry_generation"
+        internal const val EXTRA_RETRY_PERSISTENT = "retry_persistent"
+
+        private fun retryPendingIntent(
+            context: Context,
+            owner: String?,
+            generation: Long?
+        ): PendingIntent {
+            val intent = Intent(context, KeepaliveRetryReceiver::class.java).apply {
+                putExtra(EXTRA_RETRY_PERSISTENT, owner == null)
+                owner?.let { putExtra(EXTRA_RETRY_OWNER, it) }
+                generation?.let { putExtra(EXTRA_RETRY_GENERATION, it) }
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                // owner 为空（常驻）用固定码；各 owner 独立闹钟互不覆盖。
+                owner?.hashCode() ?: 0x4B50,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        /** 后台启动被拒后排精确闹钟重试；无精确闹钟权限时回落普通闹钟。 */
+        private fun scheduleRetry(context: Context, owner: String?, generation: Long?) {
+            runCatching {
+                val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return
+                val triggerAt = SystemClock.elapsedRealtime() + RETRY_DELAY_MS
+                val pending = retryPendingIntent(context, owner, generation)
+                val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    alarm.canScheduleExactAlarms()
+                if (canExact) {
+                    alarm.setExactAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending
+                    )
+                } else {
+                    alarm.setAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending
+                    )
+                }
+            }.onFailure { FileLogger.w(TAG, "scheduleRetry failed", it) }
+        }
+
+        private fun cancelRetry(context: Context, owner: String?) {
+            runCatching {
+                val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                    ?: return
+                alarm.cancel(retryPendingIntent(context, owner, null))
+            }
         }
 
         private fun isBackgroundStartRestriction(error: Throwable): Boolean =
@@ -558,5 +650,29 @@ internal class KeepaliveOwnerRegistry {
         }
         owners.remove(owner)
         return true
+    }
+}
+
+/**
+ * 保活闹钟重试入口：后台启动前台服务被 Android 12+ 拒绝时由精确闹钟触发，
+ * 闹钟触发在系统豁免名单内，可合法拉起前台服务。任务已结束时 stopSession
+ * 已取消对应闹钟；常驻重试在划掉抑制期被 enablePersistent 直接挡回不循环。
+ */
+class KeepaliveRetryReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val persistent = intent?.getBooleanExtra(
+            TerminalKeepaliveService.EXTRA_RETRY_PERSISTENT, false
+        ) == true
+        if (persistent) {
+            TerminalKeepaliveService.enablePersistent(context)
+            return
+        }
+        val owner = intent?.getStringExtra(TerminalKeepaliveService.EXTRA_RETRY_OWNER) ?: return
+        val generation = if (intent.hasExtra(TerminalKeepaliveService.EXTRA_RETRY_GENERATION)) {
+            intent.getLongExtra(TerminalKeepaliveService.EXTRA_RETRY_GENERATION, 0L)
+        } else {
+            null
+        }
+        TerminalKeepaliveService.startSession(context, owner, generation)
     }
 }
