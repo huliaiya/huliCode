@@ -294,7 +294,7 @@ internal fun SettingsDivider() {
         modifier = Modifier.padding(horizontal = Spacing.lg),
         thickness = 0.5.dp,
         color = MaterialTheme.semanticColors.subtleBorder.copy(
-            alpha = if (glass) 0.40f else 0.75f
+            alpha = if (glass) 0.16f else 0.75f
         )
     )
 }

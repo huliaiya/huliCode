@@ -536,7 +536,6 @@ private fun ChannelPickerSheet(
                     },
                     onClick = { onPick(kind) }
                 )
-                SettingsDivider()
             }
         }
     }
@@ -579,7 +578,6 @@ private fun AccountManageSheet(
                     onClick = onConnect
                 )
             }
-            SettingsDivider()
             when (account.kind) {
                 ChannelKind.QQ -> SettingsRow(
                     icon = FeatherIcons.Key,
@@ -637,7 +635,6 @@ private fun AccountManageSheet(
                     onClick = onLogin
                 )
             }
-            SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Lock,
                 title = stringResource(R.string.im_bridge_fixed_session),
@@ -649,7 +646,6 @@ private fun AccountManageSheet(
                 onClick = onPickSession
             )
             if (account.kind == ChannelKind.QQ) {
-                SettingsDivider()
                 SettingsRow(
                     icon = FeatherIcons.Smartphone,
                     title = stringResource(R.string.im_bridge_qq_bind_qr),
@@ -657,19 +653,16 @@ private fun AccountManageSheet(
                     onClick = onLogin
                 )
             }
-            SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Edit,
                 title = stringResource(R.string.im_bridge_rename),
                 onClick = onRename
             )
-            SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.LogOut,
                 title = stringResource(R.string.im_bridge_logout),
                 onClick = onLogout
             )
-            SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Trash,
                 title = stringResource(R.string.im_bridge_delete),
@@ -701,7 +694,6 @@ private fun ReplyModesSheet(
                     subtitle = replyModeLabel(snapshot.replyMode.forKind(kind)),
                     onClick = { onCycle(kind) }
                 )
-                SettingsDivider()
             }
         }
     }
