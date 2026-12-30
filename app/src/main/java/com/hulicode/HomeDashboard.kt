@@ -2,6 +2,7 @@ package com.hulicode
 
 import android.app.ActivityManager
 import android.content.Context
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,9 +24,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -144,6 +153,50 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
         enabled = !isSsh && isBuiltinLocal && containerInstalled == true,
         rootfsPath = containerRootfsPath
     )
+    // CPU/内存曲线历史：SSH 与本地容器共用同一组滚动采样点（最多 60 个），
+    // 切换后端/配置或断连即清空，不把上一台机器的曲线接到下一台上。
+    var cpuHistory by remember(activeBackend.id, activeProfileId) {
+        mutableStateOf<List<Float>>(emptyList())
+    }
+    var memoryHistory by remember(activeBackend.id, activeProfileId) {
+        mutableStateOf<List<Float>>(emptyList())
+    }
+    val latestRemoteStats by rememberUpdatedState(remoteStats)
+    val latestContainerStats by rememberUpdatedState(containerStats)
+    val sshConnected = isSsh && connectionState == ConnectionState.CONNECTED
+    LaunchedEffect(sshConnected, activeBackend.id, activeProfileId) {
+        if (!sshConnected) {
+            if (isSsh) {
+                cpuHistory = emptyList()
+                memoryHistory = emptyList()
+            }
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            latestRemoteStats?.let { stats ->
+                cpuHistory = appendHistory(cpuHistory, stats.cpuUsedPercent.toFloat())
+                memoryHistory = appendHistory(memoryHistory, stats.memoryUsedPercent.toFloat())
+            }
+            // 远端统计每 10 秒采样一轮，曲线同频追加。
+            delay(10_000L)
+        }
+    }
+    val containerCurveEnabled = !isSsh && isBuiltinLocal && containerInstalled == true
+    LaunchedEffect(containerCurveEnabled, activeBackend.id, activeProfileId) {
+        if (!containerCurveEnabled) return@LaunchedEffect
+        while (isActive) {
+            latestContainerStats?.takeUnless { it.isEmpty }?.let { stats ->
+                stats.cpuUsedPercent?.let {
+                    cpuHistory = appendHistory(cpuHistory, it.toFloat())
+                }
+                stats.memoryPercent?.let {
+                    memoryHistory = appendHistory(memoryHistory, it.toFloat())
+                }
+            }
+            // 本地容器每 5 秒采样一轮，曲线同频追加。
+            delay(5_000L)
+        }
+    }
 
     DashboardCard(
         title = stringResource(
@@ -166,6 +219,12 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
             val stats = remoteStats
             if (connectionState == ConnectionState.CONNECTED && stats != null) {
                 StatsLines(stats)
+                UsageCurveChart(
+                    cpuHistory = cpuHistory,
+                    memoryHistory = memoryHistory,
+                    cpuPercent = stats.cpuUsedPercent,
+                    memoryPercent = stats.memoryUsedPercent
+                )
             } else if (connectionState == ConnectionState.CONNECTED) {
                 DashboardLine(stringResource(R.string.home_stats_sampling))
             }
@@ -194,11 +253,134 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
                         DashboardLine(stringResource(R.string.home_stats_sampling))
                     stats.isEmpty ->
                         DashboardLine(stringResource(R.string.home_stats_unavailable))
-                    else -> ContainerStatsLine(stats)
+                    else -> {
+                        ContainerStatsLine(stats)
+                        UsageCurveChart(
+                            cpuHistory = cpuHistory,
+                            memoryHistory = memoryHistory,
+                            cpuPercent = stats.cpuUsedPercent,
+                            memoryPercent = stats.memoryPercent
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+/** 曲线滚动窗口：最多保留最近 60 个采样点。 */
+private const val USAGE_HISTORY_MAX_POINTS = 60
+
+private fun appendHistory(history: List<Float>, value: Float): List<Float> =
+    (history + value.coerceIn(0f, 100f)).takeLast(USAGE_HISTORY_MAX_POINTS)
+
+/**
+ * 首页 CPU/运行内存占用曲线：SSH 远端与本地容器共用，纵轴固定 0–100%，
+ * 蓝线 CPU、橙线内存，线下同色淡填充；只有一个采样点时画圆点，
+ * 随采样累积成曲线。图例带当前百分比，与上方占用行同源。
+ */
+@Composable
+private fun UsageCurveChart(
+    cpuHistory: List<Float>,
+    memoryHistory: List<Float>,
+    cpuPercent: Int?,
+    memoryPercent: Int?
+) {
+    if (cpuHistory.isEmpty() && memoryHistory.isEmpty()) return
+    val cpuColor = MaterialTheme.colorScheme.primary
+    val memoryColor = MaterialTheme.colorScheme.tertiary
+    val gridColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f)
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.md)
+        ) {
+            if (cpuPercent != null) {
+                CurveLegend(cpuColor, stringResource(R.string.home_stats_cpu, cpuPercent))
+            }
+            if (memoryPercent != null) {
+                CurveLegend(
+                    memoryColor,
+                    stringResource(R.string.home_stats_memory_percent, memoryPercent)
+                )
+            }
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(72.dp)
+        ) {
+            // 0% / 50% / 100% 三条横向网格线。
+            listOf(0f, 0.5f, 1f).forEach { fraction ->
+                val y = size.height * (1f - fraction)
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 1f
+                )
+            }
+            drawUsageSeries(memoryHistory, memoryColor)
+            drawUsageSeries(cpuHistory, cpuColor)
+        }
+    }
+}
+
+@Composable
+private fun CurveLegend(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Spacer(Modifier.size(Spacing.xs))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawUsageSeries(
+    history: List<Float>,
+    color: Color
+) {
+    if (history.isEmpty()) return
+    val points = history.mapIndexed { index, value ->
+        val x = if (history.size == 1) {
+            size.width / 2f
+        } else {
+            size.width * index / (history.size - 1)
+        }
+        // 上下各留 2px，避免 0%/100% 的线贴边被裁。
+        val usableHeight = (size.height - 4f).coerceAtLeast(1f)
+        val y = 2f + usableHeight * (1f - value.coerceIn(0f, 100f) / 100f)
+        Offset(x, y)
+    }
+    if (points.size == 1) {
+        drawCircle(color = color, radius = 4f, center = points.first())
+        return
+    }
+    val fillPath = Path().apply {
+        moveTo(points.first().x, size.height)
+        points.forEach { lineTo(it.x, it.y) }
+        lineTo(points.last().x, size.height)
+        close()
+    }
+    drawPath(fillPath, color.copy(alpha = 0.12f))
+    val linePath = Path().apply {
+        moveTo(points.first().x, points.first().y)
+        points.drop(1).forEach { lineTo(it.x, it.y) }
+    }
+    drawPath(
+        linePath,
+        color,
+        style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+    drawCircle(color = color, radius = 3.5f, center = points.last())
 }
 
 @Composable
