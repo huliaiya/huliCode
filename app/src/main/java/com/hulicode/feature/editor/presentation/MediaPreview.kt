@@ -59,7 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.ZoomableImage
 import com.hulicode.core.ui.decodeSampledBitmap
+import com.hulicode.feature.editor.domain.mediaMimeTypeForMagic
 import com.hulicode.feature.editor.domain.MediaFileKind
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -138,14 +140,68 @@ private const val MAX_PREVIEW_PIXELS = 4_000_000L
 /** 外部打开/分享的单文件上限，与编辑器媒体预览 256MiB 口径一致。 */
 private const val MAX_EXTERNAL_MEDIA_BYTES = 256L * 1024 * 1024
 
-private fun mediaMimeType(kind: MediaFileKind, fileName: String): String {
+private fun mediaMimeType(kind: MediaFileKind, fileName: String, head: ByteArray? = null): String {
+    // 真实内容优先：扩展名写错时按扩展名 MIME 外部应用打不开。
+    head?.let { mediaMimeTypeForMagic(it) }?.let { return it }
     val extension = fileName.substringAfterLast('.', "").lowercase()
+    // MimeTypeMap 对 mkv/heic/avif/opus 等常返回 null，先查显式表。
+    EXPLICIT_MIME[extension]?.let { return it }
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)?.let { return it }
     return when (kind) {
         MediaFileKind.IMAGE -> "image/*"
         MediaFileKind.VIDEO -> "video/*"
         MediaFileKind.AUDIO -> "audio/*"
         MediaFileKind.PDF -> "application/pdf"
+    }
+}
+
+private val EXPLICIT_MIME = mapOf(
+    "mkv" to "video/x-matroska", "webm" to "video/webm", "mov" to "video/quicktime",
+    "heic" to "image/heic", "heif" to "image/heif", "avif" to "image/avif",
+    "opus" to "audio/opus", "flac" to "audio/flac", "m4a" to "audio/mp4",
+    "m4b" to "audio/mp4", "jfif" to "image/jpeg", "tif" to "image/tiff",
+    "tiff" to "image/tiff", "flv" to "video/x-flv", "ogv" to "video/ogg",
+    "wmv" to "video/x-ms-wmv", "wma" to "audio/x-ms-wma", "aif" to "audio/aiff",
+    "aiff" to "audio/aiff", "mts" to "video/mp2t", "m2ts" to "video/mp2t",
+    "3g2" to "video/3gpp2"
+)
+
+/** 音频焦点：播放时申请，丢失/duck 时回调暂停，暂停/销毁时释放。 */
+private class AudioFocusHelper(
+    context: Context,
+    private val onLoss: () -> Unit
+) {
+    private val audioManager =
+        context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+    private var request: android.media.AudioFocusRequest? = null
+    private val listener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+        if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+            change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+            change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+        ) {
+            onLoss()
+        }
+    }
+
+    fun request(): Boolean {
+        val manager = audioManager ?: return true
+        val req = android.media.AudioFocusRequest.Builder(
+            android.media.AudioManager.AUDIOFOCUS_GAIN
+        ).setAudioAttributes(
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+        ).setOnAudioFocusChangeListener(listener).build()
+        request = req
+        return manager.requestAudioFocus(req) ==
+            android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    fun abandon() {
+        val req = request ?: return
+        request = null
+        runCatching { audioManager?.abandonAudioFocusRequest(req) }
     }
 }
 
@@ -172,7 +228,21 @@ private suspend fun openMediaExternally(
         ).show()
         return
     }
-    val mime = mediaMimeType(kind, fileName)
+    val head = withContext(Dispatchers.IO) {
+        runCatching {
+            File(localPath).inputStream().use { input ->
+                val buf = ByteArray(32)
+                var read = 0
+                while (read < buf.size) {
+                    val n = input.read(buf, read, buf.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                buf.copyOf(read)
+            }
+        }.getOrNull()
+    }
+    val mime = mediaMimeType(kind, fileName, head)
     val intent = if (share) {
         Intent(Intent.ACTION_SEND).apply {
             type = mime
@@ -200,15 +270,30 @@ private fun shareableMediaUri(context: Context, fileName: String, source: File):
     }.getOrNull()?.let { return it }
     val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
         .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "media"
-    val dir = File(
-        File(context.cacheDir, "sent_files"),
-        source.absolutePath.hashCode().toString()
-    )
+    val sentRoot = File(context.cacheDir, "sent_files")
+    pruneSentFiles(sentRoot)
+    // 目录名用路径+大小+mtime 的 SHA-256 前缀：hashCode 易碰撞串文件。
+    val identity = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(
+            "${source.absolutePath}|${source.length()}|${source.lastModified()}"
+                .toByteArray(Charsets.UTF_8)
+        ).joinToString("") { "%02x".format(it) }.take(24)
+    val dir = File(sentRoot, identity)
     if (!dir.mkdirs() && !dir.isDirectory) return null
     val target = File(dir, safeName)
+    // 未变化复用缓存，不每次全量拷贝。
+    if (target.isFile && target.length() == source.length() &&
+        target.lastModified() >= source.lastModified()
+    ) {
+        return runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+        }.getOrNull()
+    }
+    // 写临时文件后 rename：并发分享同一文件不互相写坏。
+    val temp = File(dir, "$safeName.tmp-${System.nanoTime()}")
     val copied = runCatching {
         source.inputStream().use { input ->
-            target.outputStream().use { output ->
+            temp.outputStream().use { output ->
                 val buffer = ByteArray(64 * 1024)
                 var total = 0L
                 while (true) {
@@ -225,12 +310,37 @@ private fun shareableMediaUri(context: Context, fileName: String, source: File):
         }
     }.isSuccess
     if (!copied) {
-        runCatching { target.delete() }
+        runCatching { temp.delete() }
         return null
     }
+    runCatching { target.delete() }
+    if (!temp.renameTo(target)) {
+        runCatching { temp.delete() }
+        return null
+    }
+    target.setLastModified(source.lastModified())
     return runCatching {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
     }.getOrNull()
+}
+
+/** sent_files 清理：7 天过期删除，总量超 512MB 按旧到新删。 */
+private fun pruneSentFiles(root: File) {
+    runCatching {
+        val dirs = root.listFiles()?.filter { it.isDirectory } ?: return
+        val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        dirs.filter { it.lastModified() < cutoff }.forEach { it.deleteRecursively() }
+        val remaining = root.listFiles()?.filter { it.isDirectory }
+            ?.sortedBy { it.lastModified() } ?: return
+        var total = remaining.sumOf { dir ->
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        for (dir in remaining) {
+            if (total <= 512L * 1024 * 1024) break
+            val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            if (dir.deleteRecursively()) total -= size
+        }
+    }
 }
 
 @Composable
@@ -246,13 +356,30 @@ private fun MediaError() {
 @Composable
 private fun ImagePreview(localPath: String) {
     var bitmap by remember(localPath) { mutableStateOf<ImageBitmap?>(null) }
+    var animated by remember(localPath) {
+        mutableStateOf<android.graphics.drawable.AnimatedImageDrawable?>(null)
+    }
     var failed by remember(localPath) { mutableStateOf(false) }
-    var scale by remember(localPath) { mutableFloatStateOf(1f) }
-    var offset by remember(localPath) { mutableStateOf(Offset.Zero) }
+    val context = LocalContext.current
 
     LaunchedEffect(localPath) {
+        // GIF/动画 WebP 用 ImageDecoder 播放（API 28+），此前只显示首帧。
+        val ext = localPath.substringAfterLast('.', "").lowercase()
+        if ((ext == "gif" || ext == "webp") &&
+            android.os.Build.VERSION.SDK_INT >= 28
+        ) {
+            val drawable = withContext(Dispatchers.IO) {
+                runCatching {
+                    val source = android.graphics.ImageDecoder.createSource(File(localPath))
+                    android.graphics.ImageDecoder.decodeDrawable(source)
+                }.getOrNull()
+            }
+            if (drawable is android.graphics.drawable.AnimatedImageDrawable) {
+                animated = drawable
+                return@LaunchedEffect
+            }
+        }
         val decoded = withContext(Dispatchers.IO) {
-            // 最大边之外再按总像素封顶（约 16MB）：4096×4096 方图/细长图都不会整幅进内存。
             runCatching {
                 decodeSampledBitmap(localPath, maxEdge = 4096, maxPixels = MAX_PREVIEW_PIXELS)
             }.getOrNull()
@@ -262,27 +389,32 @@ private fun ImagePreview(localPath: String) {
 
     when {
         failed -> MediaError()
+        animated != null -> AndroidView(
+            factory = { ctx ->
+                android.widget.ImageView(ctx).apply {
+                    scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                    setImageDrawable(animated)
+                    animated?.start()
+                }
+            },
+            update = { view ->
+                if (view.drawable !== animated) {
+                    view.setImageDrawable(animated)
+                    animated?.start()
+                }
+            },
+            onRelease = { animated?.stop() },
+            modifier = Modifier.fillMaxSize()
+        )
         bitmap == null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
             CircularProgressIndicator()
         }
-        else -> Image(
+        // 复用查看器缩放（夹取/双击/锚点），此前手势可把图拖丢。
+        else -> ZoomableImage(
             bitmap = bitmap!!,
             contentDescription = null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(localPath) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 8f)
-                        offset = if (scale <= 1f) Offset.Zero else offset + pan
-                    }
-                }
-                .graphicsLayer(
-                    scaleX = scale,
-                    scaleY = scale,
-                    translationX = offset.x,
-                    translationY = offset.y
-                )
+            onTap = {},
+            modifier = Modifier.fillMaxSize()
         )
     }
 }
@@ -290,6 +422,14 @@ private fun ImagePreview(localPath: String) {
 @Composable
 private fun VideoPreview(localPath: String) {
     var failed by remember(localPath) { mutableStateOf(false) }
+    val context = LocalContext.current
+    var videoView by remember(localPath) { mutableStateOf<VideoView?>(null) }
+    val focusHelper = remember(localPath) {
+        AudioFocusHelper(context) { runCatching { videoView?.pause() } }
+    }
+    DisposableEffect(localPath) {
+        onDispose { focusHelper.abandon() }
+    }
     if (failed) {
         MediaError()
         return
@@ -297,13 +437,14 @@ private fun VideoPreview(localPath: String) {
     AndroidView(
         factory = { context ->
             VideoView(context).apply {
+                videoView = this
                 tag = localPath
                 setMediaController(MediaController(context).also { it.setAnchorView(this) })
                 setOnErrorListener { _, _, _ ->
                     failed = true
                     true
                 }
-                setOnPreparedListener { it.start() }
+                setOnPreparedListener { focusHelper.request(); it.start() }
                 setVideoPath(localPath)
             }
         },
@@ -312,11 +453,12 @@ private fun VideoPreview(localPath: String) {
             if (view.tag != localPath) {
                 view.tag = localPath
                 view.stopPlayback()
-                view.setOnPreparedListener { it.start() }
+                view.setOnPreparedListener { focusHelper.request(); it.start() }
                 view.setVideoPath(localPath)
             }
         },
         onRelease = { view ->
+            focusHelper.abandon()
             view.stopPlayback()
         },
         modifier = Modifier
@@ -336,6 +478,14 @@ private fun AudioPreview(localPath: String) {
     // prepareAsync 完成前 MediaPlayer 处于 Preparing，start/pause/seek 都会抛
     // IllegalStateException；未就绪时禁用播放与拖动。
     var prepared by remember(localPath) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val focusHelper = remember(localPath) {
+        AudioFocusHelper(context) {
+            // 焦点丢失/耳机拔出等：暂停并同步 UI 状态。
+            runCatching { player?.pause() }
+            playing = false
+        }
+    }
 
     DisposableEffect(localPath) {
         val created = runCatching {
@@ -348,6 +498,7 @@ private fun AudioPreview(localPath: String) {
                 setOnCompletionListener {
                     playing = false
                     positionMs = durationMs
+                    focusHelper.abandon()
                 }
                 setOnErrorListener { _, _, _ ->
                     playing = false
@@ -366,6 +517,7 @@ private fun AudioPreview(localPath: String) {
                 runCatching { created.release() }
             }
             player = null
+            focusHelper.abandon()
         }
     }
 
@@ -396,8 +548,10 @@ private fun AudioPreview(localPath: String) {
                     if (playing) {
                         current.pause()
                         playing = false
+                        focusHelper.abandon()
                     } else {
                         if (durationMs > 0 && positionMs >= durationMs) current.seekTo(0)
+                        focusHelper.request()
                         current.start()
                         playing = true
                     }
@@ -483,8 +637,12 @@ private fun PdfPreview(localPath: String) {
     var pageIndex by remember(localPath) { mutableIntStateOf(0) }
     var bitmap by remember(localPath) { mutableStateOf<ImageBitmap?>(null) }
     var failed by remember(localPath) { mutableStateOf(false) }
+    var retryTick by remember(localPath) { mutableIntStateOf(0) }
 
-    LaunchedEffect(localPath, pageIndex) {
+    LaunchedEffect(localPath, pageIndex, retryTick) {
+        // 翻页先清旧页位图：此前旧页图配新页码标签，失败还粘滞。
+        bitmap = null
+        failed = false
         val rendered = withContext(Dispatchers.IO) {
             runCatching {
                 ParcelFileDescriptor.open(File(localPath), ParcelFileDescriptor.MODE_READ_ONLY)
@@ -502,20 +660,24 @@ private fun PdfPreview(localPath: String) {
         if (rendered == null) failed = true else bitmap = rendered
     }
 
-    if (failed) {
-        MediaError()
-        return
-    }
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             val current = bitmap
-            if (current == null) {
-                CircularProgressIndicator()
-            } else {
-                Image(
+            when {
+                failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = stringResource(R.string.editor_media_preview_failed),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = { retryTick++ }) {
+                        Text(stringResource(R.string.editor_media_retry))
+                    }
+                }
+                current == null -> CircularProgressIndicator()
+                else -> ZoomableImage(
                     bitmap = current,
                     contentDescription = null,
-                    contentScale = ContentScale.Fit,
+                    onTap = {},
                     modifier = Modifier.fillMaxSize()
                 )
             }
