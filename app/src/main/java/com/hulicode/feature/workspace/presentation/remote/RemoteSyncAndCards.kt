@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.ui.SwipeToDeleteRow
+import com.hulicode.core.ui.globalCardCornerDp
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.SettingsDivider
@@ -237,7 +239,14 @@ fun RemoteConnectionCard(
     val sortDescription = stringResource(R.string.remote_connection_sort_long_press)
     SwipeToDeleteRow(
         onDelete = { onDelete(conn) },
-        onClick = { onEdit(conn) }
+        onClick = { onEdit(conn) },
+        // 连接卡走全局卡面：液态玻璃真折射 / MIUI 纯色 / 默认原卡面色；
+        // 此前外层 Surface + 左滑前景双层不透明 cardSurface，开玻璃仍是一块白卡。
+        transparentForeground = true,
+        foregroundModifier = Modifier.globalCardSurface(
+            RoundedCornerShape(globalCardCornerDp(Radius.lg.value).dp),
+            MaterialTheme.semanticColors.cardSurface
+        )
     ) {
         Row(
             modifier = Modifier

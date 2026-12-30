@@ -55,7 +55,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
-import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.FloatingTabBar
 import com.hulicode.core.ui.FloatingTabItem
 import com.hulicode.core.ui.SettingsDivider
@@ -203,9 +202,12 @@ fun RemoteServerScreen(
                                         animationSpec = tween(durationMillis = if (isDragging) 120 else 220),
                                         label = "connectionDragElevation"
                                     )
+                                    // 卡面材质在 RemoteConnectionCard 的左滑前景上
+                                    // （globalCardSurface 液态玻璃），这里只留拖拽缩放/阴影，
+                                    // 容器必须透明，否则不透明色盖住玻璃成白卡。
                                     Surface(
                                         shape = RoundedCornerShape(Radius.lg),
-                                        color = MaterialTheme.semanticColors.cardSurface,
+                                        color = androidx.compose.ui.graphics.Color.Transparent,
                                         shadowElevation = dragElevation,
                                         modifier = Modifier
                                             .fillMaxWidth()

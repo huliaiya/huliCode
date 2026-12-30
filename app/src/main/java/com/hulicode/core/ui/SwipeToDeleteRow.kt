@@ -70,6 +70,10 @@ import kotlinx.coroutines.launch
  * @param selected 多选模式下该行是否勾选。
  * @param onToggleSelect 多选模式下整行点击 / 勾选框点击的回调。
  * @param selectable false 时该行在多选模式下不可勾选（勾选框置灰，如不可编辑的提示词片段）。
+ * @param transparentForeground true 时表层不刷不透明卡面色，改由 [foregroundModifier]
+ *   提供卡面（如全局液态玻璃 globalCardSurface，连接与同步的连接卡）；玻璃随表层
+ *   一起左滑露出红钮，未滑开时红钮 alpha 为 0 不会透出。默认 false 保持原不透明前景。
+ * @param foregroundModifier 追加到表层行上的修饰符（卡面材质/圆角裁剪），仅普通模式生效。
  * @param content 表层行内容；背景由本组件提供，内边距由调用方内容自带（与既有各页用法一致）。
  */
 @Composable
@@ -82,6 +86,8 @@ fun SwipeToDeleteRow(
     selected: Boolean = false,
     onToggleSelect: () -> Unit = {},
     selectable: Boolean = true,
+    transparentForeground: Boolean = false,
+    foregroundModifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     // 左滑前景必须不透明：语义卡面在玻璃下 alpha 低，未滑开会透出底层红钮。
@@ -189,7 +195,11 @@ fun SwipeToDeleteRow(
             modifier = Modifier
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .fillMaxWidth()
-                .background(rowBackground)
+                .then(foregroundModifier)
+                .then(
+                    if (transparentForeground) Modifier
+                    else Modifier.background(rowBackground)
+                )
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragStart = {
