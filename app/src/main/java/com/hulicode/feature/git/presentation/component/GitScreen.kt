@@ -359,7 +359,11 @@ fun GitScreen(
             repos = state.pickerCandidates,
             scanning = state.pickerScanning,
             currentRepo = state.currentRepo,
+            primaryRepo = state.sessionRepoPath,
+            extraRepoPaths = state.extraRepoPaths,
             onSelect = viewModel::switchRepo,
+            onToggleExtra = viewModel::toggleExtraRepo,
+            onPromote = viewModel::promoteRepo,
             onDismiss = viewModel::hideRepoPicker
         )
     }
@@ -368,6 +372,10 @@ fun GitScreen(
         RepoMenuSheet(
             state = state,
             onDismiss = { showRepoMenu = false },
+            onViewRepo = { path ->
+                showRepoMenu = false
+                viewModel.viewBoundRepo(path)
+            },
             onChangeRepo = {
                 showRepoMenu = false
                 viewModel.showRepoPicker()
@@ -387,7 +395,7 @@ fun GitScreen(
         AppAlertDialog(
             onDismissRequest = viewModel::dismissUnbind,
             title = { Text(stringResource(R.string.git_unbind_confirm_title)) },
-            text = { Text(stringResource(R.string.git_unbind_confirm_desc, state.sessionRepoPath.orEmpty())) },
+            text = { Text(stringResource(R.string.git_unbind_confirm_desc, state.currentRepo ?: state.sessionRepoPath.orEmpty())) },
             confirmButton = {
                 TextButton(onClick = { viewModel.confirmUnbind() }) {
                     Text(stringResource(R.string.git_unbind), color = MaterialTheme.colorScheme.error)
@@ -720,7 +728,11 @@ private fun RepoPickerSheet(
     repos: List<String>,
     scanning: Boolean,
     currentRepo: String?,
+    primaryRepo: String?,
+    extraRepoPaths: List<String>,
     onSelect: (String) -> Unit,
+    onToggleExtra: (String) -> Unit,
+    onPromote: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val entries = remember(workspaceRoot, repos, subdirs) {
@@ -740,6 +752,12 @@ private fun RepoPickerSheet(
                 text = stringResource(R.string.git_repo_selector_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.xs)
+            )
+            Text(
+                text = stringResource(R.string.git_bind_multi_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().padding(bottom = Spacing.md)
             )
             if (scanning) {
@@ -773,7 +791,11 @@ private fun RepoPickerSheet(
                             workspaceRoot = workspaceRoot,
                             isRepo = path in repos,
                             isSelected = path == currentRepo,
-                            onClick = { onSelect(path) }
+                            isPrimary = path == primaryRepo,
+                            isExtraBound = path in extraRepoPaths,
+                            onClick = { onSelect(path) },
+                            onToggleExtra = { onToggleExtra(path) },
+                            onPromote = { onPromote(path) }
                         )
                     }
                 }
@@ -788,7 +810,11 @@ private fun RepoPickerRow(
     workspaceRoot: String,
     isRepo: Boolean,
     isSelected: Boolean,
-    onClick: () -> Unit
+    isPrimary: Boolean,
+    isExtraBound: Boolean,
+    onClick: () -> Unit,
+    onToggleExtra: () -> Unit,
+    onPromote: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -824,6 +850,26 @@ private fun RepoPickerRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        } else if (isPrimary) {
+            Text(
+                text = stringResource(R.string.git_primary_repo),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+        } else {
+            if (isExtraBound) {
+                TextButton(onClick = onPromote) {
+                    Text(stringResource(R.string.git_promote_primary))
+                }
+            }
+            TextButton(onClick = onToggleExtra) {
+                Text(
+                    stringResource(
+                        if (isExtraBound) R.string.git_unbind_extra else R.string.git_bind_extra
+                    )
+                )
+            }
         }
     }
 }
@@ -1150,6 +1196,7 @@ private fun RepoInfoBanner(
 private fun RepoMenuSheet(
     state: GitViewModel.GitUiState,
     onDismiss: () -> Unit,
+    onViewRepo: (String) -> Unit,
     onChangeRepo: () -> Unit,
     onManageRemotes: () -> Unit,
     onUnbind: () -> Unit
@@ -1196,8 +1243,59 @@ private fun RepoMenuSheet(
                     color = MaterialTheme.colorScheme.tertiary
                 )
             }
+            // 本对话绑定的全部仓库：点任意一个切换 Git 页查看，主仓库有标记。
+            val boundRepos = (listOfNotNull(state.sessionRepoPath) + state.extraRepoPaths).distinct()
+            if (boundRepos.size > 1) {
+                Text(
+                    text = stringResource(R.string.git_bound_repos_title, boundRepos.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(color = MaterialTheme.semanticColors.mutedSurface, shape = RoundedCornerShape(Radius.md)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        boundRepos.forEach { repo ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { onViewRepo(repo) }
+                                    .padding(Spacing.md),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = repoDisplayPath(repo, state.workspaceRoot),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (repo == state.currentRepo) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    fontWeight = if (repo == state.currentRepo) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (repo == state.sessionRepoPath) {
+                                    Text(
+                                        text = stringResource(R.string.git_primary_repo),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Surface(color = MaterialTheme.semanticColors.mutedSurface, shape = RoundedCornerShape(Radius.md)) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(R.string.git_add_bound_repo),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.fillMaxWidth().clickable(onClick = onChangeRepo).padding(Spacing.md)
+                    )
                     Text(
                         text = stringResource(R.string.git_change_repo),
                         style = MaterialTheme.typography.bodyMedium,

@@ -190,13 +190,39 @@ class TurnContextFactory @Inject constructor(
                 rawUserRequest = request,
                 attachments = inputAttachments.map { it.toTurnAttachment() }
             ),
-            loopGuard = loopGuard
+            loopGuard = loopGuard,
+            boundRepoPaths = boundRepoPathsFor(session),
+            workspaceRootPath = session?.workspacePath.orEmpty()
         )
         return PreparedTurnContext(
             context,
             toolsForRoomSession(agentDefinition, isSub, goalActive, deniedToolsFor(workspacePath)),
             goalActive
         )
+    }
+
+    /**
+     * 本对话绑定的全部仓库（主仓库 + 附加绑定），供系统提示词列出多仓库路径。
+     * 子代理会话继承父会话的附加绑定；只保留工作区根内真实存在的目录，
+     * 失效绑定不进提示词（Git 页仍可看到并解绑）。单仓库时返回空列表，
+     * 保持单仓库会话提示词与此前一致。
+     */
+    private suspend fun boundRepoPathsFor(session: ChatSession?): List<String> {
+        if (session == null) return emptyList()
+        val rootSession = session.parentId
+            ?.let { runCatching { sessionUseCase.getSessionById(it) }.getOrNull() }
+            ?: session
+        if (rootSession.extraRepoPaths.isEmpty()) return emptyList()
+        val workspaceRoot = rootSession.workspacePath.trimEnd('/')
+        if (workspaceRoot.isBlank()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            // 远程 SSH 工作区根不是本地目录，无法用 File 校验，只做路径归属过滤。
+            val localRoot = java.io.File(workspaceRoot).isDirectory
+            rootSession.boundRepoPaths.filter { path ->
+                (path == workspaceRoot || path.startsWith("$workspaceRoot/")) &&
+                    (!localRoot || java.io.File(path).isDirectory)
+            }.takeIf { it.size > 1 }.orEmpty()
+        }
     }
 
     /** 该工作区生效规则（项目 + 全局）中被整工具禁止的工具名。 */

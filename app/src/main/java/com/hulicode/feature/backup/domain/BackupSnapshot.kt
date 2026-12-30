@@ -664,7 +664,9 @@ data class ChatSessionDto(
     val backendInstanceId: String? = null,
     val workspaceId: String? = null,
     val repoPath: String? = null,
-    val repoOwnerSessionId: String? = null
+    val repoOwnerSessionId: String? = null,
+    /** 附加绑定仓库路径（一个对话多个仓库）；旧备份缺省为空。 */
+    val extraRepoPaths: List<String> = emptyList()
 )
 
 @Serializable

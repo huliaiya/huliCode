@@ -4,7 +4,7 @@
     <string name="chat_delete_repo_keep_hint">By default files, scripts and the dedicated repository created by this session are deleted too. Turn off to keep files. External/shared repositories are never deleted.</string>
 
     <string name="git_empty_title">No repository bound to this session</string>
-    <string name="git_empty_hint">Each session binds its own repository. The binding is stored in the session and follows session switching.</string>
+    <string name="git_empty_hint">Each session can bind multiple repositories (one primary plus extras). Bindings are stored in the session and follow session switching.</string>
     <string name="git_pick_existing_scanning">Scanning workspace for repositories…</string>
     <string name="git_pick_existing_empty">No Git repositories found in this workspace yet. Initialize or clone one first.</string>
     <string name="git_bind_success">Bound repository %1$s</string>
@@ -13,6 +13,15 @@
     <string name="git_unbind_confirm_desc">Only the binding between this session and %1$s will be removed. Repository files are kept.</string>
     <string name="git_unbind_success">Repository unbound</string>
     <string name="git_change_repo">Change repository</string>
+    <string name="git_add_bound_repo">Add bound repository</string>
+    <string name="git_bind_extra">Bind</string>
+    <string name="git_unbind_extra">Unbind</string>
+    <string name="git_primary_repo">Primary</string>
+    <string name="git_promote_primary">Make primary</string>
+    <string name="git_promote_primary_success">%1$s is now the primary repository; the previous primary stays bound</string>
+    <string name="git_bind_extra_success">Bound repository %1$s; this chat now has %2$d bound repositories</string>
+    <string name="git_bound_repos_title">Repositories bound to this chat (%1$d)</string>
+    <string name="git_bind_multi_hint">One chat can bind multiple repositories: tap a repository to view it, tap Bind to add it to this chat, or make a bound repository primary.</string>
     <string name="git_shared_repo_warning">Shared repository: %1$d other session(s) bind the same path; UI state stays independent</string>
     <string name="git_open_in_browser">Open repository in browser</string>
     <string name="git_open_commit_in_browser">Open commit in browser</string>

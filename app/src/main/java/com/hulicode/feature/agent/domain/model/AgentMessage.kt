@@ -105,7 +105,14 @@ data class AgentContext(
     /** 防循环恢复参数：主代理在循环打断重试时通过 [com.hulicode.feature.agent.domain.workflow.loop.LoopRetryPolicy.retryContext] 写入。 */
     val loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT,
     /** 当前工具调用 id：管线执行工具时写入，供工具把审批快照与本次调用绑定。 */
-    val toolCallId: String? = null
+    val toolCallId: String? = null,
+    /**
+     * 本对话绑定的全部仓库宿主路径（主仓库在前、附加绑定在后）；只有一个/没有时为空列表，
+     * 系统提示词只在多仓库时列出，避免单仓库会话的提示词无谓变化。
+     */
+    val boundRepoPaths: List<String> = emptyList(),
+    /** 会话工作区根宿主路径；把 [boundRepoPaths] 换算成容器内 ~/workspace/… 显示路径用。 */
+    val workspaceRootPath: String = ""
 ) {
     /**
      * 工具授权判定用的有效模式：goal 自主循环激活期间按 AUTO 放行（保留灾难性安全防护），

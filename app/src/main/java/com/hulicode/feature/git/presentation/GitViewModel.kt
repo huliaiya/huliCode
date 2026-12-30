@@ -154,8 +154,10 @@ class GitViewModel @Inject constructor(
         val diffData: DiffData? = null,
         /** 当前会话 id；Git 页的所有仓库操作都绑定到它。 */
         val sessionId: String? = null,
-        /** 当前会话绑定的仓库路径（null 表示未绑定，显示空状态）。 */
+        /** 当前会话绑定的主仓库路径（null 表示未绑定主仓库）。 */
         val sessionRepoPath: String? = null,
+        /** 当前会话附加绑定的仓库路径（一个对话可绑定多个仓库，主仓库之外）。 */
+        val extraRepoPaths: List<String> = emptyList(),
         /** 当前会话的工作区根（克隆目标、仓库选择扫描范围）。 */
         val sessionWorkspaceRoot: String = "",
         /** 其他同样绑定该仓库路径的根源会话数量（> 0 提示共享仓库）。 */
@@ -194,34 +196,51 @@ class GitViewModel @Inject constructor(
                     else sessionUseCase.observeSession(id)
                 }
                 .map { session ->
-                    session?.id to session?.repoPath?.trim()?.takeIf { it.isNotBlank() }
+                    Triple(
+                        session?.id,
+                        session?.repoPath?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() },
+                        session?.extraRepoPaths.orEmpty()
+                    )
                 }
                 .distinctUntilChanged()
-                .collectLatest { (sid, repoPath) -> applySession(sid, repoPath) }
+                .collectLatest { (sid, repoPath, extras) -> applySession(sid, repoPath, extras) }
         }
     }
 
     private var sessionEmissionObserved = false
 
     /** 切换会话/仓库绑定时重置上一会话的展示状态，避免旧仓库的未提交改动与暂存状态串到新会话。 */
-    private suspend fun applySession(sessionId: String?, repoPath: String?) {
+    private suspend fun applySession(sessionId: String?, repoPath: String?, extraRepoPaths: List<String>) {
         val previous = _state.value
         val firstEmission = !sessionEmissionObserved
         sessionEmissionObserved = true
         val bindingChanged = firstEmission || previous.sessionId != sessionId || previous.sessionRepoPath != repoPath
-        if (repository.sessionRepoPath != repoPath) repository.setSessionRepoPath(repoPath)
-        repository.setRepoPath(null)
+        repository.setSessionRepoPaths(repoPath, extraRepoPaths)
+        if (!bindingChanged) {
+            // 只增删附加绑定：不重置当前查看仓库的状态，只同步绑定列表。
+            _state.update {
+                it.copy(
+                    extraRepoPaths = extraRepoPaths,
+                    repos = repository.boundRepoPaths,
+                    currentRepo = it.currentRepo?.takeIf { repo -> repo in repository.boundRepoPaths }
+                        ?: repoPath
+                )
+            }
+            return
+        }
+        repository.setRepoPath(repoPath)
         _state.update {
             it.copy(
                 sessionId = sessionId,
                 sessionRepoPath = repoPath,
+                extraRepoPaths = extraRepoPaths,
                 sessionWorkspaceRoot = resolveWorkspaceRoot(sessionId),
                 sharedRepoCount = 0,
                 platform = null,
                 remotes = emptyList(),
                 currentBranch = "",
-                currentRepo = null,
-                repos = emptyList()
+                currentRepo = repoPath,
+                repos = repository.boundRepoPaths
             )
         }
         if (bindingChanged) {
@@ -330,13 +349,13 @@ class GitViewModel @Inject constructor(
      */
     fun loadBranches() {
         if (_state.value.branchesLoading || _state.value.branchesLoaded) return
-        val capturedRepo = _state.value.sessionRepoPath
+        val capturedRepo = _state.value.currentRepo
         val capturedSession = _state.value.sessionId
         _state.update { it.copy(branchesLoading = true) }
         viewModelScope.launch {
             try {
                 val allRefs = repository.loadAllRefs()
-                if (_state.value.sessionRepoPath != capturedRepo || _state.value.sessionId != capturedSession) return@launch
+                if (_state.value.currentRepo != capturedRepo || _state.value.sessionId != capturedSession) return@launch
                 // 用全量 refs 更新 graph 标注（远程分支+标签补全）。
                 val graph = repository.graphAppend(_state.value.graph.commits, allRefs.refsByCommit)
                 val commits = graph.toGitCommits()
@@ -356,11 +375,11 @@ class GitViewModel @Inject constructor(
      */
     private fun refreshBranchesIfLoaded() {
         if (!_state.value.branchesLoaded) return
-        val capturedRepo = _state.value.sessionRepoPath
+        val capturedRepo = _state.value.currentRepo
         viewModelScope.launch {
             try {
                 val allRefs = repository.loadAllRefs()
-                if (_state.value.sessionRepoPath != capturedRepo) return@launch
+                if (_state.value.currentRepo != capturedRepo) return@launch
                 _state.update { it.copy(branches = allRefs.branches, tags = allRefs.tags) }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -392,7 +411,16 @@ class GitViewModel @Inject constructor(
                     }
                 }
                 val subdirs = repository.listSubdirectoriesAt(wsRoot)
-                val bound = boundRepo
+                // 多仓库绑定：当前查看的仓库可以是附加绑定；失效/未选时回退主仓库，
+                // 主仓库为空但有附加绑定时直接看第一个附加仓库，不显示空状态。
+                val boundPaths = (listOfNotNull(boundRepo?.takeIf { it.isNotBlank() }) +
+                    _state.value.extraRepoPaths).distinct()
+                val preferred = _state.value.currentRepo?.takeIf { it in boundPaths }
+                val bound = preferred?.takeIf { repository.isGitRepo(it) }
+                    ?: boundPaths.firstOrNull { repository.isGitRepo(it) }
+                    ?: preferred ?: boundPaths.firstOrNull()
+                repository.setSessionRepoPaths(boundRepo, _state.value.extraRepoPaths)
+                repository.setRepoPath(bound)
                 if (bound.isNullOrBlank()) {
                     _state.update { it.copy(
                         loading = false, notARepo = true, repos = emptyList(), subdirs = subdirs,
@@ -426,7 +454,7 @@ class GitViewModel @Inject constructor(
                         loading = false, notARepo = false, status = snap.status, commits = commits,
                         graph = snap.graph, hasRemote = snap.hasRemote, hasIdentity = snap.hasIdentity,
                         untrackedDirFiles = snap.untrackedDirFiles, branchesLoaded = false, branchesLoading = false,
-                        branches = emptyList(), tags = emptyList(), repos = listOf(bound), subdirs = subdirs,
+                        branches = emptyList(), tags = emptyList(), repos = boundPaths, subdirs = subdirs,
                         workspaceRoot = wsRoot, currentRepo = bound, remotes = remotes,
                         platform = primary?.ref, currentBranch = branch, sharedRepoCount = shared
                     )
@@ -448,14 +476,14 @@ class GitViewModel @Inject constructor(
         onComplete: (suspend () -> Unit)? = null
     ) {
         if (_state.value.busy) return
-        val capturedRepo = _state.value.sessionRepoPath
+        val capturedRepo = _state.value.currentRepo
         val capturedSession = _state.value.sessionId
         _state.update { it.copy(busy = true, toast = null) }
         viewModelScope.launch {
             val name = context.getString(nameRes)
             val msg = try {
-                if (_state.value.sessionRepoPath != capturedRepo || _state.value.sessionId != capturedSession ||
-                    repository.sessionRepoPath != capturedRepo) {
+                if (_state.value.currentRepo != capturedRepo || _state.value.sessionId != capturedSession ||
+                    capturedRepo !in repository.boundRepoPaths) {
                     throw GitCommandFailureException("仓库已切换，操作已取消")
                 }
                 action()
@@ -611,7 +639,10 @@ class GitViewModel @Inject constructor(
     fun hideRepoPicker() = _state.update { it.copy(repoPickerVisible = false) }
 
     /**
-     * 把已有仓库绑定到当前会话（更换仓库）：先校验目标是 git 仓库，旧绑定被替换，仓库文件不删除。
+     * 从仓库选择弹窗点选一个仓库：
+     * - 已绑定（主仓库或附加仓库）→ 只切换 Git 页当前查看的仓库，不改绑定关系；
+     * - 未绑定且已有主仓库 → 作为附加仓库绑定到当前对话（一个对话可绑定多个仓库），并切过去看；
+     * - 还没有主仓库 → 绑为主仓库（原有空状态流程）。
      */
     fun switchRepo(path: String) {
         if (_state.value.busy) return
@@ -620,20 +651,145 @@ class GitViewModel @Inject constructor(
         if (sid.isNullOrBlank()) return
         viewModelScope.launch {
             try {
-                val clean = path.trimEnd('/')
+                val clean = path.trim().trimEnd('/')
+                if (!repository.isGitRepo(clean)) {
+                    _state.update { it.copy(toast = context.getString(R.string.git_toast_not_repo)) }
+                    return@launch
+                }
+                val state = _state.value
+                when {
+                    clean == state.sessionRepoPath || clean in state.extraRepoPaths -> {
+                        repository.setRepoPath(clean)
+                        _state.update { it.copy(currentRepo = clean) }
+                        refresh()
+                    }
+                    state.sessionRepoPath.isNullOrBlank() -> {
+                        bindSession(sid, clean, owned = clean.contains("/.hulicode-session-repos/"))
+                        _state.update { it.copy(toast = context.getString(R.string.git_bind_success, clean.substringAfterLast('/').ifBlank { clean })) }
+                        refresh()
+                    }
+                    else -> {
+                        val extras = (state.extraRepoPaths + clean).distinct()
+                        sessionUseCase.updateExtraRepoPaths(sid, extras)
+                        repository.setSessionRepoPaths(state.sessionRepoPath, extras)
+                        repository.setRepoPath(clean)
+                        _state.update {
+                            it.copy(
+                                extraRepoPaths = extras, currentRepo = clean,
+                                repos = repository.boundRepoPaths,
+                                toast = context.getString(
+                                    R.string.git_bind_extra_success,
+                                    clean.substringAfterLast('/').ifBlank { clean },
+                                    extras.size + 1
+                                )
+                            )
+                        }
+                        refresh()
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                FileLogger.e(TAG, "绑定/切换仓库失败", e)
+                _state.update { it.copy(toast = context.getString(R.string.git_toast_switch_repo_failed, e.message)) }
+            }
+        }
+    }
+
+    /**
+     * 在仓库选择弹窗里勾选/取消勾选附加绑定（弹窗不关闭，可连续绑多个）。
+     * 主仓库不能在这里取消（走解绑流程，解绑主仓库时第一个附加仓库自动升为主仓库）。
+     */
+    fun toggleExtraRepo(path: String) {
+        if (_state.value.busy) return
+        val sid = _state.value.sessionId ?: return
+        val clean = path.trim().trimEnd('/')
+        if (clean.isBlank() || clean == _state.value.sessionRepoPath) return
+        viewModelScope.launch {
+            try {
+                val state = _state.value
+                if (clean in state.extraRepoPaths) {
+                    val extras = state.extraRepoPaths - clean
+                    sessionUseCase.updateExtraRepoPaths(sid, extras)
+                    repository.setSessionRepoPaths(state.sessionRepoPath, extras)
+                    val viewed = if (state.currentRepo == clean) state.sessionRepoPath else state.currentRepo
+                    repository.setRepoPath(viewed)
+                    _state.update {
+                        it.copy(
+                            extraRepoPaths = extras, currentRepo = viewed,
+                            repos = repository.boundRepoPaths,
+                            toast = context.getString(R.string.git_unbind_success)
+                        )
+                    }
+                    if (state.currentRepo == clean) refresh()
+                } else {
+                    if (!repository.isGitRepo(clean)) {
+                        _state.update { it.copy(toast = context.getString(R.string.git_toast_not_repo)) }
+                        return@launch
+                    }
+                    if (state.sessionRepoPath.isNullOrBlank()) {
+                        // 还没有主仓库时勾选即绑为主仓库。
+                        bindSession(sid, clean, owned = clean.contains("/.hulicode-session-repos/"))
+                        _state.update { it.copy(toast = context.getString(R.string.git_bind_success, clean.substringAfterLast('/').ifBlank { clean })) }
+                        refresh()
+                        return@launch
+                    }
+                    val extras = (state.extraRepoPaths + clean).distinct()
+                    sessionUseCase.updateExtraRepoPaths(sid, extras)
+                    repository.setSessionRepoPaths(state.sessionRepoPath, extras)
+                    _state.update {
+                        it.copy(
+                            extraRepoPaths = extras, repos = repository.boundRepoPaths,
+                            toast = context.getString(
+                                R.string.git_bind_extra_success,
+                                clean.substringAfterLast('/').ifBlank { clean },
+                                extras.size + 1
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                FileLogger.e(TAG, "附加绑定切换失败", e)
+                _state.update { it.copy(toast = context.getString(R.string.git_toast_switch_repo_failed, e.message)) }
+            }
+        }
+    }
+
+    /** 把某个已绑定的附加仓库设为主仓库；原主仓库降为附加绑定，不丢绑定关系。 */
+    fun promoteRepo(path: String) {
+        if (_state.value.busy) return
+        val sid = _state.value.sessionId ?: return
+        val clean = path.trim().trimEnd('/')
+        if (clean.isBlank() || clean == _state.value.sessionRepoPath) return
+        viewModelScope.launch {
+            try {
                 if (!repository.isGitRepo(clean)) {
                     _state.update { it.copy(toast = context.getString(R.string.git_toast_not_repo)) }
                     return@launch
                 }
                 bindSession(sid, clean, owned = clean.contains("/.hulicode-session-repos/"))
-                _state.update { it.copy(toast = context.getString(R.string.git_bind_success, clean.substringAfterLast('/').ifBlank { clean })) }
+                _state.update {
+                    it.copy(toast = context.getString(
+                        R.string.git_promote_primary_success,
+                        clean.substringAfterLast('/').ifBlank { clean }
+                    ))
+                }
                 refresh()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                FileLogger.e(TAG, "切换仓库失败", e)
+                FileLogger.e(TAG, "设为主仓库失败", e)
                 _state.update { it.copy(toast = context.getString(R.string.git_toast_switch_repo_failed, e.message)) }
             }
         }
+    }
+
+    /** 切换 Git 页当前查看的已绑定仓库（不改绑定关系）。 */
+    fun viewBoundRepo(path: String) {
+        val clean = path.trim().trimEnd('/')
+        if (clean !in repository.boundRepoPaths) return
+        repository.setRepoPath(clean)
+        _state.update { it.copy(currentRepo = clean) }
+        refresh()
     }
 
     /** 请求解绑当前会话仓库（仅解除绑定，不删文件）。 */
@@ -643,17 +799,59 @@ class GitViewModel @Inject constructor(
         val sid = _state.value.sessionId ?: return
         _state.update { it.copy(showUnbindConfirm = false) }
         viewModelScope.launch {
-            sessionUseCase.updateRepoBinding(sid, null)
-            // 解绑仓库不撤销远程凭据注入：自动注入默认开、与单个仓库绑定
-            // 无关，撤销只发生在凭证页关开关或断开连接时。
-            repository.setSessionRepoPath(null)
-            _state.update {
-                it.copy(
-                    sessionRepoPath = null, currentRepo = null, notARepo = true, loading = false,
-                    status = null, graph = GitGraph.EMPTY, commits = emptyList(), branches = emptyList(),
-                    tags = emptyList(), stashes = emptyList(), hasRemote = false, platform = null,
-                    remotes = emptyList(), sharedRepoCount = 0, toast = context.getString(R.string.git_unbind_success)
-                )
+            val state = _state.value
+            val viewed = state.currentRepo ?: state.sessionRepoPath
+            when {
+                viewed != null && viewed in state.extraRepoPaths -> {
+                    // 解绑附加仓库：只解除这一条绑定，主仓库和其余附加绑定不动。
+                    val extras = state.extraRepoPaths - viewed
+                    sessionUseCase.updateExtraRepoPaths(sid, extras)
+                    repository.setSessionRepoPaths(state.sessionRepoPath, extras)
+                    repository.setRepoPath(state.sessionRepoPath)
+                    _state.update {
+                        it.copy(
+                            extraRepoPaths = extras, currentRepo = state.sessionRepoPath,
+                            repos = repository.boundRepoPaths,
+                            toast = context.getString(R.string.git_unbind_success)
+                        )
+                    }
+                    refresh()
+                }
+                state.extraRepoPaths.isNotEmpty() -> {
+                    // 解绑主仓库但还有附加绑定：第一个附加仓库升为主仓库，对话不回到未绑定状态。
+                    val promoted = state.extraRepoPaths.first()
+                    val extras = state.extraRepoPaths - promoted
+                    sessionUseCase.updateRepoBinding(sid, promoted, ownedBySession = false)
+                    sessionUseCase.updateExtraRepoPaths(sid, extras)
+                    repository.setSessionRepoPaths(promoted, extras)
+                    repository.setRepoPath(promoted)
+                    _state.update {
+                        it.copy(
+                            sessionRepoPath = promoted, extraRepoPaths = extras,
+                            currentRepo = promoted, repos = repository.boundRepoPaths,
+                            toast = context.getString(R.string.git_unbind_success)
+                        )
+                    }
+                    refresh()
+                }
+                else -> {
+                    sessionUseCase.updateRepoBinding(sid, null)
+                    sessionUseCase.updateExtraRepoPaths(sid, emptyList())
+                    // 解绑仓库不撤销远程凭据注入：自动注入默认开、与单个仓库绑定
+                    // 无关，撤销只发生在凭证页关开关或断开连接时。
+                    repository.setSessionRepoPaths(null, emptyList())
+                    repository.setRepoPath(null)
+                    _state.update {
+                        it.copy(
+                            sessionRepoPath = null, extraRepoPaths = emptyList(),
+                            currentRepo = null, repos = emptyList(),
+                            notARepo = true, loading = false,
+                            status = null, graph = GitGraph.EMPTY, commits = emptyList(), branches = emptyList(),
+                            tags = emptyList(), stashes = emptyList(), hasRemote = false, platform = null,
+                            remotes = emptyList(), sharedRepoCount = 0, toast = context.getString(R.string.git_unbind_success)
+                        )
+                    }
+                }
             }
         }
     }
@@ -713,9 +911,23 @@ class GitViewModel @Inject constructor(
     }
 
     private suspend fun bindSession(sessionId: String, path: String, owned: Boolean) {
-        sessionUseCase.updateRepoBinding(sessionId, path, ownedBySession = owned)
-        _state.update { it.copy(sessionId = sessionId, sessionRepoPath = path, currentRepo = path, notARepo = false) }
-        repository.setSessionRepoPath(path)
+        val clean = path.trim().trimEnd('/')
+        val oldPrimary = _state.value.sessionRepoPath?.takeIf { it.isNotBlank() && it != clean }
+        // 一个对话可绑定多个仓库：换主仓库（克隆/初始化/设为主）时旧主仓库降为附加绑定，
+        // 不再像以前那样被替换掉绑定关系；旧主仓库不是有效 git 仓库时不保留。
+        val extras = (_state.value.extraRepoPaths +
+            listOfNotNull(oldPrimary?.takeIf { repository.isGitRepo(it) }))
+            .filter { it != clean }.distinct()
+        sessionUseCase.updateRepoBinding(sessionId, clean, ownedBySession = owned)
+        sessionUseCase.updateExtraRepoPaths(sessionId, extras)
+        repository.setSessionRepoPaths(clean, extras)
+        repository.setRepoPath(clean)
+        _state.update {
+            it.copy(
+                sessionId = sessionId, sessionRepoPath = clean, extraRepoPaths = extras,
+                currentRepo = clean, repos = repository.boundRepoPaths, notARepo = false
+            )
+        }
     }
 
     /** 执行写操作后完整刷新（包括远程、平台、共享仓库状态）。 */
@@ -725,14 +937,14 @@ class GitViewModel @Inject constructor(
         action: suspend () -> Any?
     ) {
         if (_state.value.busy) return
-        val capturedRepo = _state.value.sessionRepoPath
+        val capturedRepo = _state.value.currentRepo
         val capturedSession = _state.value.sessionId
         _state.update { it.copy(busy = true, toast = null) }
         viewModelScope.launch {
             val name = context.getString(nameRes)
             val msg = try {
-                if (_state.value.sessionRepoPath != capturedRepo || _state.value.sessionId != capturedSession ||
-                    repository.sessionRepoPath != capturedRepo) {
+                if (_state.value.currentRepo != capturedRepo || _state.value.sessionId != capturedSession ||
+                    capturedRepo !in repository.boundRepoPaths) {
                     throw GitCommandFailureException("仓库已切换，操作已取消")
                 }
                 action()

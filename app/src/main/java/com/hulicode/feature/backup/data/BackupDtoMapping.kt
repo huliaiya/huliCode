@@ -4,6 +4,7 @@ import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.agent.data.local.entity.AgentMessageEntity
 import com.hulicode.feature.agent.data.local.entity.ChatSessionEntity
+import com.hulicode.feature.agent.domain.session.SessionRepoBindings
 import com.hulicode.feature.agent.data.local.entity.TodoItemEntity
 import com.hulicode.feature.backup.domain.AgentMessageDto
 import com.hulicode.feature.backup.domain.ChatSessionDto
@@ -546,7 +547,8 @@ internal fun ChatSessionEntity.toDto() = ChatSessionDto(
     model = model, isPinned = isPinned, parentId = parentId, subagentType = subagentType,
     workflowId = workflowId, workflowState = workflowState,
     backendInstanceId = backendInstanceId, workspaceId = workspaceId,
-    repoPath = repoPath, repoOwnerSessionId = repoOwnerSessionId
+    repoPath = repoPath, repoOwnerSessionId = repoOwnerSessionId,
+    extraRepoPaths = SessionRepoBindings.decode(extraRepoPaths)
 )
 
 internal fun ChatSessionDto.toEntity() = ChatSessionEntity(
@@ -555,7 +557,8 @@ internal fun ChatSessionDto.toEntity() = ChatSessionEntity(
     model = model, isPinned = isPinned, parentId = parentId, subagentType = subagentType,
     workflowId = workflowId, workflowState = workflowState,
     backendInstanceId = backendInstanceId, workspaceId = workspaceId,
-    repoPath = repoPath, repoOwnerSessionId = repoOwnerSessionId
+    repoPath = repoPath, repoOwnerSessionId = repoOwnerSessionId,
+    extraRepoPaths = SessionRepoBindings.encode(extraRepoPaths)
 )
 
 internal fun AgentMessageEntity.toDto() = AgentMessageDto(

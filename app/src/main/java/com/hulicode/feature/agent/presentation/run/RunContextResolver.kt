@@ -15,7 +15,9 @@ import javax.inject.Singleton
 internal data class RunContext(
     val backend: ExecutionBackend,
     val workspace: Workspace,
-    val browserToken: BrowserWorkspaceToken?
+    val browserToken: BrowserWorkspaceToken?,
+    /** 本对话绑定的全部仓库（主仓库在前、附加绑定在后，已校验归属与存在性）。 */
+    val boundRepoPaths: List<String> = emptyList()
 ) {
     val workspacePath: String get() = workspace.path
 }
@@ -46,7 +48,12 @@ class RunContextResolver @Inject constructor(
             val bound = if (isUsableSessionRepo(session.repoPath, workspace, backend)) {
                 base.copy(path = session.repoPath!!.trimEnd('/'))
             } else base
-            return RunContext(backend, bound, browserTokenFor(base))
+            return RunContext(
+                backend, bound, browserTokenFor(base),
+                boundRepoPaths = session.boundRepoPaths.filter {
+                    isUsableSessionRepo(it, workspace, backend)
+                }
+            )
         }
         if (session.workspacePath.isBlank()) return null
         val backend = executionBackendRegistry.currentBackend()

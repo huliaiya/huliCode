@@ -10,6 +10,7 @@ import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.core.workspace.model.WorkspaceRef
+import com.hulicode.feature.agent.domain.session.SessionRepoBindings
 
 @Entity(
     tableName = "chat_sessions",
@@ -51,7 +52,9 @@ data class ChatSessionEntity(
     val backendInstanceId: String? = null,
     val workspaceId: String? = null,
     val repoPath: String? = null,
-    val repoOwnerSessionId: String? = null
+    val repoOwnerSessionId: String? = null,
+    /** 附加绑定仓库路径的 JSON 数组文本；null/空表示没有附加绑定（见 [SessionRepoBindings]）。 */
+    val extraRepoPaths: String? = null
 ) {
     @get:Ignore
     val workspaceRef: WorkspaceRef?
@@ -84,7 +87,8 @@ data class ChatSessionEntity(
         workflowId = workflowId,
         workflowState = workflowState,
         repoPath = repoPath,
-        repoOwnerSessionId = repoOwnerSessionId
+        repoOwnerSessionId = repoOwnerSessionId,
+        extraRepoPaths = SessionRepoBindings.decode(extraRepoPaths)
     )
 
     companion object {
@@ -116,7 +120,8 @@ data class ChatSessionEntity(
             workflowId = session.workflowId,
             workflowState = session.workflowState,
             repoPath = session.repoPath,
-            repoOwnerSessionId = session.repoOwnerSessionId
+            repoOwnerSessionId = session.repoOwnerSessionId,
+            extraRepoPaths = SessionRepoBindings.encode(session.extraRepoPaths)
         )
     }
 }

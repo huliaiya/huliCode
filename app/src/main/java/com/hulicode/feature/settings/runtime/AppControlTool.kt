@@ -131,8 +131,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
+import JsonPrimitive
+import buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -257,7 +257,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体；get_session_repo=查看会话绑定仓库；set_session_repo=切换/解除会话绑定仓库（强确认）；list_sessions=列出根会话；rename_session=重命名会话；set_session_pinned=置顶/取消置顶会话；delete_session=删除会话（强确认，不能删当前会话）；set_session_model=切换会话模型（强确认）；set_session_mode=切换会话模式 BUILD/PLAN（AUTO 仅用户手动）；set_session_goal=设定/清除会话目标或改目标状态；list_im_bridges=列出 IM 桥接账号（脱敏）；save_im_bridge=新建/修改 IM 桥接账号（强确认）；delete_im_bridge=删除 IM 桥接账号（强确认）；set_im_bridge_enabled=启停 IM 桥接账号（强确认）；list_remote_connections=列出远程连接档案（脱敏）；save_remote_connection=新建/修改远程连接（强确认）；delete_remote_connection=删除远程连接（强确认）；test_remote_connection=用已存凭证测试远程登录（强确认）；save_container_profile=新建远程 SSH 容器档案/修改已有档案（强确认）；delete_container_profile=删除容器档案记录（强确认，不删 rootfs）；list_backup_targets=列出网络备份目标（脱敏）；save_backup_target=新建/修改备份目标（强确认）；delete_backup_target=删除备份目标（强确认，不删远端文件）；list_memories=列出记忆摘要（memory_name 读单条正文）；save_memory=新建/修改记忆（强确认）；delete_memory=删除记忆（强确认）；save_skill_definition=新建/修改技能定义（强确认）；delete_skill_definition=删除技能定义（强确认）；save_subagent_definition=新建/修改子代理定义（强确认）；delete_subagent_definition=删除子代理定义（强确认）；list_group_chats=列出群聊；save_group_chat=新建/修改群聊（强确认）；delete_group_chat=删除群聊（强确认）；get_storage_usage=查询存储占用；clear_storage_cache=清理可再生缓存（强确认）；get_token_usage=查询 Token 用量；list_logs=列出并读取四类日志尾部（config.source=all/app/ai/crash/jank，lines 行数，file 文件名，query 关键词；应用/AI请求/崩溃/卡顿都可读，脱敏有界）；clear_logs=清空日志（强确认）",
+            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体；get_session_repo=查看会话绑定的全部仓库（一个对话可绑定多个，主仓库+附加仓库）；set_session_repo=切换主仓库/解除全部绑定（强确认，切换时旧主仓库保留为附加绑定）；list_sessions=列出根会话；rename_session=重命名会话；set_session_pinned=置顶/取消置顶会话；delete_session=删除会话（强确认，不能删当前会话）；set_session_model=切换会话模型（强确认）；set_session_mode=切换会话模式 BUILD/PLAN（AUTO 仅用户手动）；set_session_goal=设定/清除会话目标或改目标状态；list_im_bridges=列出 IM 桥接账号（脱敏）；save_im_bridge=新建/修改 IM 桥接账号（强确认）；delete_im_bridge=删除 IM 桥接账号（强确认）；set_im_bridge_enabled=启停 IM 桥接账号（强确认）；list_remote_connections=列出远程连接档案（脱敏）；save_remote_connection=新建/修改远程连接（强确认）；delete_remote_connection=删除远程连接（强确认）；test_remote_connection=用已存凭证测试远程登录（强确认）；save_container_profile=新建远程 SSH 容器档案/修改已有档案（强确认）；delete_container_profile=删除容器档案记录（强确认，不删 rootfs）；list_backup_targets=列出网络备份目标（脱敏）；save_backup_target=新建/修改备份目标（强确认）；delete_backup_target=删除备份目标（强确认，不删远端文件）；list_memories=列出记忆摘要（memory_name 读单条正文）；save_memory=新建/修改记忆（强确认）；delete_memory=删除记忆（强确认）；save_skill_definition=新建/修改技能定义（强确认）；delete_skill_definition=删除技能定义（强确认）；save_subagent_definition=新建/修改子代理定义（强确认）；delete_subagent_definition=删除子代理定义（强确认）；list_group_chats=列出群聊；save_group_chat=新建/修改群聊（强确认）；delete_group_chat=删除群聊（强确认）；get_storage_usage=查询存储占用；clear_storage_cache=清理可再生缓存（强确认）；get_token_usage=查询 Token 用量；list_logs=列出并读取四类日志尾部（config.source=all/app/ai/crash/jank，lines 行数，file 文件名，query 关键词；应用/AI请求/崩溃/卡顿都可读，脱敏有界）；clear_logs=清空日志（强确认）",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -3392,6 +3392,23 @@ class AppControlTool @Inject constructor(
             put("ownedBySession", info.ownedBySession)
             put("sharedCount", info.sharedCount)
             put("title", info.title)
+            put("boundRepoCount", info.extraRepoPaths.size + if (info.repoPath != null) 1 else 0)
+            put(
+                "boundRepoPaths",
+                buildJsonArray {
+                    (listOfNotNull(info.repoPath) + info.extraRepoPaths).forEach { path ->
+                        add(JsonPrimitive(displayRepoPath(path, info.workspacePath)))
+                    }
+                }
+            )
+            put(
+                "extraRepoPaths",
+                buildJsonArray {
+                    info.extraRepoPaths.forEach { path ->
+                        add(JsonPrimitive(displayRepoPath(path, info.workspacePath)))
+                    }
+                }
+            )
         })
     }
 
@@ -3437,13 +3454,22 @@ class AppControlTool @Inject constructor(
             put("ownedBySession", binding.ownedBySession)
             put("sharedCount", binding.sharedCount)
             put("title", binding.title)
+            put("boundRepoCount", binding.extraRepoPaths.size + if (binding.repoPath != null) 1 else 0)
+            put(
+                "boundRepoPaths",
+                buildJsonArray {
+                    (listOfNotNull(binding.repoPath) + binding.extraRepoPaths).forEach { path ->
+                        add(JsonPrimitive(displayRepoPath(path, binding.workspacePath)))
+                    }
+                }
+            )
             put(
                 "message",
                 buildString {
                     if (unbind) {
                         append("已解除会话仓库绑定")
                     } else {
-                        append("已将会话仓库绑定切换为 $newName")
+                        append("已将会话主仓库切换为 $newName（旧主仓库保留为附加绑定，本对话共绑定 ${binding.extraRepoPaths.size + 1} 个仓库）")
                     }
                     append("；只改绑定，不删除文件、不修改 remote。")
                     if (binding.sharedCount > 0) {

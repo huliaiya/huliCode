@@ -4,7 +4,7 @@
     <string name="chat_delete_repo_keep_hint">默认一并删除本会话新建的文件、脚本与专属仓库；关闭则只删会话、保留文件。外部已有/共享仓库不会被删。</string>
 
     <string name="git_empty_title">当前会话未绑定仓库</string>
-    <string name="git_empty_hint">每个会话独立绑定仓库，绑定关系保存在会话里，切换会话会切到对应仓库。</string>
+    <string name="git_empty_hint">每个会话可绑定多个仓库（一个主仓库加多个附加仓库），绑定关系保存在会话里，切换会话会切到对应仓库。</string>
     <string name="git_pick_existing_scanning">正在扫描工作区中的仓库…</string>
     <string name="git_pick_existing_empty">工作区里还没有找到 Git 仓库，可以先初始化或克隆一个。</string>
     <string name="git_bind_success">已绑定仓库 %1$s</string>
@@ -13,6 +13,15 @@
     <string name="git_unbind_confirm_desc">只解除当前会话与 %1$s 的绑定关系，不会删除仓库文件。</string>
     <string name="git_unbind_success">已解除仓库绑定</string>
     <string name="git_change_repo">更换仓库</string>
+    <string name="git_add_bound_repo">添加绑定仓库</string>
+    <string name="git_bind_extra">绑定</string>
+    <string name="git_unbind_extra">解绑</string>
+    <string name="git_primary_repo">主仓库</string>
+    <string name="git_promote_primary">设为主仓库</string>
+    <string name="git_promote_primary_success">已将 %1$s 设为主仓库，原主仓库保留为附加绑定</string>
+    <string name="git_bind_extra_success">已绑定仓库 %1$s，本对话共绑定 %2$d 个仓库</string>
+    <string name="git_bound_repos_title">本对话绑定的仓库（%1$d 个）</string>
+    <string name="git_bind_multi_hint">一个对话可绑定多个仓库：点仓库切换查看，点「绑定」把它加到本对话，已绑定的可设为主仓库。</string>
     <string name="git_shared_repo_warning">共享仓库：另有 %1$d 个会话绑定了同一路径，界面状态互不干扰</string>
     <string name="git_open_in_browser">在浏览器打开仓库</string>
     <string name="git_open_commit_in_browser">在浏览器打开该提交</string>

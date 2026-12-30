@@ -226,6 +226,9 @@ class RoomChatSessionRepository @Inject constructor(
     override suspend fun updateRepoBinding(id: String, repoPath: String?, repoOwnerSessionId: String?) =
         dao.updateRepoBinding(id, repoPath, repoOwnerSessionId)
 
+    override suspend fun updateExtraRepoPaths(id: String, extraRepoPaths: String?) =
+        dao.updateExtraRepoPaths(id, extraRepoPaths)
+
     override suspend fun countByRepoPath(repoPath: String, excludeSessionId: String): Int =
         dao.countByRepoPath(repoPath, excludeSessionId)
 

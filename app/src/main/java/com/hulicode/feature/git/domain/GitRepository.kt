@@ -45,10 +45,19 @@ class GitRepository @Inject constructor(
     var currentRepoPath: String? = null
         private set
 
-    /** 会话专属仓库路径；非空时 Git 页只操作该会话仓库，不扫描共享工作区。 */
+    /** 会话主仓库路径；非空时 Git 页默认操作该仓库。 */
     @Volatile
     var sessionRepoPath: String? = null
         private set
+
+    /** 会话附加绑定的仓库路径（一个对话可绑定多个仓库；主仓库之外）。 */
+    @Volatile
+    var sessionExtraRepoPaths: List<String> = emptyList()
+        private set
+
+    /** 当前会话绑定的全部仓库（主仓库在前、附加仓库在后）。 */
+    val boundRepoPaths: List<String>
+        get() = (listOfNotNull(sessionRepoPath) + sessionExtraRepoPaths).distinct()
 
     private companion object {
         /** 提交拓扑图每页加载条数。首批与每次「加载更多」都取这么多条，超过的需滚到底再拉。 */
@@ -78,11 +87,15 @@ class GitRepository @Inject constructor(
         vararg args: String
     ): String = gitRaw(args)
 
-    /** 当前 git 命令的执行目录：会话专属仓库优先，其次工作区内选中的子目录仓库。 */
+    /**
+     * 当前 git 命令的执行目录：用户在绑定仓库间选中的那个优先（多仓库切换查看），
+     * 其次会话主仓库，最后工作区内选中的子目录仓库/工作区根。
+     */
     private fun repoCwd(): String {
+        val selected = currentRepoPath?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (selected != null && selected in boundRepoPaths) return selected
         sessionRepoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }?.let { return it }
         val workspace = workspaceRepository.currentPath().trimEnd('/')
-        val selected = currentRepoPath?.trimEnd('/')
         return selected?.takeIf { it == workspace || it.startsWith("$workspace/") } ?: workspace
     }
 
@@ -91,9 +104,24 @@ class GitRepository @Inject constructor(
         currentRepoPath = path
     }
 
-    /** 切换当前会话的专属仓库；null 表示回退到共享工作区模式。 */
+    /** 切换当前会话的主仓库；null 表示回退到共享工作区模式。附加绑定中与新主仓库重复的自动剔除。 */
     fun setSessionRepoPath(path: String?) {
-        sessionRepoPath = path?.trim()?.takeIf { it.isNotBlank() }
+        sessionRepoPath = path?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        sessionExtraRepoPaths = sessionExtraRepoPaths.filter { it != sessionRepoPath }
+    }
+
+    /** 一次写入会话的全部绑定仓库（主仓库 + 附加仓库）；选中仓库不在绑定内时回退主仓库。 */
+    fun setSessionRepoPaths(primary: String?, extras: List<String>) {
+        sessionRepoPath = primary?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        sessionExtraRepoPaths = extras.asSequence()
+            .map { it.trim().trimEnd('/') }
+            .filter { it.isNotBlank() && it != sessionRepoPath }
+            .distinct()
+            .toList()
+        val selected = currentRepoPath?.trim()?.trimEnd('/')
+        if (selected != null && selected !in boundRepoPaths) {
+            currentRepoPath = sessionRepoPath
+        }
     }
 
     /**
@@ -102,9 +130,9 @@ class GitRepository @Inject constructor(
      * 自动退化为只检查工作区根。返回按「根优先、子目录按名称排序」的路径列表。
      */
     suspend fun discoverRepos(): List<String> {
-        val sessionRepo = sessionRepoPath
-        if (!sessionRepo.isNullOrBlank()) {
-            return if (isGitRepo(sessionRepo)) listOf(sessionRepo) else emptyList()
+        val bound = boundRepoPaths
+        if (bound.isNotEmpty()) {
+            return bound.filter { isGitRepo(it) }
         }
         val root = workspaceRepository.currentPath()
         val candidates = mutableListOf(root)

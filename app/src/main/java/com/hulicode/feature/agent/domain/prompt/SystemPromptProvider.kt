@@ -205,11 +205,33 @@ class SystemPromptProvider @Inject constructor(
         override fun build(ctx: AgentContext): String {
             if (ctx.projectRoot.isBlank()) return "（未选择工作区）"
             val backend = BackendExecutionContext.binding()?.backend ?: executionModeHolder.currentBackend()
-            return when {
+            val base = when {
                 backend.id == ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID -> ctx.projectRoot
                 backend.capabilities.isRemoteEnvironment ->
                     backend.workspaceRootDisplay(ctx.projectRoot).ifBlank { ctx.projectRoot }
                 else -> "~/workspace"
+            }
+            // 一个对话绑定多个仓库时，把全部绑定仓库列出来：主仓库是项目根目录（工具默认
+            // 工作目录），附加仓库用容器内 ~/workspace/… 路径访问，文件/命令/搜索工具
+            // 传该路径即可跨仓库操作。单仓库不追加，保持提示词稳定。
+            val bound = ctx.boundRepoPaths
+            if (bound.size <= 1) return base
+            val root = ctx.workspaceRootPath.trimEnd('/')
+            fun display(path: String): String = when {
+                backend.capabilities.isRemoteEnvironment -> path
+                root.isBlank() -> path
+                path == root -> "~/workspace"
+                path.startsWith("$root/") -> "~/workspace/" + path.removePrefix("$root/")
+                else -> path
+            }
+            return buildString {
+                append(base)
+                append("\n- 本对话绑定的仓库（共 ").append(bound.size)
+                append(" 个；主仓库为项目根目录，附加仓库用下列路径访问）:")
+                bound.forEachIndexed { index, path ->
+                    append("\n  - ").append(if (index == 0) "主仓库: " else "附加仓库: ")
+                    append(display(path))
+                }
             }
         }
     }

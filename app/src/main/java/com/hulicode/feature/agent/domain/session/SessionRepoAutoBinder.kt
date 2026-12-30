@@ -16,8 +16,9 @@ import javax.inject.Singleton
  * 检测方式：在包含 `git`（或 `gh`/`glab`）的命令执行前记录已有的 `.git`，执行后重新扫描，
  * 只把「新增」的 `.git` 所在目录绑定到当前会话——比解析 `git clone` 命令行更稳，能覆盖
  * `git init`、`git clone`、脚本封装等写法，也不会把工作区里原本就存在的其他仓库误绑过来。
- * 已经绑定了有效 git 仓库的会话不覆盖（避免抢用户手动选择），但会明确提示已创建新仓库、
- * 当前仍绑定旧仓库、可在 Git 页切换。绑定前校验目标确为 git 工作树，失败不假绑定并回报原因。
+ * 一个对话可绑定多个仓库：已经绑定了有效主仓库的会话，新建/克隆的仓库自动作为
+ * 附加绑定加入（不覆盖主仓库、不抢用户手动选择），并明确提示本对话共绑定几个仓库。
+ * 绑定前校验目标确为 git 工作树，失败不假绑定并回报原因。
  * 空仓库（无提交且目录只有 .git）在已配置署名时自动写 README 并做初始提交。
  *
  * 路径口径（本类最容易踩的坑）：本地容器把宿主工作区目录绑定到容器内 `/root/workspace`，
@@ -59,7 +60,9 @@ class SessionRepoAutoBinder @Inject constructor(
         val ownedBySession: Boolean,
         val sharedCount: Int,
         val workspacePath: String,
-        val title: String
+        val title: String,
+        /** 附加绑定的仓库路径（主仓库 [repoPath] 之外，一个对话可绑定多个仓库）。 */
+        val extraRepoPaths: List<String> = emptyList()
     )
 
     /** terminal 里已发出、但克隆可能尚未完成的 git 命令，等待后续 read/close 时再检测。 */
@@ -137,7 +140,7 @@ class SessionRepoAutoBinder @Inject constructor(
         val current = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cleanRoot = root.trimEnd('/')
         val discovered = (snapshotRepos(root, fresh = true) ?: return Outcome.NO_CHANGE)
-            .filter { it !in before && it != current }
+            .filter { it !in before && it != current && it !in session.extraRepoPaths }
         // 跨会话误绑收紧：工作区外（/tmp、家目录）是多会话共享扫描面，
         // 同期其它会话克隆的仓库也会出现在新增集里。工作区内有新增时
         // 只认工作区内；工作区外仅当新增恰好一个时才归因到本会话，
@@ -149,12 +152,28 @@ class SessionRepoAutoBinder @Inject constructor(
         when (RepoAutoBindDecision.decide(current, currentValid, added.first())) {
             RepoAutoBindDecision.Action.IGNORE -> return Outcome.NO_CHANGE
             RepoAutoBindDecision.Action.SWITCH_PROMPT -> {
-                val target = added.first()
-                val newName = target.substringAfterLast('/').ifBlank { target }
-                val oldName = current!!.substringAfterLast('/').ifBlank { current }
-                persistNote(session.id, "已创建仓库 $newName，当前对话仍绑定 $oldName；如需切换请到 Git 页更换仓库")
-                FileLogger.i(TAG, "会话 ${session.id} 已绑定 $current，新建仓库 $target 未自动覆盖")
-                return Outcome.SWITCH_PROMPT
+                // 一个对话可绑定多个仓库：主仓库不动，新建/克隆的仓库作为附加绑定加入。
+                val valid = added.filter { isGitWorkTree(it, cleanRoot) }
+                if (valid.isEmpty()) {
+                    persistNote(session.id, "仓库自动绑定失败：${added.first()} 不是有效的 Git 工作树，未绑定")
+                    return Outcome.FAILED
+                }
+                val extras = (session.extraRepoPaths + valid).distinct()
+                return runCatching {
+                    valid.forEach { ensureInitialCommit(it, cleanRoot) }
+                    sessionUseCase.updateExtraRepoPaths(session.id, extras)
+                    val names = valid.joinToString("、") { it.substringAfterLast('/').ifBlank { it } }
+                    persistNote(
+                        session.id,
+                        "已绑定仓库 $names，本对话共绑定 ${extras.size + 1} 个仓库（主仓库不变）"
+                    )
+                    FileLogger.i(TAG, "会话 ${session.id} 附加绑定新建仓库: $valid")
+                    Outcome.BOUND
+                }.getOrElse {
+                    FileLogger.w(TAG, "AI 新建仓库附加绑定失败: ${it.message}", it)
+                    persistNote(session.id, "仓库自动绑定失败：${it.message ?: "未知错误"}，未绑定")
+                    Outcome.FAILED
+                }
             }
             RepoAutoBindDecision.Action.BIND -> Unit
         }
@@ -290,6 +309,12 @@ class SessionRepoAutoBinder @Inject constructor(
         val ownedAlready = session.repoOwnerSessionId == session.id
         if (previous != normalized || ownedAlready != owned) {
             sessionUseCase.updateRepoBinding(session.id, normalized, ownedBySession = owned)
+            // 一个对话可绑定多个仓库：切换主仓库时旧主仓库降为附加绑定，不丢绑定关系；
+            // 新主仓库若原本是附加绑定则从附加列表移除。
+            val extras = (session.extraRepoPaths +
+                listOfNotNull(previous?.takeIf { it != normalized }))
+                .filter { it != normalized }.distinct()
+            sessionUseCase.updateExtraRepoPaths(session.id, extras)
         }
         val reread = sessionUseCase.getSessionById(session.id)
             ?: throw IllegalStateException("仓库绑定后回读会话失败：${session.id}")
@@ -316,10 +341,11 @@ class SessionRepoAutoBinder @Inject constructor(
             ?: throw IllegalArgumentException("会话不存在，无法解绑仓库：$sessionId")
         val previous = session.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
         sessionUseCase.updateRepoBinding(session.id, null)
+        sessionUseCase.updateExtraRepoPaths(session.id, emptyList())
         val reread = sessionUseCase.getSessionById(session.id)
             ?: throw IllegalStateException("仓库解绑后回读会话失败：${session.id}")
         val actual = reread.repoPath?.trimEnd('/')?.takeIf { it.isNotBlank() }
-        if (actual != null) {
+        if (actual != null || reread.extraRepoPaths.isNotEmpty()) {
             throw IllegalStateException("仓库解绑落库校验失败：实际仍绑定 $actual")
         }
         FileLogger.i(TAG, "显式解绑仓库: session=${session.id} previous=$previous")
@@ -343,7 +369,8 @@ class SessionRepoAutoBinder @Inject constructor(
                 sessionUseCase.countSessionsSharingRepo(repoPath, session.id)
             },
             workspacePath = session.workspacePath,
-            title = session.title
+            title = session.title,
+            extraRepoPaths = session.extraRepoPaths
         )
     }
 

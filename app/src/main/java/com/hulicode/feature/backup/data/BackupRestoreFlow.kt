@@ -2174,16 +2174,24 @@ internal suspend fun BackupManagerImpl.restoreSessionWorkspace(
     // mode/modeBeforePlan=AUTO 不能绕过应用设置 AUTO 的高危门控直接获得最高权限。
     val (safeMode, safeModeBeforePlan) = BackupSecurity.downgradeAutoMode(dto.mode, dto.modeBeforePlan)
     val safeDto = dto.copy(mode = safeMode, modeBeforePlan = safeModeBeforePlan)
-    return target?.let {
+    return target?.let { workspace ->
         safeDto.copy(
-            workspacePath = it.path,
-            backendInstanceId = it.ref.backendInstanceId,
-            workspaceId = it.ref.workspaceId,
+            workspacePath = workspace.path,
+            backendInstanceId = workspace.ref.backendInstanceId,
+            workspaceId = workspace.ref.workspaceId,
             // 原绑定有效则保留；无效/缺失时已在目标工作区自动建目录重新绑定（boundRepoPath）。
             repoPath = boundRepoPath,
-            repoOwnerSessionId = if (boundRepoPath != null) dto.id else null
+            repoOwnerSessionId = if (boundRepoPath != null) dto.id else null,
+            // 附加绑定只保留目标工作区内仍存在的目录；换机还原的旧绝对路径直接丢弃，
+            // 不把会话误绑到目标设备上的无关目录。
+            extraRepoPaths = dto.extraRepoPaths.filter { extra ->
+                val root = workspace.path.trimEnd('/')
+                val clean = extra.trim().trimEnd('/')
+                clean != boundRepoPath && clean.startsWith("$root/") &&
+                    runCatching { java.io.File(clean).isDirectory }.getOrDefault(false)
+            }
         )
-    } ?: safeDto.copy(repoPath = null, repoOwnerSessionId = null)
+    } ?: safeDto.copy(repoPath = null, repoOwnerSessionId = null, extraRepoPaths = emptyList())
 }
 
 /**

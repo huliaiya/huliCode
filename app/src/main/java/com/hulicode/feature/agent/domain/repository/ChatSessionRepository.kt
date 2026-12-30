@@ -166,6 +166,9 @@ interface ChatSessionRepository {
     /** 写入会话的仓库绑定；repoPath 为 null 表示解绑。 */
     suspend fun updateRepoBinding(id: String, repoPath: String?, repoOwnerSessionId: String?)
 
+    /** 写入会话的附加绑定仓库列表（JSON 数组文本，null 表示清空附加绑定）。 */
+    suspend fun updateExtraRepoPaths(id: String, extraRepoPaths: String?) {}
+
     /** 统计除指定会话外还有多少根会话绑定了同一仓库路径（共享仓库提示用）。 */
     suspend fun countByRepoPath(repoPath: String, excludeSessionId: String): Int
 }

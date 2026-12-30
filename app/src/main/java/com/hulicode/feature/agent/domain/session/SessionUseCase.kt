@@ -390,6 +390,20 @@ class SessionUseCase @Inject constructor(
         )
     }
 
+    /**
+     * 写入会话的附加绑定仓库列表（主仓库之外可同时绑多个）。
+     * 自动去重、剔除与主仓库/工作区根相同的路径并封顶数量；不删除任何仓库文件。
+     */
+    suspend fun updateExtraRepoPaths(sessionId: String, paths: List<String>) {
+        val session = getSessionById(sessionId)
+        val clean = SessionRepoBindings.normalize(
+            paths,
+            primaryRepoPath = session?.repoPath,
+            workspaceRoot = session?.workspacePath
+        )
+        chatSessionRepository.updateExtraRepoPaths(sessionId, SessionRepoBindings.encode(clean))
+    }
+
     /** 观察单个会话（仓库绑定变化会即时推送）。 */
     fun observeSession(sessionId: String): Flow<ChatSession?> = chatSessionRepository.getByIdFlow(sessionId)
 

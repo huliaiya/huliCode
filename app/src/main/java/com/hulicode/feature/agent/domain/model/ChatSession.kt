@@ -83,5 +83,16 @@ data class ChatSession(
     /** 会话专属工作树路径；null 表示旧会话/无法创建，沿用工作区根目录。 */
     val repoPath: String? = null,
     /** 仅当 App 为该会话创建了专属仓库时等于会话 id；子会话/分叉/旧会话为 null，删除会话时据此清理。 */
-    val repoOwnerSessionId: String? = null
-)
+    val repoOwnerSessionId: String? = null,
+    /**
+     * 附加绑定的仓库路径（主仓库 [repoPath] 之外，一个对话可同时绑定多个仓库）。
+     * 附加仓库不归会话所有：解绑/删会话都不删除其文件；AI 运行时会把全部绑定仓库
+     * 列进系统提示词，Git 页可在绑定仓库间切换查看。
+     */
+    val extraRepoPaths: List<String> = emptyList()
+) {
+    /** 全部绑定仓库（主仓库在前、附加仓库在后，去重去空）。 */
+    val boundRepoPaths: List<String>
+        get() = (listOfNotNull(repoPath?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }) +
+            extraRepoPaths.map { it.trim().trimEnd('/') }.filter { it.isNotBlank() }).distinct()
+}
