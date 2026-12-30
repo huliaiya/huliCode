@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="im_bridge_wecombots_create_qr">扫码创建企业微信机器人</string>
+    <string name="im_bridge_feishu_create_qr">扫码创建飞书机器人</string>
+    <string name="im_bridge_bot_create_qr_hint">扫码确认后自动保存凭据，不用手填</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="im_bridge_wecombots_create_qr">Create WeCom bot by QR scan</string>
+    <string name="im_bridge_feishu_create_qr">Create Feishu bot by QR scan</string>
+    <string name="im_bridge_bot_create_qr_hint">Credentials are saved automatically after you confirm the scan</string>
+</resources>

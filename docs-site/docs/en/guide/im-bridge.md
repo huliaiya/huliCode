@@ -12,8 +12,8 @@ The bridge lets external QQ official bots / WeChat iLink bots drive HuliCode ses
 | --- | --- | --- | --- |
 | QQ official bot | QR-code binding, or manual AppID + AppSecret | Two-way | 5 per channel |
 | WeChat | Phone WeChat QR authorization (iLink bot) | Two-way | 5 per channel |
-| WeCom smart bot | BotID + Secret (WebSocket long connection) | Two-way | 5 per channel |
-| Feishu app | AppID + AppSecret (long connection) | Two-way | 5 per channel |
+| WeCom smart bot | Create by QR scan, or fill BotID + Secret manually (WebSocket long connection) | Two-way | 5 per channel |
+| Feishu app | Create by QR scan, or fill AppID + AppSecret manually (long connection) | Two-way | 5 per channel |
 | DingTalk Stream bot | ClientID + ClientSecret (Stream long connection) | Two-way | 5 per channel |
 | Telegram Bot | Bot Token (long polling) | Two-way | 5 per channel |
 | Discord Bot | Bot Token (Gateway long connection) | Two-way | 5 per channel |
@@ -28,8 +28,8 @@ Multiple accounts can be online simultaneously with independent start/stop; tap 
 
 - **QQ official bot**: create a bot on the [QQ Open Platform](https://q.qq.com) first. Tap "Scan to bind QQ bot" and confirm with phone QQ, or fill AppID / AppSecret manually. In sandbox stage, configure test users or a sandbox group on the platform.
 - **WeChat**: tap "Generate WeChat login QR code", scan with phone WeChat and confirm authorization. When the server deems credentials invalid they are cleared automatically with a re-scan prompt.
-- **WeCom smart bot**: create a smart bot in the WeCom admin console, get BotID and Secret, and fill them in; official WebSocket long connection, no public callback needed.
-- **Feishu app**: create a self-built app on the Feishu open platform, enable the bot and long-connection event subscription (`im.message.receive_v1`), fill AppID / AppSecret.
+- **WeCom smart bot**: tap "Create WeCom bot by QR scan" on the account and confirm with the WeCom mobile app to create the bot and save BotID / Secret automatically (the QR code is valid for 5 minutes; do not screenshot or forward it, anyone who scans it can retrieve the Secret). You can also create a smart bot in the WeCom admin console and fill BotID / Secret manually. Official WebSocket long connection, no public callback needed. A scan-created bot is personal-use by default; switch it to multi-user in WeCom to share it with colleagues.
+- **Feishu app**: tap "Create Feishu bot by QR scan" on the account and confirm with the Feishu mobile app to create the agent app and save AppID / AppSecret automatically; the person who scans becomes the owner. You can also create a self-built app on the Feishu open platform, enable the bot and long-connection event subscription (`im.message.receive_v1`), and fill AppID / AppSecret manually.
 - **DingTalk Stream bot**: create a bot app on the DingTalk open platform with Stream mode enabled, fill ClientID / ClientSecret.
 - **Telegram Bot**: create a bot via @BotFather for a Bot Token and fill it in; private and group text supported, images/videos/files transferable.
 - **Discord Bot**: create an app and Bot in the Discord Developer Portal, enable Message Content Intent, fill the Bot Token and invite the Bot to your server.

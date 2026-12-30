@@ -59,6 +59,8 @@ import com.hulicode.feature.imbridge.data.buildAttachmentPrompt
 import com.hulicode.feature.imbridge.data.buildImBridgeClient
 import com.hulicode.feature.imbridge.data.cutAtBoundary
 import com.hulicode.feature.imbridge.data.await
+import com.hulicode.feature.imbridge.data.createFeishuAppWithQrcode
+import com.hulicode.feature.imbridge.data.createWecomBotWithQrcode
 import com.hulicode.feature.imbridge.data.loginWeixinWithQrcode
 import com.hulicode.feature.imbridge.data.safeAttachmentName
 import com.hulicode.feature.imbridge.data.splitForIm
@@ -159,6 +161,7 @@ class ImBridgeManager @Inject constructor(
     private val whatsappChannels = ConcurrentHashMap<String, WhatsAppCloudChannel>()
     private val weixinLogins = ConcurrentHashMap<String, QrFlowState>()
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
+    private val botQrLogins = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
     private val replyLocks = ConcurrentHashMap<String, Mutex>()
     private val groupRunJobs = ConcurrentHashMap<String, Job>()
@@ -279,7 +282,8 @@ class ImBridgeManager @Inject constructor(
                 account = account,
                 runtime = runtimeOf(account.id),
                 weixinLogin = weixinLogins[account.id] ?: QrFlowState(),
-                qqBind = qqBinds[account.id] ?: QrFlowState()
+                qqBind = qqBinds[account.id] ?: QrFlowState(),
+                botQr = botQrLogins[account.id] ?: QrFlowState()
             )
         }
         val errors = views.mapNotNull { view -> view.runtime.error.takeIf { it.isNotBlank() } }.distinct()
@@ -928,7 +932,16 @@ class ImBridgeManager @Inject constructor(
         if (account.kind == ChannelKind.WECOM || account.kind == ChannelKind.WHATSAPP) {
             return false to "该通道仅支持出站推送（入站需公网回调，本端不支持）；入站消息需配置公网回调地址，本端不支持"
         }
-        val flowStore = if (account.kind == ChannelKind.QQ) qqBinds else weixinLogins
+        if (account.kind != ChannelKind.QQ && account.kind != ChannelKind.WEIXIN &&
+            account.kind != ChannelKind.WECOMBOT && account.kind != ChannelKind.FEISHU
+        ) {
+            return false to "该通道不支持扫码，请填写凭据"
+        }
+        val flowStore = when (account.kind) {
+            ChannelKind.QQ -> qqBinds
+            ChannelKind.WECOMBOT, ChannelKind.FEISHU -> botQrLogins
+            else -> weixinLogins
+        }
         val existing = flowStore[accountId]
         if (existing?.active == true) return true to "二维码已就绪，请扫码"
         loginJobs.remove(accountId)?.cancel()
@@ -958,6 +971,67 @@ class ImBridgeManager @Inject constructor(
                         }
                         refreshRuntimeFlags(accountId)
                         updateFlow(qqBinds, accountId, QrFlowState(active = false, phase = "confirmed", message = "绑定成功，正在连接"))
+                        val fresh = config.accounts.firstOrNull { it.id == accountId }
+                        if (fresh != null) startAccount(fresh)
+                    }
+                } else if (account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.FEISHU) {
+                    val isWecomBot = account.kind == ChannelKind.WECOMBOT
+                    val credential = if (isWecomBot) {
+                        createWecomBotWithQrcode(
+                            client = httpClient,
+                            isActive = { isActive },
+                            onQrcode = { url ->
+                                updateFlow(botQrLogins, accountId, QrFlowState(active = true, qrcode = url, phase = "waiting", message = "用手机企业微信扫描二维码"))
+                            },
+                            onStatus = { phase, msg ->
+                                val qr = botQrLogins[accountId]?.qrcode.orEmpty()
+                                updateFlow(botQrLogins, accountId, QrFlowState(active = true, qrcode = qr, phase = phase, message = msg))
+                            }
+                        )
+                    } else {
+                        createFeishuAppWithQrcode(
+                            client = httpClient,
+                            isActive = { isActive },
+                            onQrcode = { url ->
+                                updateFlow(botQrLogins, accountId, QrFlowState(active = true, qrcode = url, phase = "waiting", message = "用手机飞书扫描二维码"))
+                            },
+                            onStatus = { phase, msg ->
+                                val qr = botQrLogins[accountId]?.qrcode.orEmpty()
+                                updateFlow(botQrLogins, accountId, QrFlowState(active = true, qrcode = qr, phase = phase, message = msg))
+                            }
+                        )
+                    }
+                    if (credential != null) {
+                        if (isWecomBot) {
+                            store.saveWecomBot(accountId, credential.id, credential.secret)
+                        } else {
+                            store.saveFeishu(accountId, credential.id, credential.secret)
+                        }
+                        config = store.updateConfig { current ->
+                            val channelUsers = if (!isWecomBot && credential.ownerId.isNotBlank()) {
+                                val existing = current.allowList.channelUsers[ChannelKind.FEISHU.name].orEmpty()
+                                current.allowList.channelUsers +
+                                    (ChannelKind.FEISHU.name to (existing + credential.ownerId).distinct())
+                            } else {
+                                current.allowList.channelUsers
+                            }
+                            current.copy(
+                                accounts = current.accounts.map {
+                                    if (it.id == accountId) {
+                                        it.copy(
+                                            enabled = true,
+                                            externalId = credential.id,
+                                            ownerId = credential.ownerId.ifBlank { it.ownerId }
+                                        )
+                                    } else {
+                                        it
+                                    }
+                                },
+                                allowList = current.allowList.copy(channelUsers = channelUsers)
+                            )
+                        }
+                        refreshRuntimeFlags(accountId)
+                        updateFlow(botQrLogins, accountId, QrFlowState(active = false, phase = "confirmed", message = "扫码创建成功，正在连接"))
                         val fresh = config.accounts.firstOrNull { it.id == accountId }
                         if (fresh != null) startAccount(fresh)
                     }
@@ -1005,6 +1079,7 @@ class ImBridgeManager @Inject constructor(
         loginJobs.remove(accountId)?.cancel()
         weixinLogins.remove(accountId)
         qqBinds.remove(accountId)
+        botQrLogins.remove(accountId)
         publish()
     }
 

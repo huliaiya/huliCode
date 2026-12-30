@@ -258,7 +258,9 @@ data class AccountView(
     val account: ChannelAccount,
     val runtime: AccountRuntime,
     val weixinLogin: QrFlowState = QrFlowState(),
-    val qqBind: QrFlowState = QrFlowState()
+    val qqBind: QrFlowState = QrFlowState(),
+    /** 企业微信机器人 / 飞书应用扫码创建进度。 */
+    val botQr: QrFlowState = QrFlowState()
 )
 
 data class ImBridgeSnapshot(

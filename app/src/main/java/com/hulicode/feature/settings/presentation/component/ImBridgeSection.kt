@@ -653,6 +653,21 @@ private fun AccountManageSheet(
                     onClick = onLogin
                 )
             }
+            if (account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.FEISHU) {
+                SettingsRow(
+                    icon = FeatherIcons.Smartphone,
+                    title = stringResource(
+                        if (account.kind == ChannelKind.WECOMBOT) {
+                            R.string.im_bridge_wecombots_create_qr
+                        } else {
+                            R.string.im_bridge_feishu_create_qr
+                        }
+                    ),
+                    subtitle = item.botQr.message.takeIf { it.isNotBlank() }
+                        ?: stringResource(R.string.im_bridge_bot_create_qr_hint),
+                    onClick = onLogin
+                )
+            }
             SettingsRow(
                 icon = FeatherIcons.Edit,
                 title = stringResource(R.string.im_bridge_rename),
@@ -969,10 +984,19 @@ private fun QrLoginDialog(
     onCancel: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.WECOMBOT || item.account.kind == ChannelKind.MATRIX || item.account.kind == ChannelKind.FEISHU || item.account.kind == ChannelKind.WHATSAPP) return
-    val flow = if (item.account.kind == ChannelKind.QQ) item.qqBind else item.weixinLogin
+    if (item.account.kind == ChannelKind.WECOM || item.account.kind == ChannelKind.TELEGRAM || item.account.kind == ChannelKind.DISCORD || item.account.kind == ChannelKind.SLACK || item.account.kind == ChannelKind.DINGTALK || item.account.kind == ChannelKind.MATRIX || item.account.kind == ChannelKind.WHATSAPP) return
+    val flow = when (item.account.kind) {
+        ChannelKind.QQ -> item.qqBind
+        ChannelKind.WECOMBOT, ChannelKind.FEISHU -> item.botQr
+        else -> item.weixinLogin
+    }
     val title = stringResource(
-        if (item.account.kind == ChannelKind.QQ) R.string.im_bridge_qq_bind_qr else R.string.im_bridge_weixin_login_qr
+        when (item.account.kind) {
+            ChannelKind.QQ -> R.string.im_bridge_qq_bind_qr
+            ChannelKind.WECOMBOT -> R.string.im_bridge_wecombots_create_qr
+            ChannelKind.FEISHU -> R.string.im_bridge_feishu_create_qr
+            else -> R.string.im_bridge_weixin_login_qr
+        }
     )
     val bitmap = remember(flow.qrcode) {
         if (flow.qrcode.isNotBlank()) generateQrBitmap(flow.qrcode) else null
