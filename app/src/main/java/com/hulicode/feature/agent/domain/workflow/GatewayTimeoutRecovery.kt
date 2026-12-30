@@ -1,6 +1,10 @@
 package com.hulicode.feature.agent.domain.workflow
 
+import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.tool.AgentTool
+import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
+import com.hulicode.feature.agent.domain.tool.modelToolResultText
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
@@ -264,5 +268,146 @@ internal object GatewayTimeoutRecovery {
         // 数组入参（文件列表/批量编辑等）此前原样放行，是裁不动的大头。
         is JsonArray -> JsonArray(value.map { trimArgumentValue(it) })
         else -> value
+    }
+
+    // 请求体字节上限（Chat Completions 转换器 16 MiB 守卫）的安全线：
+    // token 预算不含图片 base64、thinking 签名/快照的字节数，压缩后
+    // token 降到几万、请求体仍可超 16 MiB 被本地守卫直接拒绝。发送前
+    // 按字节复估并瘦身副本，留 4 MiB 给 JSON 转义与字段开销余量。
+    const val SAFE_REQUEST_BODY_BYTES = 12L * 1024 * 1024
+
+    /** 请求体字节估算：文本按 UTF-8 + JSON 转义，图片按 base64 全长，签名/快照全计。 */
+    fun estimateRequestBytes(
+        systemPrompt: String,
+        messages: List<AgentMessage>,
+        tools: List<AgentTool>
+    ): Long {
+        var total = jsonBytes(systemPrompt) + 256L
+        tools.forEach { tool ->
+            total += jsonBytes(tool.name) + jsonBytes(tool.description) +
+                jsonBytes(ToolSchemaCache.schemaJson(tool)) + 128L
+        }
+        messages.forEach { message ->
+            total += 128L + when (message) {
+                is AgentMessage.UserMessage ->
+                    jsonBytes(message.content) + message.images.sumOf { imageBytes(it) }
+                is AgentMessage.AssistantMessage ->
+                    jsonBytes(message.content) + jsonBytes(message.reasoning) +
+                        jsonBytes(message.signature) + jsonBytes(message.thinkingBlocksJson) +
+                        message.toolCalls.sumOf { call ->
+                            jsonBytes(call.name) + jsonBytes(call.id) +
+                                jsonBytes(JsonObject(call.arguments).toString()) + 64L
+                        } + message.images.sumOf { imageBytes(it) }
+                is AgentMessage.ToolResultMessage ->
+                    jsonBytes(message.toolName) + jsonBytes(
+                        message.modelResult
+                            ?: modelToolResultText(message.toolName, message.result)
+                            ?: message.result
+                    ) + message.images.sumOf { imageBytes(it) }
+            }
+        }
+        return total
+    }
+
+    private fun imageBytes(image: AgentImage): Long =
+        image.base64Data.length.toLong() + image.mimeType.length + 96L
+
+    private fun jsonBytes(text: String): Long {
+        var bytes = 2L
+        for (c in text) {
+            bytes += when {
+                c.code < 0x80 -> if (c == '"' || c == '\\' || c.code < 0x20) 2L else 1L
+                c.code < 0x800 -> 2L
+                else -> 3L
+            }
+        }
+        return bytes
+    }
+
+    private fun stripImages(message: AgentMessage): AgentMessage = when (message) {
+        is AgentMessage.UserMessage ->
+            if (message.images.isEmpty()) message else message.copy(images = emptyList())
+        is AgentMessage.AssistantMessage ->
+            if (message.images.isEmpty()) message else message.copy(images = emptyList())
+        is AgentMessage.ToolResultMessage ->
+            if (message.images.isEmpty()) message else message.copy(images = emptyList())
+    }
+
+    private fun messageImages(message: AgentMessage): List<AgentImage> = when (message) {
+        is AgentMessage.UserMessage -> message.images
+        is AgentMessage.AssistantMessage -> message.images
+        is AgentMessage.ToolResultMessage -> message.images
+    }
+
+    /**
+     * 把发送副本瘦身到 [budgetBytes] 内：先从最旧消息起剥图片（保留最新
+     * 一条带图消息），再裁工具输出/激进裁剪，再剥全部图片、清签名快照、
+     * 截正文。只改喂模型副本，不落库、不动会话历史；已在预算内原样返回。
+     * 返回瘦身后消息与瘦身前字节估算。
+     */
+    fun fitRequestBodyBytes(
+        systemPrompt: String,
+        messages: List<AgentMessage>,
+        tools: List<AgentTool>,
+        budgetBytes: Long = SAFE_REQUEST_BODY_BYTES
+    ): Pair<List<AgentMessage>, Long> {
+        val before = estimateRequestBytes(systemPrompt, messages, tools)
+        if (before <= budgetBytes) return messages to before
+        var result = messages
+        var current = before
+        val newestImageIndex = result.indexOfLast { messageImages(it).isNotEmpty() }
+        if (newestImageIndex > 0) {
+            result = result.mapIndexed { index, message ->
+                if (index >= newestImageIndex || current <= budgetBytes) {
+                    message
+                } else {
+                    current -= messageImages(message).sumOf { imageBytes(it) }
+                    stripImages(message)
+                }
+            }
+        }
+        if (current > budgetBytes) {
+            result = trimOldToolOutputs(result, keepRecent = 1, maxChars = 600).first
+            current = estimateRequestBytes(systemPrompt, result, tools)
+        }
+        if (current > budgetBytes) {
+            result = aggressiveTrim(result, keepRecentMessages = 0).first
+            current = estimateRequestBytes(systemPrompt, result, tools)
+        }
+        if (current > budgetBytes) {
+            result = result.map { stripImages(it) }
+            current = estimateRequestBytes(systemPrompt, result, tools)
+        }
+        if (current > budgetBytes) {
+            result = result.map { message ->
+                if (message is AgentMessage.AssistantMessage &&
+                    (message.signature.isNotEmpty() || message.thinkingBlocksJson.isNotEmpty())
+                ) {
+                    message.copy(signature = "", thinkingBlocksJson = "")
+                } else {
+                    message
+                }
+            }
+            current = estimateRequestBytes(systemPrompt, result, tools)
+        }
+        if (current > budgetBytes) {
+            result = result.map { message ->
+                when (message) {
+                    is AgentMessage.UserMessage ->
+                        message.copy(content = trimLongText(message.content, 4_000))
+                    is AgentMessage.AssistantMessage -> message.copy(
+                        content = trimLongText(message.content, 4_000),
+                        reasoning = trimLongText(message.reasoning, 1_000)
+                    )
+                    is AgentMessage.ToolResultMessage -> {
+                        val trimmed = trimLongText(
+                            message.modelResult ?: message.result, 1_000
+                        )
+                        message.copy(result = trimmed, modelResult = trimmed)
+                    }
+                }
+            }
+        }
+        return result to before
     }
 }

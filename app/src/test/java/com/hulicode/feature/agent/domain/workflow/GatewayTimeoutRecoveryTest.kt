@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.workflow
 
+import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.tool.ToolCall
 import kotlinx.serialization.json.JsonArray
@@ -155,5 +156,48 @@ class GatewayTimeoutRecoveryTest {
         // 最近工具结果同样裁，不再全保护
         val tool = trimmed.last() as AgentMessage.ToolResultMessage
         assertTrue((tool.modelResult?.length ?: 0) < 3_000)
+    }
+
+    @Test
+    fun fitRequestBodyBytes_stripsOldImagesKeepsNewest() {
+        val image = AgentImage("image/png", "a".repeat(600_000))
+        val messages = listOf(
+            AgentMessage.UserMessage(content = "旧图", images = listOf(image)),
+            AgentMessage.AssistantMessage(content = "好"),
+            AgentMessage.UserMessage(content = "新图", images = listOf(image))
+        )
+        val (fitted, before) = GatewayTimeoutRecovery.fitRequestBodyBytes(
+            "", messages, emptyList(), budgetBytes = 700_000
+        )
+        assertTrue(before > 1_200_000)
+        assertTrue(
+            GatewayTimeoutRecovery.estimateRequestBytes("", fitted, emptyList()) <= 700_000
+        )
+        assertTrue((fitted[0] as AgentMessage.UserMessage).images.isEmpty())
+        assertEquals(1, (fitted[2] as AgentMessage.UserMessage).images.size)
+        // 只改副本，原文图片不丢
+        assertEquals(1, (messages[0] as AgentMessage.UserMessage).images.size)
+    }
+
+    @Test
+    fun estimateRequestBytes_countsSignatureAndThinkingBlocks() {
+        val message = AgentMessage.AssistantMessage(
+            content = "x",
+            signature = "s".repeat(10_000),
+            thinkingBlocksJson = "t".repeat(20_000)
+        )
+        val bytes = GatewayTimeoutRecovery.estimateRequestBytes(
+            "", listOf(message), emptyList()
+        )
+        assertTrue(bytes > 30_000)
+    }
+
+    @Test
+    fun fitRequestBodyBytes_smallRequestUnchanged() {
+        val messages = listOf(AgentMessage.UserMessage(content = "hi"))
+        val (fitted, _) = GatewayTimeoutRecovery.fitRequestBodyBytes(
+            "", messages, emptyList()
+        )
+        assertTrue(fitted === messages)
     }
 }

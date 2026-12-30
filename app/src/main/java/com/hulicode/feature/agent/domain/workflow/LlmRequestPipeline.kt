@@ -273,6 +273,24 @@ class LlmRequestPipeline @Inject constructor(
         try {
             val supportsVision = modelResolver.supportsVision(context)
             var messagesToSend = sanitizeImagesForModel(compactedMessages, supportsVision)
+            // 字节守卫：token 预算不含图片 base64 与签名快照字节，压缩后
+            // token 已降到几万、请求体仍可超 16 MiB 被转换器直接拒绝且
+            // 此前无恢复路径。发送前按字节瘦身副本（剥旧图/裁工具输出），
+            // 不落库、不动历史，最新一条带图消息优先保留。
+            val byteFit = withContext(Dispatchers.Default) {
+                GatewayTimeoutRecovery.fitRequestBodyBytes(
+                    effectiveSystemPrompt, messagesToSend, tools
+                )
+            }
+            if (byteFit.first !== messagesToSend) {
+                FileLogger.w(
+                    TAG,
+                    "请求体字节瘦身: beforeBytes=${byteFit.second}, " +
+                        "afterBytes=${GatewayTimeoutRecovery.estimateRequestBytes(effectiveSystemPrompt, byteFit.first, tools)}, " +
+                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                messagesToSend = byteFit.first
+            }
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
             val contextWindow = effectiveMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
             var outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(effectiveMetadata)
@@ -312,6 +330,8 @@ class LlmRequestPipeline @Inject constructor(
             // 上游 400 invalid params（code 11133 等 server_error 包装）降参恢复级数，
             // 与网关瘦身共用三级动作但独立计数、不限体量。
             var invalidParamsRecoveriesUsed = 0
+            // 本地请求体 16 MiB 守卫（request_too_large）瘦身重发级数，独立计数。
+            var requestTooLargeRecoveriesUsed = 0
             var multimodalStripped = false
             var maxTokensCorrections = 0
             var maxTokensFieldSwitched = false
@@ -520,6 +540,7 @@ class LlmRequestPipeline @Inject constructor(
                     multimodalStripped, maxTokensCorrections,
                     maxTokensFieldSwitched, disableRepetitionPenalty,
                     retriesConsumed, invalidParamsRecoveriesUsed,
+                    requestTooLargeRecoveriesUsed,
                     gatewayRecoveriesUsed, compactedMessages, currentState,
                     currentBaselineUsage, currentBaselineEstimate, predictedInput
                 )
@@ -543,6 +564,7 @@ class LlmRequestPipeline @Inject constructor(
                     disableRepetitionPenalty = recoveryState.disableRepetitionPenalty
                     retriesConsumed = recoveryState.retriesConsumed
                     invalidParamsRecoveriesUsed = recoveryState.invalidParamsRecoveriesUsed
+                    requestTooLargeRecoveriesUsed = recoveryState.requestTooLargeRecoveriesUsed
                     gatewayRecoveriesUsed = recoveryState.gatewayRecoveriesUsed
                     compactedMessages = recoveryState.compactedMessages
                     currentState = recoveryState.currentState
@@ -980,6 +1002,7 @@ class LlmRequestPipeline @Inject constructor(
         var disableRepetitionPenalty: Boolean,
         var retriesConsumed: Int,
         var invalidParamsRecoveriesUsed: Int,
+        var requestTooLargeRecoveriesUsed: Int,
         var gatewayRecoveriesUsed: Int,
         var compactedMessages: List<AgentMessage>,
         var currentState: AgentSessionState,
@@ -1564,6 +1587,55 @@ class LlmRequestPipeline @Inject constructor(
                 )
                 return
             }
+        }
+        // 本地请求体守卫（16 MiB，request_too_large）：发送前字节瘦身
+        // 估算仍漏掉的体量在此兜底，逐级收紧字节预算（6/3/1 MiB）瘦身
+        // 重发，不再把确定性本地错误直接抛给用户。已吐字/次数用完不重发，
+        // 用户填 0 表示不自动重发、此处同样不例外。
+        if (gatewayError is StreamApiException && gatewayError.code == "request_too_large") {
+            if (stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                state.retriesConsumed >= userMaxRetries ||
+                state.requestTooLargeRecoveriesUsed >= 3
+            ) {
+                throw gatewayError
+            }
+            state.requestTooLargeRecoveriesUsed++
+            val tierBytes = when (state.requestTooLargeRecoveriesUsed) {
+                1 -> 6L * 1024 * 1024
+                2 -> 3L * 1024 * 1024
+                else -> 1L * 1024 * 1024
+            }
+            // 估算已在档位内却仍被守卫拒绝说明估算漏算：预算再按估算
+            // 一半收紧，保证每级真瘦身、不原样重发同一包。
+            val estimatedBytes = GatewayTimeoutRecovery.estimateRequestBytes(
+                attemptPrompt, state.attemptMessages, tools
+            )
+            val budgetBytes = minOf(tierBytes, (estimatedBytes / 2).coerceAtLeast(256L * 1024))
+            val fitted = GatewayTimeoutRecovery.fitRequestBodyBytes(
+                attemptPrompt, state.attemptMessages, tools, budgetBytes
+            )
+            val afterBytes = GatewayTimeoutRecovery.estimateRequestBytes(
+                attemptPrompt, fitted.first, tools
+            )
+            if (afterBytes >= fitted.second) throw gatewayError
+            state.attemptMessages = fitted.first
+            state.messagesToSend = GatewayTimeoutRecovery.fitRequestBodyBytes(
+                attemptPrompt, state.messagesToSend, tools, budgetBytes
+            ).first
+            state.retriesConsumed++
+            FileLogger.w(
+                TAG,
+                "请求体超限瘦身重试(${state.requestTooLargeRecoveriesUsed}/3): " +
+                    "beforeBytes=${fitted.second}, afterBytes=$afterBytes, budgetBytes=$budgetBytes, " +
+                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+            )
+            stream.onChunk(
+                AIStreamChunk.Retrying(
+                    state.retriesConsumed, userMaxRetries,
+                    RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+                )
+            )
+            return
         }
         // 上游 400 invalid params（11133/400102 的 server_error 包装）：不原样
         // 重发，逐级降参再发（裁工具输出+关惩罚参数 -> 激进裁剪剥快照 ->
