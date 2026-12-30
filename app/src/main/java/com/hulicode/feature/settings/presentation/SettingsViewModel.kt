@@ -277,7 +277,6 @@ class SettingsViewModel @Inject constructor(
     val goalMaxTurns: StateFlow<Int> get() = generalHolder.goalMaxTurns
     val goalMaxTokens: StateFlow<Int> get() = generalHolder.goalMaxTokens
     val goalProMode: StateFlow<Boolean> get() = generalHolder.goalProMode
-    val maxIterationsPerRun: StateFlow<Int> get() = generalHolder.maxIterationsPerRun
     val reasoningMaxDurationSec: StateFlow<Int> get() = generalHolder.reasoningMaxDurationSec
     val reasoningMaxTokens: StateFlow<Int> get() = generalHolder.reasoningMaxTokens
     val toolLoopRepeatLimit: StateFlow<Int> get() = generalHolder.toolLoopRepeatLimit
@@ -326,7 +325,6 @@ class SettingsViewModel @Inject constructor(
     fun setGoalMaxTurns(turns: Int) = generalHolder.setGoalMaxTurns(turns)
     fun setGoalMaxTokens(tokens: Int) = generalHolder.setGoalMaxTokens(tokens)
     fun setGoalProMode(enabled: Boolean) = generalHolder.setGoalProMode(enabled)
-    fun setMaxIterationsPerRun(iterations: Int) = generalHolder.setMaxIterationsPerRun(iterations)
     fun setReasoningMaxDurationSec(sec: Int) = generalHolder.setReasoningMaxDurationSec(sec)
     fun setReasoningMaxTokens(tokens: Int) = generalHolder.setReasoningMaxTokens(tokens)
     fun setToolLoopRepeatLimit(limit: Int) = generalHolder.setToolLoopRepeatLimit(limit)

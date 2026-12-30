@@ -103,7 +103,6 @@ class GeneralSettingsRepository @Inject constructor(
         private val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
         private val GOAL_MAX_TOKENS_KEY = intPreferencesKey("goal_max_tokens")
         private val GOAL_PRO_MODE_KEY = booleanPreferencesKey("goal_pro_mode")
-        private val MAX_ITERATIONS_PER_RUN_KEY = intPreferencesKey("max_iterations_per_run")
         private val DELETE_EXTERNAL_WORKSPACE_SESSIONS_KEY = booleanPreferencesKey("delete_external_workspace_sessions")
         /** 「提示词」页使用说明公告已展示内容的哈希；无值或与当前内容哈希不一致时重新弹出。 */
         private val PROMPTS_ANNOUNCEMENT_SHOWN_HASH_KEY = stringPreferencesKey("prompts_announcement_shown_hash")
@@ -557,26 +556,6 @@ class GeneralSettingsRepository @Inject constructor(
     suspend fun setGoalMaxTokens(tokens: Int) {
         context.generalDataStore.edit { it[GOAL_MAX_TOKENS_KEY] = tokens.coerceIn(1000, MAX_GOAL_MAX_TOKENS) }
     }
-
-    /** 单轮最大 LLM 迭代次数；默认 300，范围 10..2000（调大也有绝对上限）。 */
-    val maxIterationsPerRunFlow: Flow<Int> = context.generalDataStore.data.map {
-        (it[MAX_ITERATIONS_PER_RUN_KEY] ?: AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN)
-            .coerceIn(
-                AgentRuntimeSettings.MIN_MAX_ITERATIONS_PER_RUN,
-                AgentRuntimeSettings.ABSOLUTE_MAX_ITERATIONS_PER_RUN
-            )
-    }
-
-    suspend fun setMaxIterationsPerRun(iterations: Int) {
-        context.generalDataStore.edit {
-            it[MAX_ITERATIONS_PER_RUN_KEY] = iterations.coerceIn(
-                AgentRuntimeSettings.MIN_MAX_ITERATIONS_PER_RUN,
-                AgentRuntimeSettings.ABSOLUTE_MAX_ITERATIONS_PER_RUN
-            )
-        }
-    }
-
-    override suspend fun maxIterationsPerRun(): Int = maxIterationsPerRunFlow.first()
 
     /** 启动 goal 循环前读取一次 token 预算。 */
     override suspend fun goalMaxTokens(): Int = goalMaxTokensFlow.first()

@@ -144,7 +144,6 @@ fun SettingsScreen(
     val goalMaxTurns by viewModel.goalMaxTurns.collectAsStateWithLifecycle()
     val goalMaxTokens by viewModel.goalMaxTokens.collectAsStateWithLifecycle()
     val goalProMode by viewModel.goalProMode.collectAsStateWithLifecycle()
-    val maxIterationsPerRun by viewModel.maxIterationsPerRun.collectAsStateWithLifecycle()
     val reasoningMaxDurationSec by viewModel.reasoningMaxDurationSec.collectAsStateWithLifecycle()
     val reasoningMaxTokens by viewModel.reasoningMaxTokens.collectAsStateWithLifecycle()
     val toolLoopRepeatLimit by viewModel.toolLoopRepeatLimit.collectAsStateWithLifecycle()
@@ -558,7 +557,6 @@ fun SettingsScreen(
             goalMaxTurns = goalMaxTurns,
             goalMaxTokens = goalMaxTokens,
             goalProMode = goalProMode,
-            maxIterationsPerRun = maxIterationsPerRun,
             reasoningMaxDurationSec = reasoningMaxDurationSec,
             reasoningMaxTokens = reasoningMaxTokens,
             toolLoopRepeatLimit = toolLoopRepeatLimit,

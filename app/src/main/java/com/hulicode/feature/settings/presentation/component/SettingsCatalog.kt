@@ -398,7 +398,6 @@ internal fun settingsSearchItems(
     entry(R.string.settings_loop_detection_mode, R.string.settings_loop_detection_mode_desc, SettingsSection.General, "循环 检测 模式 loop mode")
     entry(R.string.settings_loop_judge_model, R.string.settings_loop_judge_model_desc, SettingsSection.General, "循环 辅助模型 判定 loop judge model")
     entry(R.string.settings_loop_judge_log, R.string.settings_loop_judge_log_desc, SettingsSection.General, "循环 判定 日志 loop judge log")
-    entry(R.string.settings_max_iterations_per_run, R.string.settings_max_iterations_per_run_desc, SettingsSection.General, "迭代 上限 轮次 iterations limit")
     entry(R.string.settings_auto_remove_stale_models, R.string.settings_auto_remove_stale_models_desc, SettingsSection.General, "")
     entry(R.string.settings_stream_idle_timeout, R.string.settings_stream_idle_timeout_desc, SettingsSection.General, "")
     entry(R.string.settings_default_session_mode, null, SettingsSection.General, "")

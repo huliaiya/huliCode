@@ -16,7 +16,6 @@ import com.hulicode.feature.settings.data.repository.ReasoningLoopSettingsReposi
 import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
-import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.agent.domain.preferences.ReasoningLoopDefaults
 import com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode
@@ -129,9 +128,6 @@ class GeneralSettingsStateHolder @Inject constructor(
 
     private val _goalMaxTurns = MutableStateFlow(50)
     val goalMaxTurns: StateFlow<Int> = _goalMaxTurns.asStateFlow()
-    private val _maxIterationsPerRun = MutableStateFlow(AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN)
-    val maxIterationsPerRun: StateFlow<Int> = _maxIterationsPerRun.asStateFlow()
-
     private val _goalMaxTokens = MutableStateFlow(500_000)
     val goalMaxTokens: StateFlow<Int> = _goalMaxTokens.asStateFlow()
 
@@ -343,12 +339,6 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.goalMaxTurnsFlow.collectLatest {
                 _goalMaxTurns.value = it
-            }
-        }
-
-        viewModelScope.launch {
-            generalSettingsRepository.maxIterationsPerRunFlow.collectLatest {
-                _maxIterationsPerRun.value = it
             }
         }
 
@@ -620,13 +610,6 @@ class GeneralSettingsStateHolder @Inject constructor(
     fun setGoalMaxTurns(turns: Int) {
         viewModelScope.launch {
             generalSettingsRepository.setGoalMaxTurns(turns)
-        }
-    }
-
-    /** 单轮最大 LLM 迭代次数（10..2000）。 */
-    fun setMaxIterationsPerRun(iterations: Int) {
-        viewModelScope.launch {
-            generalSettingsRepository.setMaxIterationsPerRun(iterations)
         }
     }
 

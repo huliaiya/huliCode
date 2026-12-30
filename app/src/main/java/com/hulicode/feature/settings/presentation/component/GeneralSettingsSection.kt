@@ -102,8 +102,6 @@ internal fun GeneralSettingsSection(
     onSetGoalMaxTokens: (Int) -> Unit,
     goalProMode: Boolean = false,
     onToggleGoalProMode: (Boolean) -> Unit = {},
-    maxIterationsPerRun: Int = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN,
-    onSetMaxIterationsPerRun: (Int) -> Unit = {},
     reasoningMaxDurationSec: Int,
     onSetReasoningMaxDurationSec: (Int) -> Unit,
     reasoningMaxTokens: Int,
@@ -137,7 +135,6 @@ internal fun GeneralSettingsSection(
     var editingSendFileMaxSize by remember { mutableStateOf(false) }
     var editingGoalMaxTurns by remember { mutableStateOf(false) }
     var editingGoalMaxTokens by remember { mutableStateOf(false) }
-    var editingMaxIterationsPerRun by remember { mutableStateOf(false) }
     var editingReasoningMaxDuration by remember { mutableStateOf(false) }
     var editingReasoningMaxTokens by remember { mutableStateOf(false) }
     var editingToolLoopRepeatLimit by remember { mutableStateOf(false) }
@@ -453,20 +450,6 @@ internal fun GeneralSettingsSection(
                 trailing = {
                     Text(
                         text = stringResource(R.string.settings_tokens_value, goalMaxTokens),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = null,
-                title = stringResource(R.string.settings_max_iterations_per_run),
-                subtitle = stringResource(R.string.settings_max_iterations_per_run_desc),
-                onClick = { editingMaxIterationsPerRun = true },
-                trailing = {
-                    Text(
-                        text = stringResource(R.string.settings_iterations_value, maxIterationsPerRun),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.semanticColors.subtleText
                     )
@@ -829,21 +812,6 @@ internal fun GeneralSettingsSection(
                 editingGoalMaxTokens = false
             },
             onDismiss = { editingGoalMaxTokens = false }
-        )
-    }
-
-    if (editingMaxIterationsPerRun) {
-        NumberInputDialog(
-            title = stringResource(R.string.settings_max_iterations_per_run),
-            initialValue = maxIterationsPerRun,
-            hint = stringResource(R.string.settings_max_iterations_per_run_input_hint),
-            minValue = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.MIN_MAX_ITERATIONS_PER_RUN,
-            maxValue = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.ABSOLUTE_MAX_ITERATIONS_PER_RUN,
-            onConfirm = {
-                onSetMaxIterationsPerRun(it)
-                editingMaxIterationsPerRun = false
-            },
-            onDismiss = { editingMaxIterationsPerRun = false }
         )
     }
 

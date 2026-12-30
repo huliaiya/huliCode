@@ -624,8 +624,7 @@ object AgentModule {
         agentNotificationCenter: AgentNotificationCenter,
         interjectionQueue: com.hulicode.feature.agent.domain.notification.InterjectionQueue,
         callRecorder: LlmCallRecorder,
-        pluginHookDispatcher: com.hulicode.feature.agent.domain.hook.AgentHookDispatcher,
-        runtimeSettings: com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
+        pluginHookDispatcher: com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
     ): AgentWorkflow {
         return StatefulAgentWorkflow(
             promptProvider,
@@ -638,8 +637,7 @@ object AgentModule {
             agentNotificationCenter,
             interjectionQueue,
             pluginHookDispatcher,
-            callRecorder,
-            runtimeSettings
+            callRecorder
         )
     }
 }

@@ -1561,7 +1561,6 @@ class AppControlTool @Inject constructor(
         put("general.goalMaxTurns", generalSettings.goalMaxTurnsFlow.first())
         put("general.goalMaxTokens", generalSettings.goalMaxTokensFlow.first())
         put("general.goalProMode", generalSettings.goalProModeFlow.first())
-        put("general.maxIterationsPerRun", generalSettings.maxIterationsPerRunFlow.first())
         put("reasoning.detectionEnabled", reasoningLoopSettings.detectionEnabledFlow.first())
         put("reasoning.detectionMode", reasoningLoopSettings.detectionModeFlow.first().name)
         put("reasoning.judgeProviderId", reasoningLoopSettings.judgeProviderIdFlow.first())
@@ -1851,7 +1850,6 @@ class AppControlTool @Inject constructor(
                 }
             )
             "general.goalpromode" -> generalSettings.setGoalProMode(bool())
-            "general.maxiterationsperrun" -> generalSettings.setMaxIterationsPerRun(int())
             "reasoning.detectionenabled" -> reasoningLoopSettings.setDetectionEnabled(bool())
             "reasoning.detectionmode" -> reasoningLoopSettings.setDetectionMode(enumValue<LoopDetectionMode>(value))
             "reasoning.judgeproviderid" -> {

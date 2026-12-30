@@ -59,8 +59,7 @@ class StatefulAgentWorkflow @Inject constructor(
     private val agentNotificationCenter: AgentNotificationCenter,
     private val interjectionQueue: InterjectionQueue,
     private val pluginHookDispatcher: AgentHookDispatcher,
-    private val callRecorder: LlmCallRecorder,
-    private val runtimeSettings: com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings? = null
+    private val callRecorder: LlmCallRecorder
 ) : AgentWorkflow {
 
     private companion object {
@@ -73,8 +72,6 @@ class StatefulAgentWorkflow @Inject constructor(
         const val COMMIT_GENERATOR_FILE = "agent/commit-generator.md"
         val LEADING_COMMENT = Regex("(?s)^\\s*<!--.*?-->\\s*")
 
-        /** 单轮对话的默认最大 LLM 迭代次数（也覆盖 truncated 自动续写）；可在设置里调高，绝对上限见 AgentRuntimeSettings。 */
-        const val MAX_ITERATIONS_PER_RUN = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN
     }
 
     // 压缩连续失败计数按会话跨轮保留：此前每条新消息清零，摘要失败后每轮都重试
@@ -294,8 +291,7 @@ class StatefulAgentWorkflow @Inject constructor(
                 effects.add(AgentSideEffect.CallLlm)
             }
             is AgentAction.ContinueAfterInterjection -> {
-                // 插话重发同样计入单轮迭代预算：此前不计数，持续插话可把
-                // 单轮拖成无界重发（消息/请求次数无上限，最终 OOM/ANR）。
+                // 插话重发同样计入迭代计数（仅作统计，单轮不设上限）。
                 newState = state.copy(iterations = state.iterations + 1)
                 effects.add(AgentSideEffect.CallLlm)
             }
@@ -490,22 +486,9 @@ class StatefulAgentWorkflow @Inject constructor(
         // 已因请求失败放回队列补发过的插话 seq：每批只补发一次，
         // 确定性错误（鉴权等）下不无界 claim→失败→放回循环。
         val interjectionRetrySeqs = mutableSetOf<Long>()
-        val maxIterationsPerRun = runCatching { runtimeSettings?.maxIterationsPerRun() }
-            .getOrNull() ?: MAX_ITERATIONS_PER_RUN
-
+        // 单轮迭代次数不设上限：工具调用、truncated 自动续写与插话续跑
+        // 一直跑到模型给出最终回复、用户停止或请求出错为止。
         while (!state.isFinished && actionQueue.isNotEmpty()) {
-            if (state.iterations >= maxIterationsPerRun) {
-                // 到达单轮迭代上限时先收尾本轮已产出内容，再明确提示用户如何继续，
-                // 而不是给模型下达「报告进度」的英文指令（直接终止不会再调用模型，该句永远不会被执行）。
-                // error 留空：文案由 RunStreamState.describeFailure 按 errorCode 本地化渲染，
-                // 避免与本地化文案重复拼接（中英混杂）。
-                state = state.copy(
-                    isFinished = true,
-                    error = "",
-                    errorCode = "ITERATION_LIMIT"
-                )
-                break
-            }
             val action = actionQueue.removeFirst()
             if (action is AgentAction.InterjectionInterrupted ||
                 action is AgentAction.ContinueAfterInterjection
@@ -805,9 +788,8 @@ class StatefulAgentWorkflow @Inject constructor(
             // 插话不生效的主因：用户在最终回复（无工具调用）流式期间插入，
             // 本轮随后直接结束、没有下一次模型请求，插话永远留在队列里无人读。
             // 收尾前复查：有待读插话就续跑一次模型请求（CallLlm 前会注入），
-            // 仍在同一轮内，不重开轮次。迭代已达上限时不在此续跑，
-            // 交运行器在轮次结束后补发新一轮，避免突破上限死循环。
-            if (state.isFinished && state.iterations + 1 < maxIterationsPerRun &&
+            // 仍在同一轮内，不重开轮次。
+            if (state.isFinished &&
                 action is AgentAction.LlmResponse &&
                 action.response.toolCalls.isEmpty() &&
                 !action.response.isAborted && !action.response.isTruncated
