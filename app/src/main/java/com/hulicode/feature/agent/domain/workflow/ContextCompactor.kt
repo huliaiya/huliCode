@@ -27,9 +27,16 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
@@ -92,7 +99,18 @@ class ContextCompactor @Inject constructor(
         const val TAG = "ContextCompactor"
         // 摘要分块过多说明历史极长或压缩模型窗口极小：与其白跑几十次阻塞调用，不如直接本地兜底。
         const val MAX_SUMMARY_BLOCKS = 16
-        const val MAX_CHUNK_INPUT_TOKENS = 24_000
+        /**
+         * 单块材料上限。此前固定 24k 与模型窗口无关：199k 材料被切成 9 块串行滚动摘要，
+         * 每块都重发上一份完整摘要并重新生成一份完整摘要，输出生成串行叠加近 10 分钟。
+         * 现在按摘要预算放大（实际块大小仍受 summaryBudget×0.8 约束，summaryBudget 已被
+         * 主模型输入预算/学到的上游单请求上限封顶），72k 块的请求总量约 75k，
+         * 远离大包网关超时区；小窗口模型仍由预算公式决定块大小，不受此上限影响。
+         */
+        const val MAX_CHUNK_INPUT_TOKENS = 72_000
+        /** 多块时并行生成分块摘要的有界并发：够快又不把上游限流/多 Key 轮换打爆。 */
+        const val SUMMARY_PARALLELISM = 3
+        /** 分块摘要（中间产物）的输出上限：最终摘要由合并调用生成，分块只需保留本块事实。 */
+        const val PARTIAL_SUMMARY_MAX_TOKENS = 2_048
         const val MAX_PREVIOUS_SUMMARY_TOKENS = 2_000
         const val SUMMARY_TIMEOUT_MS = 90_000L
         /**
@@ -792,6 +810,14 @@ class ContextCompactor @Inject constructor(
     /**
      * 模型摘要分块生成。返回 null 表示应转本地兜底（分块过多、预算不足等），
      * 模型调用失败抛异常由调用方转本地兜底，取消原样抛出。
+     *
+     * 单块时与旧行为一致：一份材料（+上一份摘要）直接生成最终接手摘要。
+     * 多块时改 map-reduce：各块独立并行生成分块摘要（有界并发、结果按块序收集），
+     * 再用一次合并调用融合上一份摘要与各分块摘要。此前是串行滚动：每块都带上一份
+     * 完整摘要、再重新生成一份完整摘要，块数 × 完整输出生成串行叠加（199k 材料
+     * 9 块近 10 分钟，且必然撞 240 秒总时限转本地兜底、白跑 4 分钟）。
+     * 分块摘要不带上一份摘要（只在合并时带一次），输出上限也低于最终摘要。
+     * 任一分块失败/取消经结构化并发取消其余在途分块，整轮转本地兜底，语义不变。
      */
     private suspend fun modelSummary(
         aiProvider: AIProvider,
@@ -812,76 +838,146 @@ class ContextCompactor @Inject constructor(
         val prompt = withContext(Dispatchers.IO) {
             systemPromptProvider.resolvePrompt("agent/compact-summary.md").replace(LEADING_COMMENT, "")
         }
-        var summary = previousSummary
+        // 前序摘要只带一份精简版，且多块时只进合并调用、不再逐块重发。
         val basePrompt = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(null))
         val baseOverhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(basePrompt) + 64
-        // 前序摘要只带一份精简版：多块时逐块重发整份摘要会二次放大输入与耗时。
         val previousBudget = (summaryBudget - baseOverhead - 64)
             .coerceAtMost(MAX_PREVIOUS_SUMMARY_TOKENS).coerceAtLeast(0)
-        if (summary != null) {
-            summary = if (previousBudget > 0) {
-                CompactionText.trimToTokens(summary, previousBudget).takeIf { it.isNotBlank() }
+        var previous = previousSummary
+        if (previous != null) {
+            previous = if (previousBudget > 0) {
+                CompactionText.trimToTokens(previous, previousBudget).takeIf { it.isNotBlank() }
             } else null
         }
-        val approxAvailable = minOf(
-            ((summaryBudget - baseOverhead - (summary?.let { CompactionText.tokens(it) } ?: 0)) *
+        // 块大小按摘要预算放大并封顶：预算已含学到的上游单请求上限与 0.8 保守系数，
+        // 大窗口不再被固定小块切碎，小窗口仍由预算决定。
+        val chunkAvailable = minOf(
+            ((summaryBudget - baseOverhead - (previous?.let { CompactionText.tokens(it) } ?: 0)) *
                 ModelContextPolicy.COMPACTION_BUDGET_RATIO).toInt(),
             MAX_CHUNK_INPUT_TOKENS
         )
-        if (approxAvailable <= 0) {
+        if (chunkAvailable <= 0) {
             FileLogger.i(TAG, "摘要指令与上一份摘要已超过压缩模型预算，转本地兜底摘要")
             return fallback("摘要指令与上一份摘要已超过压缩模型预算，已降级本地兜底摘要")
         }
-        val estimatedBlocks = (materialTokens + approxAvailable - 1) / approxAvailable
+        val estimatedBlocks = (materialTokens + chunkAvailable - 1) / chunkAvailable
         if (estimatedBlocks > MAX_SUMMARY_BLOCKS) {
             FileLogger.i(TAG, "历史约需 $estimatedBlocks 个摘要分块（上限 $MAX_SUMMARY_BLOCKS），转本地兜底摘要")
             return fallback("历史约需 $estimatedBlocks 个摘要分块（上限 $MAX_SUMMARY_BLOCKS），已降级本地兜底摘要")
         }
-        tracker.setTotalChunks(estimatedBlocks)
+        // 先把材料一次切完（纯本地计算），块数与每块 token 在发请求前就确定，
+        // 进度总数不再是预估，并行结果也能按块序合并。
         val cursor = CompactionText.Cursor(materialUnits)
-        var block = 0
-        val deadlineMs = clock() + SUMMARY_TOTAL_DEADLINE_MS
+        val chunks = mutableListOf<String>()
+        val chunkTokens = mutableListOf<Int>()
         while (!cursor.finished) {
-            currentCoroutineContext().ensureActive()
-            if (clock() >= deadlineMs) {
-                FileLogger.i(TAG, "摘要总时限 ${SUMMARY_TOTAL_DEADLINE_MS}ms 已到，转本地兜底摘要")
-                return fallback("摘要总时限已到，已降级本地兜底摘要")
-            }
-            if (block >= MAX_SUMMARY_BLOCKS) {
-                FileLogger.i(TAG, "摘要分块超过 $MAX_SUMMARY_BLOCKS 块，转本地兜底摘要")
-                return fallback("摘要分块超过 $MAX_SUMMARY_BLOCKS 块，已降级本地兜底摘要")
-            }
-            var instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(summary))
-            var overhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(instruction) + 64
-            if (overhead >= summaryBudget && !summary.isNullOrBlank()) {
-                summary = CompactionText.trimToTokens(summary, previousBudget).takeIf { it.isNotBlank() }
-                instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(summary))
-                overhead = CompactionText.tokens(SUMMARY_SYSTEM) + CompactionText.tokens(instruction) + 64
-            }
-            val available = minOf(
-                ((summaryBudget - overhead) * ModelContextPolicy.COMPACTION_BUDGET_RATIO).toInt(),
-                MAX_CHUNK_INPUT_TOKENS
-            )
-            if (available <= 0) {
-                FileLogger.i(TAG, "摘要指令与上一份摘要已超过压缩模型预算，转本地兜底摘要")
-                return fallback("摘要指令与上一份摘要已超过压缩模型预算，已降级本地兜底摘要")
-            }
-            val chunk = cursor.next(available)
-            val chunkIndex = ++block
-            val request = listOf(AgentMessage.UserMessage(content = instruction + "\n\n<history-material block=\"$chunkIndex\">\n" + chunk + "\n</history-material>"))
+            chunks.add(cursor.next(chunkAvailable))
+            chunkTokens.add(cursor.lastConsumedTokens)
+        }
+        if (chunks.size > MAX_SUMMARY_BLOCKS) {
+            FileLogger.i(TAG, "摘要分块超过 $MAX_SUMMARY_BLOCKS 块，转本地兜底摘要")
+            return fallback("摘要分块超过 $MAX_SUMMARY_BLOCKS 块，已降级本地兜底摘要")
+        }
+        tracker.setTotalChunks(chunks.size)
+        val deadlineMs = clock() + SUMMARY_TOTAL_DEADLINE_MS
+        if (clock() >= deadlineMs) {
+            return fallback("摘要总时限已到，已降级本地兜底摘要")
+        }
+
+        if (chunks.size == 1) {
+            val instruction = prompt.replace("{{INSTRUCTION}}", buildSummaryInstruction(previous))
+            val request = listOf(AgentMessage.UserMessage(content = instruction + "\n\n<history-material block=\"1\">\n" + chunks.single() + "\n</history-material>"))
             if (CompactionText.estimateRequest(SUMMARY_SYSTEM, emptyList(), request) > summaryBudget) {
                 FileLogger.i(TAG, "摘要分块超过压缩模型预算，转本地兜底摘要")
                 return fallback("摘要分块超过压缩模型预算，已降级本地兜底摘要")
             }
-            tracker.chunkStarted(chunkIndex, cursor.lastConsumedTokens)
-            summary = summarize(
+            tracker.chunkStarted(1, chunkTokens.single())
+            val summary = summarize(
                 aiProvider, sessionId, request, persistence, fallbackProvider, outputLimit,
-                tracker = tracker, chunkIndex = chunkIndex, deadlineMs = deadlineMs
+                tracker = tracker, chunkIndex = 1, deadlineMs = deadlineMs
             )
-            tracker.chunkDone(chunkIndex)
+            tracker.chunkDone(1)
+            tracker.finishChunks(1)
+            return summary.takeIf { it.isNotBlank() }
         }
-        tracker.finishChunks(block)
-        return summary?.takeIf { it.isNotBlank() }
+
+        // 分块摘要输出上限同时受合并预算约束：块多而预算小时，每份分块摘要必须更短，
+        // 否则合并请求本身放不进摘要预算。生成上限与合并前截断用同一口径。
+        val mergeRoom = ((summaryBudget - baseOverhead -
+            (previous?.let { CompactionText.tokens(it) } ?: 0)) *
+            ModelContextPolicy.COMPACTION_BUDGET_RATIO).toInt()
+        val perPartialCap = (mergeRoom / chunks.size).coerceIn(128, PARTIAL_SUMMARY_MAX_TOKENS)
+        val partialOutputLimit = minOf(outputLimit, perPartialCap).coerceAtLeast(1)
+        // 输出上限是 provider 的可变状态：并行阶段统一设为分块上限、合并前恢复最终上限，
+        // 阶段之间有屏障，不逐调用改写，避免并发竞态。调用方 finally 会恢复原始值。
+        val fallbackOriginalOutput = fallbackProvider?.maxOutputTokens
+        val fallbackOriginalRetries = fallbackProvider?.maxNetworkRetries
+        try {
+            aiProvider.maxOutputTokens = partialOutputLimit
+            if (fallbackProvider != null) {
+                fallbackProvider.maxOutputTokens = partialOutputLimit
+                fallbackProvider.maxNetworkRetries =
+                    minOf(fallbackOriginalRetries ?: SUMMARY_MAX_RETRIES, SUMMARY_MAX_RETRIES)
+            }
+            val semaphore = Semaphore(SUMMARY_PARALLELISM)
+            val partials = coroutineScope {
+                chunks.mapIndexed { index, chunk ->
+                    async {
+                        semaphore.withPermit {
+                            currentCoroutineContext().ensureActive()
+                            val chunkIndex = index + 1
+                            val instruction = prompt.replace(
+                                "{{INSTRUCTION}}",
+                                buildPartialSummaryInstruction(chunkIndex, chunks.size, perPartialCap)
+                            )
+                            val request = listOf(AgentMessage.UserMessage(content = instruction + "\n\n<history-material block=\"$chunkIndex\">\n" + chunk + "\n</history-material>"))
+                            check(CompactionText.estimateRequest(SUMMARY_SYSTEM, emptyList(), request) <= summaryBudget) {
+                                "Summary chunk exceeds compaction model budget"
+                            }
+                            tracker.chunkStarted(chunkIndex, chunkTokens[index])
+                            val partial = summarize(
+                                aiProvider, sessionId, request, persistence, fallbackProvider,
+                                partialOutputLimit,
+                                tracker = tracker, chunkIndex = chunkIndex, deadlineMs = deadlineMs,
+                                manageFallbackLimits = false
+                            )
+                            tracker.chunkDone(chunkIndex)
+                            // 模型无视输出上限时本地截断，保证合并请求不超预算。
+                            CompactionText.trimToTokens(partial, perPartialCap)
+                                .takeIf { it.isNotBlank() } ?: partial
+                        }
+                    }
+                }.awaitAll()
+            }
+            tracker.finishChunks(chunks.size)
+            tracker.merging("正在合并 ${chunks.size} 份分块摘要")
+            aiProvider.maxOutputTokens = outputLimit
+            if (fallbackProvider != null) fallbackProvider.maxOutputTokens = outputLimit
+            val mergeInstruction = prompt.replace(
+                "{{INSTRUCTION}}",
+                buildMergeSummaryInstruction(previous, partials)
+            )
+            val mergeRequest = listOf(AgentMessage.UserMessage(content = mergeInstruction))
+            if (CompactionText.estimateRequest(SUMMARY_SYSTEM, emptyList(), mergeRequest) > summaryBudget) {
+                FileLogger.i(TAG, "分块摘要合并请求超过压缩模型预算，转本地兜底摘要")
+                return fallback("分块摘要合并请求超过压缩模型预算，已降级本地兜底摘要")
+            }
+            // 合并是最后一次模型调用，不占分块进度（分块已全部完成、进度在合并档位）。
+            val merged = summarize(
+                aiProvider, sessionId, mergeRequest, persistence, fallbackProvider, outputLimit,
+                tracker = tracker, chunkIndex = 0, deadlineMs = deadlineMs,
+                manageFallbackLimits = false
+            )
+            return merged.takeIf { it.isNotBlank() }
+        } finally {
+            aiProvider.maxOutputTokens = outputLimit
+            if (fallbackProvider != null) {
+                fallbackProvider.maxOutputTokens = fallbackOriginalOutput
+                if (fallbackOriginalRetries != null) {
+                    fallbackProvider.maxNetworkRetries = fallbackOriginalRetries
+                }
+            }
+        }
     }
 
     /**
@@ -1141,7 +1237,10 @@ class ContextCompactor @Inject constructor(
         outputLimit: Int? = null,
         tracker: CompactionProgressTracker? = null,
         chunkIndex: Int = 0,
-        deadlineMs: Long = Long.MAX_VALUE
+        deadlineMs: Long = Long.MAX_VALUE,
+        // 并行分块阶段由调用方统一设置/恢复备用 provider 的输出上限与重试数，
+        // 逐调用改写会在并发下竞态（先完成的调用提前恢复、其余调用用错上限）。
+        manageFallbackLimits: Boolean = true
     ): String {
         var lastError: Exception? = null
         val attempts = mutableListOf(provider to false, provider to true)
@@ -1156,7 +1255,7 @@ class ContextCompactor @Inject constructor(
             if (remainingMs <= 0) {
                 throw SummaryTimeoutException(SUMMARY_TOTAL_DEADLINE_MS, IllegalStateException("deadline"))
             }
-            val isFallback = attemptProvider !== provider
+            val isFallback = attemptProvider !== provider && manageFallbackLimits
             val fallbackOriginal = if (isFallback) attemptProvider.maxOutputTokens else null
             val fallbackRetries = if (isFallback) attemptProvider.maxNetworkRetries else null
             if (isFallback) {
@@ -1164,7 +1263,7 @@ class ContextCompactor @Inject constructor(
                 attemptProvider.maxNetworkRetries = minOf(fallbackRetries ?: SUMMARY_MAX_RETRIES, SUMMARY_MAX_RETRIES)
             }
             tracker?.useModel(attemptProvider.model.ifBlank { null }, attemptProvider.providerId.ifBlank { null })
-            if (attemptNumber > 1) {
+            if (attemptNumber > 1 && chunkIndex > 0) {
                 tracker?.chunkRunning(chunkIndex, "分块 $chunkIndex 第 $attemptNumber 次尝试")
             }
             try {
@@ -1176,7 +1275,9 @@ class ContextCompactor @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 val errorText = (e.message ?: e.javaClass.simpleName).take(120)
-                tracker?.chunkRetry(chunkIndex, "分块 $chunkIndex 第 $attemptNumber 次尝试失败：$errorText")
+                if (chunkIndex > 0) {
+                    tracker?.chunkRetry(chunkIndex, "分块 $chunkIndex 第 $attemptNumber 次尝试失败：$errorText")
+                }
                 // 会话被上游拦截/摘要超时时不再做保守重试/备用模型重发同一材料，
                 // 直接交给外层转本地兜底摘要（超时重发可能重复计费）。
                 if (isConversationBlocked(e) || e is SummaryTimeoutException) throw e
@@ -1303,6 +1404,31 @@ class ContextCompactor @Inject constructor(
         "Update the previous summary using this next history block. Preserve still-valid facts and unfinished goals.\n<previous-summary>\n$previous\n</previous-summary>"
     }
 
+    /** 独立分块摘要：只归纳本块、不融合其它块，输出从简，融合留给合并调用。 */
+    private fun buildPartialSummaryInstruction(index: Int, total: Int, capTokens: Int): String =
+        "Summarize ONLY history block $index of $total, independently of the other blocks. " +
+            "Do not invent context from outside this block and do not write a final handoff. " +
+            "Keep only facts, decisions, file paths, errors and unfinished items stated in this block, " +
+            "in the section structure below, within about $capTokens tokens. " +
+            "Later blocks may supersede this one; note timestamps/order cues when present."
+
+    /** 合并调用：上一份摘要 + 按序排列的分块摘要 → 一份完整接手摘要。 */
+    private fun buildMergeSummaryInstruction(previous: String?, partials: List<String>): String = buildString {
+        append("Merge the ${partials.size} partial summaries below (in chronological block order)")
+        if (!previous.isNullOrBlank()) append(" together with the previous summary")
+        append(" into one complete, standalone handoff summary in the section structure below. ")
+        append("When blocks conflict, the later block wins; mark superseded decisions as obsolete. ")
+        append("Preserve still-valid facts and unfinished goals; do not drop an item merely because a later block does not mention it.")
+        if (!previous.isNullOrBlank()) {
+            append("\n<previous-summary>\n").append(previous).append("\n</previous-summary>")
+        }
+        partials.forEachIndexed { index, partial ->
+            append("\n<partial-summary block=\"${index + 1}/${partials.size}\">\n")
+            append(partial)
+            append("\n</partial-summary>")
+        }
+    }
+
     private fun extractPreviousSummary(messages: List<AgentMessage>): String? {
         for (index in messages.indices.reversed()) {
             val current = messages[index]
@@ -1347,8 +1473,13 @@ private class CompactionProgressTracker(
     private val originalTokens: Int,
     private val startedAt: Long
 ) {
+    @Volatile
     var phase: CompactionPhase = CompactionPhase.PREPARE
         private set
+
+    // 并行分块会从多个协程同时上报进度：所有状态变更与事件推送串行化，
+    // 避免 chunks 列表与计数竞态。emit 在锁内执行，事件顺序与状态一致。
+    private val mutex = Mutex()
     val chunkCount: Int get() = chunks.count { it.state != CompactionChunkState.QUEUED }
 
     private var model: String? = initialModel
@@ -1373,17 +1504,17 @@ private class CompactionProgressTracker(
         if (provider != null) this.provider = provider
     }
 
-    suspend fun prepare(materialTokens: Int, detail: String?) {
+    suspend fun prepare(materialTokens: Int, detail: String?): Unit = mutex.withLock {
         totalTokens = materialTokens
         emitProgress(CompactionPhase.PREPARE, detail)
     }
 
-    suspend fun setTotalChunks(estimated: Int) {
+    suspend fun setTotalChunks(estimated: Int): Unit = mutex.withLock {
         totalChunks = maxOf(totalChunks, estimated)
         while (chunks.size < totalChunks) chunks.add(ChunkEntry(chunks.size + 1))
     }
 
-    suspend fun chunkStarted(index: Int, tokens: Int) {
+    suspend fun chunkStarted(index: Int, tokens: Int): Unit = mutex.withLock {
         val entry = entry(index)
         entry.state = CompactionChunkState.RUNNING
         entry.tokens = tokens
@@ -1392,21 +1523,21 @@ private class CompactionProgressTracker(
         emitProgress(CompactionPhase.SUMMARIZING, "分块 $index/$totalChunks 开始生成摘要")
     }
 
-    suspend fun chunkRunning(index: Int, detail: String) {
+    suspend fun chunkRunning(index: Int, detail: String): Unit = mutex.withLock {
         val entry = entry(index)
         entry.state = CompactionChunkState.RUNNING
         entry.elapsedMs = (clock() - entry.startedAt).coerceAtLeast(0)
         emitProgress(CompactionPhase.SUMMARIZING, detail)
     }
 
-    suspend fun chunkRetry(index: Int, detail: String) {
+    suspend fun chunkRetry(index: Int, detail: String): Unit = mutex.withLock {
         val entry = entry(index)
         entry.state = CompactionChunkState.FAILED_RETRY
         entry.elapsedMs = (clock() - entry.startedAt).coerceAtLeast(0)
         emitProgress(CompactionPhase.SUMMARIZING, detail)
     }
 
-    suspend fun chunkDone(index: Int) {
+    suspend fun chunkDone(index: Int): Unit = mutex.withLock {
         val entry = entry(index)
         val now = clock()
         entry.state = CompactionChunkState.DONE
@@ -1416,11 +1547,11 @@ private class CompactionProgressTracker(
         emitProgress(CompactionPhase.SUMMARIZING, "分块 $index/$totalChunks 摘要完成")
     }
 
-    suspend fun merging(detail: String?) {
+    suspend fun merging(detail: String?): Unit = mutex.withLock {
         emitProgress(CompactionPhase.MERGING, detail)
     }
 
-    suspend fun localFallback(detail: String) {
+    suspend fun localFallback(detail: String): Unit = mutex.withLock {
         // 本地兜底不再跑模型分块：清掉未开始的排队分块，避免详情里留一排永远排队的假进度。
         chunks.removeAll { it.state == CompactionChunkState.QUEUED }
         totalChunks = chunks.size
@@ -1428,14 +1559,14 @@ private class CompactionProgressTracker(
     }
 
     /** 实际分块数可能少于预估（摘要变短后每块能装更多）：收尾时按实际数修正总数。 */
-    suspend fun finishChunks(actual: Int) {
+    suspend fun finishChunks(actual: Int): Unit = mutex.withLock {
         if (actual in 1 until totalChunks) {
             chunks.removeAll { it.index > actual && it.state == CompactionChunkState.QUEUED }
             totalChunks = actual
         }
     }
 
-    suspend fun done(compacted: Int) {
+    suspend fun done(compacted: Int): Unit = mutex.withLock {
         compactedTokens = compacted
         // 完成即全部材料已处理（模型分块或本地抽取），已处理 token 与总数对齐，不留 0/总数 的假象。
         if (totalTokens > 0) processedTokens = totalTokens
@@ -1444,11 +1575,11 @@ private class CompactionProgressTracker(
         emitProgress(CompactionPhase.DONE, "上下文压缩完成")
     }
 
-    suspend fun failed(detail: String) {
+    suspend fun failed(detail: String): Unit = mutex.withLock {
         emitProgress(CompactionPhase.FAILED, detail)
     }
 
-    suspend fun cancelled() {
+    suspend fun cancelled(): Unit = mutex.withLock {
         emitProgress(CompactionPhase.CANCELLED, "已取消上下文压缩")
     }
 

@@ -59,7 +59,9 @@ internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int)
     while (bounds.outWidth / sample > maxWidth || bounds.outHeight / sample > maxHeight) {
         sample *= 2
     }
-    repeat(3) {
+    // OOM 降采样重试给足档位（sample 最高再翻 16 倍）：堆压力下首档
+    // 解码失败就放弃会让背景图整页消失且无重试入口，宁可更糊也要画出来。
+    repeat(5) {
         try {
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()

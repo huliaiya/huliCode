@@ -63,25 +63,56 @@ import com.kyant.backdrop.shadow.Shadow
 val LocalGlassBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
 /**
- * 低端机玻璃降级判定（进程内只算一次）：isLowRamDevice 或
- * memoryClass<=256MB。全局液态玻璃时列表每张卡都是一个 drawBackdrop
- * 采样，低端 GPU 上逐卡 blur+vibrancy+lens 是滚动掉帧主因；降级只
- * 砍弱档卡片（见 liquidGlassSurface），强档（滑块/水滴/主按钮，数量
- * 少）保持原配方。普通机型判定为 false，观感零变化。真机帧率未验，
- * 阈值保守取低端段，避免中端机被误降级改观感。
+ * 玻璃性能分级（弱档卡片专用，强档滑块/水滴/主按钮数量少恒 FULL 不降）：
+ * - FULL：memoryClass>256MB，原配方 vibrancy+blur(1dp)+lens(8/16dp)。
+ * - REDUCED：memoryClass 129~256MB 或 isLowRamDevice。仍是真液态玻璃，
+ *   照常 drawBackdrop 采样静态背景层（含自定义背景图）做折射，只砍最贵
+ *   的逐卡 vibrancy、blur 1dp->0.5dp、lens 8/16->6/12dp、高光/阴影略降。
+ *   此前这一档被 degradedWeak 直接踢进无 Backdrop 兜底分支，弱档卡面
+ *   alpha 0.88~0.98 近实心白，256MB 真机（OPPO PJV110）整页白/灰实心、
+ *   背景图被卡面盖没；注释写只砍 blur/vibrancy、lens 减半，代码却整档
+ *   退成实心，注释与实现不一致是根因。
+ * - FROSTED：仅极低内存 memoryClass<=128MB，或实际堆占用 >=90% 上限
+ *   （2 秒缓存判定，防逐卡调用与滚动中频繁翻档）时才真降级：弱档不再
+ *   逐卡采样，改半透明磨砂面（alpha 约 0.44~0.52），页面底透明、
+ *   背景图仍从卡面下透出，不退实心白卡。堆压力消退后自动回上一档。
  */
+private enum class GlassTier { FULL, REDUCED, FROSTED }
+
 private object GlassPerfTier {
     @Volatile
-    private var degraded: Boolean? = null
+    private var baseTier: GlassTier? = null
 
-    fun isDegraded(context: android.content.Context): Boolean {
-        degraded?.let { return it }
-        val am = context.applicationContext
-            .getSystemService(android.content.Context.ACTIVITY_SERVICE)
-            as? android.app.ActivityManager
-        val result = am != null && (am.isLowRamDevice || am.memoryClass <= 256)
-        degraded = result
-        return result
+    @Volatile
+    private var pressureCheckedAtMs: Long = 0L
+
+    @Volatile
+    private var heapPressure: Boolean = false
+
+    fun tier(context: android.content.Context): GlassTier {
+        val base = baseTier ?: run {
+            val am = context.applicationContext
+                .getSystemService(android.content.Context.ACTIVITY_SERVICE)
+                as? android.app.ActivityManager
+            val result = when {
+                am == null -> GlassTier.FULL
+                am.memoryClass <= 128 -> GlassTier.FROSTED
+                am.isLowRamDevice || am.memoryClass <= 256 -> GlassTier.REDUCED
+                else -> GlassTier.FULL
+            }
+            baseTier = result
+            result
+        }
+        if (base == GlassTier.FROSTED) return base
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - pressureCheckedAtMs >= 2_000L) {
+            pressureCheckedAtMs = now
+            val runtime = Runtime.getRuntime()
+            val max = runtime.maxMemory()
+            val used = runtime.totalMemory() - runtime.freeMemory()
+            heapPressure = max > 0 && used.toDouble() / max.toDouble() >= 0.90
+        }
+        return if (heapPressure) GlassTier.FROSTED else base
     }
 }
 
@@ -117,16 +148,15 @@ fun Modifier.liquidGlassSurface(
     val hostView = LocalView.current
     val inOverlayWindow = remember(hostView) { isOverlayWindow(hostView) }
     val backdrop = if (inOverlayWindow) null else LocalGlassBackdrop.current
-    // 低端机弱档卡片降级：跳过 blur+vibrancy（逐卡离屏模糊是最贵一档，
-    // 1dp 模糊去掉观感几乎无差）、lens 减半保留边缘折射、高光/tint 不变，
-    // 不回毛玻璃白雾。强档数量少不降级。
+    // 弱档性能分级见 GlassTier：256MB 档仍真折射只减档，不退实心。
     val glassContext = LocalContext.current
-    // Android 12 以下没有 RenderEffect blur（API 31 起），lens 折射在
-    // 低版本上也无可靠实现：弱档卡片在 API<31 直接降级（见下方兜底），
-    // 强档数量少保留采样但不跑 blur/vibrancy。
+    // Android 12 以下无 RenderEffect blur：弱档按 REDUCED 采样背景。
     val belowBlurApi = android.os.Build.VERSION.SDK_INT < 31
-    val degradedWeak = !strongRefraction &&
-        (belowBlurApi || GlassPerfTier.isDegraded(glassContext))
+    // REDUCED 仍真采样折射只减档；FROSTED 才走半透明磨砂兜底；
+    // API<31 弱档按 REDUCED（无 blur/vibrancy、lens 减半、仍采样背景）。
+    val tier = if (strongRefraction) GlassTier.FULL else GlassPerfTier.tier(glassContext)
+    val reducedWeak = !strongRefraction && (belowBlurApi || tier == GlassTier.REDUCED)
+    val frostedWeak = !strongRefraction && tier == GlassTier.FROSTED
     // 键盘弹出/收起动画期间逐帧位移：每张玻璃卡都重跑 blur+lens 着色器
     // 采样，是全局液态玻璃点输入框卡顿主因。只读动画起止布尔（derivedStateOf
     // 仅在动画开始/结束翻转，不随 inset 逐帧重组），动画期间暂停折射
@@ -161,7 +191,7 @@ fun Modifier.liquidGlassSurface(
     // CornerBasedShape（如 GenericShape）保留原轮廓、降级为无 lens。
     val lensSupported = shape is CornerBasedShape || shape == RectangleShape
     val backdropShape = if (shape == RectangleShape) RoundedCornerShape(0.dp) else shape
-    return if (backdrop != null && !degradedWeak) {
+    return if (backdrop != null && !frostedWeak) {
         this.then(surfaceAlpha).then(
         // 卡片/轨道类同样真折射：此前弱档只 blur(6dp) 无 lens，叠高 tint
         // 就是白毛玻璃（rc.8 首页/对话/设置卡片）；现照 Kyant0 卡片配方
@@ -175,11 +205,19 @@ fun Modifier.liquidGlassSurface(
                 // 弱档（卡片）blur 2dp->1dp、lens 10/20->8/16dp，边缘折射与
                 // 高光保留不回毛玻璃；强档（滑块/水滴/主按钮）保持原配方。
                 if (!imeAnimating && !belowBlurApi) {
-                    vibrancy()
-                    blur((if (strongRefraction) 2f else 1f).dp.toPx())
+                    if (!reducedWeak) vibrancy()
+                    blur((when {
+                        strongRefraction -> 2f
+                        reducedWeak -> 0.5f
+                        else -> 1f
+                    }).dp.toPx())
                 }
                 if (lensSupported && !imeAnimating) {
-                    val lensFactor = if (belowBlurApi) 0.5f else 1f
+                    val lensFactor = when {
+                        belowBlurApi -> 0.5f
+                        reducedWeak -> 0.75f
+                        else -> 1f
+                    }
                     lens(
                         (if (strongRefraction) 12f else 8f).dp.toPx() * lensScale * lensFactor,
                         (if (strongRefraction) 24f else 16f).dp.toPx() * lensScale * lensFactor
@@ -188,14 +226,14 @@ fun Modifier.liquidGlassSurface(
             },
             highlight = {
                 // 高光只做边缘反光，不再与描边/InnerShadow 三层叠成双框线。
-                val base = if (strongRefraction) 0.85f else if (imeAnimating) 0.40f else 0.55f
+                val base = if (strongRefraction) 0.85f else if (imeAnimating) 0.40f else if (reducedWeak) 0.45f else 0.55f
                 Highlight.Default.copy(alpha = base * highlightAlphaScale)
             },
-            shadow = { Shadow(alpha = if (imeAnimating) 0.04f else if (strongRefraction) 0.28f else 0.06f) },
+            shadow = { Shadow(alpha = if (imeAnimating) 0.04f else if (strongRefraction) 0.28f else if (reducedWeak) 0.03f else 0.06f) },
             innerShadow = {
                 InnerShadow(
                     radius = if (strongRefraction) 5.dp else 3.dp,
-                    alpha = (if (strongRefraction) 0.18f else 0.07f) * highlightAlphaScale
+                    alpha = (if (strongRefraction) 0.18f else if (reducedWeak) 0.05f else 0.07f) * highlightAlphaScale
                 )
             },
             onDrawSurface = { drawRect(if (imeAnimating) tint.copy(alpha = (tint.alpha + 0.08f).coerceAtMost(0.6f)) else tint) }
@@ -208,7 +246,14 @@ fun Modifier.liquidGlassSurface(
                 (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
                     // 无 Backdrop 多在弹层/菜单/抽屉：下层是对话文字，
                     // 0.68~0.88 会透字并露出下层边框成横线，兜底近不透明。
-                    alpha = if (frostedOverlay) {
+                    alpha = if (frostedWeak && backdrop != null) {
+                        // 极低内存/堆压力真降级且在主窗口：页面底透明、
+                        // 背景层就在卡面之后，半透明磨砂让背景图透出，
+                        // 不再 0.88~0.98 实心白盖没背景。弹层无 backdrop
+                        // 时不走这里，仍近不透明防透字。
+                        ((0.42f + tintAlpha * 0.50f) * alphaScale)
+                            .coerceIn(0.42f, 0.62f)
+                    } else if (frostedOverlay) {
                         // 弹层容器本身不透明，卡面可透出磨砂底。
                         ((0.62f + tintAlpha * 0.30f) * alphaScale)
                             .coerceIn(0.62f, 0.90f)

@@ -20,7 +20,10 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -171,17 +174,55 @@ class ContextCompactorTest {
     @Test
     fun multipleBlocksFusePreviousSummaryAndRetainLatestGoal() = runTest {
         prepare()
-        val requests = mutableListOf<List<AgentMessage>>()
+        // 并行分块从多个线程捕获请求，捕获列表须线程安全。
+        val requests = Collections.synchronizedList(mutableListOf<List<AgentMessage>>())
         coEvery { provider.complete(any(), capture(requests), any(), any(), any()) } returns AIResponse("Concise handoff", stopReason = "stop")
         val original = history()
         val result = compactor.compactIfNeeded(original, provider, force = true)
         assertTrue(result.compacted)
-        assertTrue(requests.size > 1)
-        assertTrue((requests[1].single() as AgentMessage.UserMessage).content.contains("<previous-summary>\nConcise handoff"))
+        // 多块走 map-reduce：2 份独立分块摘要 + 1 次合并调用，不再逐块带上一份完整摘要串行滚动。
+        assertEquals(3, requests.size)
+        val contents = requests.map { (it.single() as AgentMessage.UserMessage).content }
+        val partialRequests = contents.filter { it.contains("<history-material") }
+        assertEquals(2, partialRequests.size)
+        assertTrue(partialRequests.none { it.contains("<previous-summary>") })
+        // 合并调用在屏障之后发出，必为最后一次，且按块序带两份分块摘要。
+        val mergeRequest = contents.last()
+        assertTrue(mergeRequest.contains("<partial-summary block=\"1/2\">\nConcise handoff"))
+        assertTrue(mergeRequest.contains("<partial-summary block=\"2/2\">\nConcise handoff"))
         assertTrue(requests.flatten().all { it is AgentMessage.UserMessage })
         assertSame(original.last(), result.messages.last())
         coVerify { provider.maxOutputTokens = 8_000 }
         coVerify(exactly = requests.size) { records.record(any(), any()) }
+    }
+
+    @Test
+    fun largeWindowUsesFewLargeChunksInParallel() = runTest {
+        prepare(context = 256_000)
+        val requests = Collections.synchronizedList(mutableListOf<List<AgentMessage>>())
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+        coEvery { provider.complete(any(), capture(requests), any(), any(), any()) } answers {
+            val content = (invocation.args[1] as List<*>).single() as AgentMessage.UserMessage
+            if (content.content.contains("<history-material")) {
+                val now = inFlight.incrementAndGet()
+                maxInFlight.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                // 等其余分块也进来再返回：串行实现会在此超时、maxInFlight 停在 1。
+                var waited = 0
+                while (inFlight.get() < 3 && waited < 500) {
+                    delay(10)
+                    waited++
+                }
+                inFlight.decrementAndGet()
+            }
+            AIResponse("Concise handoff", stopReason = "stop")
+        }
+        // 15 万 token 材料：旧固定 24k 块要 7 块串行；新口径按预算放大到 72k 块，
+        // 3 块并行 + 1 次合并，共 4 次调用。
+        val result = compactor.compactIfNeeded(history(150_000), provider, force = true)
+        assertTrue(result.compacted)
+        assertEquals(4, requests.size)
+        assertEquals(3, maxInFlight.get())
     }
 
     @Test
@@ -238,10 +279,11 @@ class ContextCompactorTest {
             }
             assertSame(original.last(), result.messages.last())
         }
-        // 空/拒答各失败 2 次（首次+保守重试，首块即抛错转本地）；
-        // 截断正文被接受后继续跑完剩余分块：history() 约 2 万 token、单块约 1.1 万，共 2 块成功。
-        coVerify(exactly = 4) { records.record(any(), match { it.status == "error" }) }
-        coVerify(exactly = 2) { records.record(any(), match { it.status == "success" }) }
+        // 空/拒答：2 块并行、每块首次+保守重试；首块失败即取消其余在途分块，
+        // 错误记录数在 2~4 之间（两例合计 4~8），不精确断言。
+        // 截断正文被接受：2 份分块摘要 + 1 次合并，共 3 次成功。
+        coVerify(atLeast = 4) { records.record(any(), match { it.status == "error" }) }
+        coVerify(exactly = 3) { records.record(any(), match { it.status == "success" }) }
         coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
     }
 
@@ -378,7 +420,8 @@ class ContextCompactorTest {
             compactor.compactIfNeeded(history(), provider, force = true)
             fail("Cancellation must propagate")
         } catch (_: CancellationException) {
-            coVerify(exactly = 1) { records.record(any(), match { it.status == "error" }) }
+            // 并行分块可能各记录一次失败，至少一次。
+            coVerify(atLeast = 1) { records.record(any(), match { it.status == "error" }) }
             coVerify { provider.maxOutputTokens = 8_000 }
         }
     }
@@ -420,22 +463,22 @@ class ContextCompactorTest {
     @Test
     fun summaryFailureRetriesWithConservativeParameters() = runTest {
         prepare()
-        val reasoningArgs = mutableListOf<String?>()
-        val fastModeArgs = mutableListOf<Boolean>()
-        var calls = 0
+        val reasoningArgs = Collections.synchronizedList(mutableListOf<String?>())
+        val fastModeArgs = Collections.synchronizedList(mutableListOf<Boolean>())
+        val calls = AtomicInteger(0)
         coEvery { provider.complete(any(), any(), any(), any(), any()) } answers {
-            calls++
+            val call = calls.incrementAndGet()
             reasoningArgs.add(invocation.args[3] as String?)
             fastModeArgs.add(invocation.args[4] as Boolean)
-            if (calls == 1) throw IllegalStateException("HTTP 400: unknown parameter service_tier")
+            if (call == 1) throw IllegalStateException("HTTP 400: unknown parameter service_tier")
             AIResponse("Concise handoff", stopReason = "stop")
         }
         val result = compactor.compactIfNeeded(history(), provider, force = true)
         assertTrue(result.compacted)
-        // history() 共 2 个摘要分块：首块首次失败→保守重试成功，第二块正常调用。
-        // 每次都不带 fastMode；只有保守重试连 reasoningEffort 都不发。
-        assertEquals(listOf(false, false, false), fastModeArgs)
-        assertEquals(listOf("none", null, "none"), reasoningArgs)
+        // history() 共 2 个摘要分块并行 + 1 次合并：某块首次失败→保守重试成功，其余正常。
+        // 每次都不带 fastMode；只有保守重试连 reasoningEffort 都不发。并行下顺序不定，按集合断言。
+        assertEquals(listOf(false, false, false, false), fastModeArgs.toList())
+        assertEquals(listOf(null, "none", "none", "none"), reasoningArgs.sortedBy { it ?: "" })
         val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
         assertEquals("Concise handoff", summary)
     }
@@ -521,29 +564,29 @@ class ContextCompactorTest {
         prepare()
         var now = 0L
         compactor.clock = { now }
-        var calls = 0
+        val calls = AtomicInteger(0)
         coEvery { provider.complete(any(), any(), any(), any(), any()) } answers {
-            calls++
+            calls.incrementAndGet()
             throw IllegalStateException("HTTP 503: upstream unavailable")
         }
         val original = history()
         val first = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true)
         assertTrue(first.compacted)
         assertTrue((first.messages[1] as AgentMessage.AssistantMessage).content.contains("本地兜底摘要"))
-        val callsAfterFirst = calls
+        val callsAfterFirst = calls.get()
         assertTrue(callsAfterFirst > 0)
         assertEquals(1, compactor.backoff.failures("backoff"))
 
         // 冷却期内自动压缩直走本地兜底，不再重试模型摘要（防每轮白花调用）。
         val second = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true)
         assertTrue(second.compacted)
-        assertEquals(callsAfterFirst, calls)
+        assertEquals(callsAfterFirst, calls.get())
         assertEquals(1, compactor.backoff.failures("backoff"))
 
         // 手动压缩不受退避限制，立即重试模型摘要。
         val manual = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true, manual = true)
         assertTrue(manual.compacted)
-        assertTrue(calls > callsAfterFirst)
+        assertTrue(calls.get() > callsAfterFirst)
 
         // 冷却到期后模型摘要成功，退避清零。
         now += CompactionBackoff.BASE_COOLDOWN_MS * 4
