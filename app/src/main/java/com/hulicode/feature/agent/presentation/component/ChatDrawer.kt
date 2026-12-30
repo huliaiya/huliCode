@@ -259,7 +259,7 @@ fun ChatDrawerContent(
                     // surfaceContainerHigh 高 tint 保不透字、边缘仍折射。
                     Modifier.liquidGlassSurface(
                         RoundedCornerShape(0.dp),
-                        tintAlpha = 0.55f + 0.25f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        tintAlpha = 0.42f + 0.22f * com.hulicode.core.theme.LocalCardAlpha.current,
                         strongRefraction = false,
                         tintColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     )

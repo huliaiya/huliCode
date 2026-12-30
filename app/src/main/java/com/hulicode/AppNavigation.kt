@@ -964,6 +964,11 @@ fun AppNavigation(
                     // alpha=DRAWER_GLASS_ALPHA 非全不透，靠 ChatDrawer 面层 tint 保可读。
                     drawerContainerColor = drawerContainerColor(),
                     drawerTonalElevation = 0.dp,
+                    // Sheet 默认自带 statusBars insets：顶部状态栏区只有容器色
+                    // 一块白底，抽屉面层玻璃从状态栏下方才开始（真机截图）。
+                    // 清掉后玻璃面延伸到屏顶，内容区由 ChatDrawer 自身的
+                    // systemBars top padding 避开状态栏，不重叠。
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     modifier = Modifier.width(drawerWidth())
                 ) {
                     drawerBody(

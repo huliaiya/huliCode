@@ -44,7 +44,7 @@ import androidx.compose.ui.unit.dp
  * tint（0.55~0.80）保可读；MIUI/默认档为 1 全不透明。各处注释只引用
  * 本常量名，不再各写一份数字/口径，避免注释与实现矛盾。
  */
-const val DRAWER_GLASS_ALPHA: Float = 0.98f
+const val DRAWER_GLASS_ALPHA: Float = 0.92f
 
 @Composable
 fun navBarIsLight(): Boolean = MaterialTheme.colorScheme.background.luminance() >= 0.5f
@@ -196,8 +196,9 @@ fun drawerContainerColor(): Color {
     // 玻璃/自定义背景下抽屉走高不透明磨砂（透出背景图但不透下层文字），
     // 此前一律实心与液态玻璃全站不一致、侧栏像贴上去的白板。
     if (com.hulicode.core.theme.LocalMiuiGlobal.current) {
-        // 全局 MIUI 抽屉：miuix surfaceContainer 纯色不透明面，不透下层文字。
-        return MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
+        // 全局 MIUI 抽屉：miuix surfaceContainer 面，留 4% 透出背景图
+        // 与顶部状态栏区同材质，不再整块实心白板；下层文字不透出。
+        return MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
     }
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
         MaterialTheme.colorScheme.background.alpha < 1f
