@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
@@ -64,6 +63,7 @@ import com.hulicode.core.plugin.PluginUiActionResult
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.plugin.PluginUiEntryKind
 import com.hulicode.core.plugin.PluginUiSlots
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.EndModalDrawer
 import com.hulicode.core.ui.FloatingTabBarStyle
 import com.hulicode.core.ui.ImageViewerHost
@@ -1015,7 +1015,7 @@ fun AppNavigation(
     }
 
     pendingPluginAction?.let { (entry, actionContext) ->
-        AlertDialog(
+        AppAlertDialog(
             containerColor = opaqueOverlayColor(),
             onDismissRequest = { pendingPluginAction = null },
             title = { Text(stringResource(R.string.plugins_action_confirm_title)) },

@@ -1,6 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -8,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.feature.agent.domain.mcp.McpServerEntry
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
@@ -101,7 +101,7 @@ internal fun SettingsAgentsGroupBody(
                         onBatchDeleteFragments = promptsViewModel::deleteFragments
                     )
                     if (showResetPrompts) {
-                        AlertDialog(
+                        AppAlertDialog(
                             onDismissRequest = { showResetPrompts = false },
                             title = { Text(stringResource(R.string.prompts_reset_custom)) },
                             text = { Text(stringResource(R.string.prompts_reset_confirm)) },

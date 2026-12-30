@@ -1,4 +1,5 @@
 package com.hulicode.feature.backup.presentation
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.Intent
@@ -25,7 +26,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -456,7 +456,7 @@ internal fun BackupScreen(
 
     // 目标删除确认
     targetToDelete?.let { target ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { targetToDelete = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Text(stringResource(R.string.backup_net_delete_target_confirm, target.name)) },
@@ -1310,7 +1310,7 @@ private fun RestorePreviewDialog(
         RestoreCategory.SESSION_ATTACHMENTS to R.string.backup_data_session_attachments,
         RestoreCategory.BACKUP_SETTINGS to R.string.backup_data_backup_settings
     )
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_restore_preview_title)) },
         text = {
@@ -1505,7 +1505,7 @@ private fun WorkspaceRestoreDialog(
     val anyChecked = checked.values.any { it }
     val allChecked = workspaces.isNotEmpty() && checked.values.all { it }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_restore_workspaces_title)) },
         text = {
@@ -1576,7 +1576,7 @@ private fun SessionImportConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.backup_session_import_confirm_title)) },
         text = {
@@ -1647,7 +1647,7 @@ private fun PasswordDialog(
     var confirmPassword by remember { mutableStateOf("") }
     val mismatch = requireConfirmation && confirmPassword != password
     val showMismatch = mismatch && (password.isNotEmpty() || confirmPassword.isNotEmpty())
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
@@ -1712,7 +1712,7 @@ private fun ProgressDialog(progress: Int?) {
     } else {
         stringResource(R.string.backup_processing_data)
     }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.backup_processing)) },
         text = {
@@ -1747,7 +1747,7 @@ private fun NetworkProgressDialog(messageRes: Int, progress: Int?) {
     } else {
         message
     }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = {},
         title = { Text(stringResource(R.string.backup_processing)) },
         text = {
@@ -1788,7 +1788,7 @@ private fun ResultDialog(
     actionText: String? = null,
     onAction: (() -> Unit)? = null
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(message) },

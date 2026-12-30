@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,6 +22,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.hulicode.R
+import com.hulicode.core.ui.AppAlertDialog
 import kotlinx.coroutines.delay
 
 private const val MUST_READ_SECONDS = 20
@@ -41,7 +41,7 @@ fun MustReadDialog(onAcknowledge: () -> Unit) {
         }
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = {},
         properties = DialogProperties(
             dismissOnBackPress = false,

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +31,7 @@ import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.onboarding.domain.OnboardingStep
@@ -492,7 +492,7 @@ fun ChatDrawerContent(
     }
 
     pasteConflict?.let { (_, targetPath) ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = onCancelPasteOverwrite,
             title = { Text(stringResource(R.string.file_browser_paste_conflict_title)) },
             text = {
@@ -513,7 +513,7 @@ fun ChatDrawerContent(
     }
 
     pendingDelete?.let { session ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
@@ -571,7 +571,7 @@ fun ChatDrawerContent(
     }
 
     if (showBatchDeleteConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
             title = { Text(stringResource(R.string.chat_batch_delete_title)) },
             text = {
@@ -636,7 +636,7 @@ fun ChatDrawerContent(
     }
 
     pendingExternalDelete?.let { ext ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingExternalDelete = null },
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, ext.title)) },
@@ -667,7 +667,7 @@ fun ChatDrawerContent(
 
     pendingExternalRename?.let { ext ->
         var renameText by remember(ext.id) { mutableStateOf(ext.title) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingExternalRename = null },
             title = { Text(stringResource(R.string.chat_rename_session)) },
             text = {
@@ -697,7 +697,7 @@ fun ChatDrawerContent(
 
     pendingRename?.let { session ->
         var renameText by remember(session.id) { mutableStateOf(session.title) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingRename = null },
             title = { Text(stringResource(R.string.chat_rename_session)) },
             text = {

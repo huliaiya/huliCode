@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 
@@ -88,7 +88,7 @@ internal fun rememberExternalWorkspaceAdd(
     }
 
     if (showWarning) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showWarning = false },
             title = { Text(stringResource(R.string.workspace_external_warning_title)) },
             text = {

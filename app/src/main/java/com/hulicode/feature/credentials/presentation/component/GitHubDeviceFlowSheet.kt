@@ -99,7 +99,9 @@ internal fun GitHubDeviceFlowSheet(
     AdaptiveModalBottomSheet(
         onDismissRequest = onCancel,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = settingsPageBackground()
+        containerColor = settingsPageBackground(),
+        // 凭据/敏感内容：容器强制全不透明，不透下层文字。
+        sensitiveContent = true
     ) {
         Column(
             modifier = Modifier

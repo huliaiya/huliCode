@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -19,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.agent.domain.mcp.McpImportParser
@@ -36,7 +36,7 @@ internal fun McpJsonImportDialog(
         if (text.isBlank()) emptyList() else McpImportParser.parseText(text)
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(text = stringResource(R.string.mcp_json_import_title))

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +24,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.feature.backup.domain.remote.RemoteBackup
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -41,7 +41,7 @@ fun RemoteBackupDialog(
 ) {
     var pendingDelete by remember { mutableStateOf<RemoteBackup?>(null) }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${stringResource(R.string.backup_net_remote_list_title)} · $targetName") },
         text = {
@@ -96,7 +96,7 @@ fun RemoteBackupDialog(
     )
 
     pendingDelete?.let { target ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.backup_net_remote_delete)) },
             text = { Text(stringResource(R.string.backup_net_remote_delete_confirm, target.name)) },

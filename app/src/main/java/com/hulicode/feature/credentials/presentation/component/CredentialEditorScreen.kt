@@ -147,7 +147,9 @@ internal fun CredentialEditorSheet(
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        // 凭据/敏感内容：容器强制全不透明，不透下层文字。
+        sensitiveContent = true
     ) {
         Column(
             modifier = Modifier

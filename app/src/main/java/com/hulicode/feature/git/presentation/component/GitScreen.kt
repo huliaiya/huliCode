@@ -1,4 +1,5 @@
 package com.hulicode.feature.git.presentation.component
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.globalTopBarSurface
 
 import android.content.ClipData
@@ -25,7 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -384,7 +384,7 @@ fun GitScreen(
     }
 
     if (state.showUnbindConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = viewModel::dismissUnbind,
             title = { Text(stringResource(R.string.git_unbind_confirm_title)) },
             text = { Text(stringResource(R.string.git_unbind_confirm_desc, state.sessionRepoPath.orEmpty())) },
@@ -425,7 +425,7 @@ fun GitScreen(
     }
 
     if (state.pushRemotePickerVisible) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = viewModel::hidePushRemotePicker,
             title = { Text(stringResource(R.string.git_push_choose_remote)) },
             text = {
@@ -453,7 +453,7 @@ fun GitScreen(
     }
 
     if (state.accountPickerVisible) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = viewModel::hideAccountPicker,
             title = { Text(stringResource(R.string.credential_platform_match_pick, state.accountPickerHost)) },
             text = {
@@ -487,7 +487,7 @@ fun GitScreen(
     }
 
     if (showPullConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showPullConfirm = false },
             title = { Text(stringResource(R.string.git_pull)) },
             text = { Text(stringResource(R.string.git_pull_dirty_confirm)) },
@@ -506,7 +506,7 @@ fun GitScreen(
     }
 
     if (showMasterRenameConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showMasterRenameConfirm = false },
             title = { Text(stringResource(R.string.git_push_master_confirm_title)) },
             text = { Text(stringResource(R.string.git_push_master_confirm_desc)) },
@@ -837,7 +837,7 @@ private fun CloneRepoDialog(
     var url by remember { mutableStateOf("") }
     val parsed = remember(url) { GitRemoteUrlParser.parse(url) }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -923,7 +923,7 @@ private fun CommitDialog(
         listOf("feat", "fix", "refactor", "chore", "docs", "style", "perf", "test")
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Row(
@@ -1312,7 +1312,7 @@ private fun RemoteEditorDialog(
         return GitRemoteUrlParser.buildHttpsUrl(p, hostValue, port.trim().toIntOrNull(), owner, repo)
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(

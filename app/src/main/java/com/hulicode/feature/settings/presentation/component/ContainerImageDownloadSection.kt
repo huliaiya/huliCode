@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -52,6 +51,7 @@ import androidx.compose.ui.unit.sp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.BatchDeleteConfirmDialog
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
@@ -241,7 +241,7 @@ internal fun ContainerImageDownloadSection(
     }
 
     noChecksumEntry?.let { entry ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { noChecksumEntry = null },
             title = { Text(stringResource(R.string.container_download_no_checksum_title)) },
             text = {
@@ -267,7 +267,7 @@ internal fun ContainerImageDownloadSection(
     }
 
     deleteEntry?.let { entry ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { deleteEntry = null },
             title = { Text(stringResource(R.string.container_download_delete_title)) },
             text = { Text(stringResource(R.string.container_download_delete_confirm, entry.displayLabel(imageVersions[entry.id]))) },

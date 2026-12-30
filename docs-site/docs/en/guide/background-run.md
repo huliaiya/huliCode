@@ -20,7 +20,7 @@ Long use drains more battery; better plugged in.
 
 ## Block Screenshots & Recording
 
-On by default. While on, screenshots and screen recording cannot capture the app (main window, plugin overlays and the fox floating window alike; captures come out black or are refused by the system), keeping conversations, credentials and other sensitive content from being captured. To take a screenshot yourself for feedback, turn it off on this page; it takes effect immediately without restarting the app. Turning it back on afterwards is recommended.
+On by default. While on, screenshots and screen recording cannot capture the app (main window, bottom sheets, confirmation dialogs, menus and other separate-window overlays — including credential approval dialogs — plugin overlays and the fox floating window alike; captures come out black or are refused by the system), keeping conversations, credentials and other sensitive content from being captured. To take a screenshot yourself for feedback, turn it off on this page; it takes effect immediately without restarting the app. Turning it back on afterwards is recommended.
 
 ## Agent Completion Notifications
 

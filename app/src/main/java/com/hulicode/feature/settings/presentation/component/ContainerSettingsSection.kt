@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
@@ -145,7 +145,7 @@ internal fun ContainerSection(
     }
 
     deletingProfile?.let { deleting ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { deletingProfile = null },
             title = { Text(stringResource(R.string.container_delete_config)) },
             text = { Text(stringResource(R.string.container_delete_confirm, deleting.name, deleteHint(context, deleting))) },
@@ -160,7 +160,7 @@ internal fun ContainerSection(
     }
 
     pendingSwitch?.let { target ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingSwitch = null },
             title = { Text(stringResource(R.string.container_switch_image)) },
             text = { Text(stringResource(R.string.container_switch_confirm, target.name)) },
@@ -175,7 +175,7 @@ internal fun ContainerSection(
     }
 
     pendingPluginSwitch?.let { target ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingPluginSwitch = null },
             title = { Text(stringResource(R.string.container_switch_backend_title)) },
             text = { Text(stringResource(R.string.container_switch_confirm, target.displayName)) },
@@ -190,7 +190,7 @@ internal fun ContainerSection(
     }
 
     pendingReset?.let { target ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingReset = null },
             title = { Text(stringResource(R.string.container_reset_title)) },
             text = { Text(stringResource(R.string.container_reset_confirm, target.name)) },
@@ -207,7 +207,7 @@ internal fun ContainerSection(
 
     // 大容器删一遍要几十秒：删完前用不可取消的进度框占住界面，避免用户以为卡住或重复点。
     resetState?.let { state ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = {},
             title = { Text(stringResource(R.string.container_resetting_title)) },
             text = {

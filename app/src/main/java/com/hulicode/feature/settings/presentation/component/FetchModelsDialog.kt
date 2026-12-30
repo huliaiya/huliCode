@@ -1,5 +1,6 @@
 package com.hulicode.feature.settings.presentation.component
 
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.feature.onboarding.domain.OnboardingStep
 import com.hulicode.feature.onboarding.presentation.onboardingTarget
 import androidx.compose.foundation.clickable
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -336,7 +336,7 @@ internal fun FetchModelsDialog(
     }
 
     if (showAddAllConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showAddAllConfirm = false },
             title = { Text(stringResource(R.string.provider_add_all_models_title)) },
             text = {

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.editor.domain.model.EditorShortcutBarGroup
@@ -128,7 +128,7 @@ internal fun ShortcutGroupNameDialog(
     onConfirm: (String) -> Unit
 ) {
     var name by remember { mutableStateOf(initialName) }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = {
@@ -171,7 +171,7 @@ internal fun ShortcutGroupDeleteDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(stringResource(R.string.editor_shortcut_group_delete)) },
@@ -207,7 +207,7 @@ internal fun ShortcutResetDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text(stringResource(R.string.editor_shortcut_reset)) },

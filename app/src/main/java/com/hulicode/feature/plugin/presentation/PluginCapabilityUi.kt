@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,6 +21,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.feature.plugin.domain.InstalledPlugin
 import com.hulicode.feature.plugin.domain.PluginCapability
@@ -89,7 +89,7 @@ internal fun PluginEnableCapabilityDialog(
                 plugin.grantedCapabilities().filter { it.highRisk }
         )
     }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.plugins_capability_enable_title)) },
         text = {

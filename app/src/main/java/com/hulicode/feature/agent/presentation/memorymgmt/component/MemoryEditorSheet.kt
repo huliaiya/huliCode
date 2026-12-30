@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.feature.agent.domain.memory.Memory
 import com.hulicode.feature.agent.domain.memory.MemoryIssue
@@ -265,7 +265,7 @@ internal fun MemoryEditorSheet(
     }
 
     if (showDiscardDialog) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showDiscardDialog = false },
             title = { Text(stringResource(R.string.memory_mgmt_discard_draft_title)) },
             text = { Text(stringResource(R.string.memory_mgmt_discard_draft_message)) },

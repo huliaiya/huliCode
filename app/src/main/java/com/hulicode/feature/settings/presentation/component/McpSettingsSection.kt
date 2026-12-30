@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.res.stringResource
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.BatchDeleteConfirmDialog
 import com.hulicode.core.ui.FloatingSelectionBar
 import com.hulicode.core.ui.ListSelectionState
@@ -307,7 +307,7 @@ internal fun McpSection(
                     .append(server.disabledTools.sorted().joinToString(", ") { quoted(it) })
             }
         }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { trustCandidate = null },
             title = { Text(stringResource(R.string.mcp_trust_title)) },
             text = {

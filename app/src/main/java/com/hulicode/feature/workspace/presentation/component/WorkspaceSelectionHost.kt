@@ -1,7 +1,6 @@
 package com.hulicode.feature.workspace.presentation.component
 
 import android.widget.Toast
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.feature.workspace.presentation.WorkspaceViewModel
 
@@ -93,7 +93,7 @@ internal fun WorkspaceSelectionHost(
     }
 
     pendingWorkspaceSelect?.let { ws ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingWorkspaceSelect = null },
             title = { Text(stringResource(R.string.workspace_switch)) },
             text = { Text(stringResource(R.string.workspace_switch_confirm)) },

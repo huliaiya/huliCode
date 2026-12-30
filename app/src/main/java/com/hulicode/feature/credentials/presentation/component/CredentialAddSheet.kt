@@ -47,7 +47,9 @@ internal fun CredentialAddSheet(
         sheetState = rememberModalBottomSheetState(),
         // 弹层面色全不透明：玻璃主题下 surface 可能半透明，下层页面
         // 分隔线/文字会透上来，在 GitHub 行上形成一条横线。
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+        // 凭据/敏感内容：容器强制全不透明，不透下层文字。
+        sensitiveContent = true
     ) {
         Column(
             modifier = Modifier

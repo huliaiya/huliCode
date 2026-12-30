@@ -1,6 +1,5 @@
 package com.hulicode.feature.credentials.presentation.component
 
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -8,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.feature.credentials.data.CredentialRequestBridge
 import com.hulicode.feature.credentials.data.GenericCredentialRequestManager
 import com.hulicode.feature.credentials.domain.model.GenericCredential
@@ -27,7 +27,7 @@ fun GlobalCredentialDialogHost(
     request?.let { req ->
         val savedUsername = req.savedUsername
         if (savedUsername != null) {
-            AlertDialog(
+            AppAlertDialog(
                 onDismissRequest = { bridge.cancel(req.requestId) },
                 title = { Text(stringResource(R.string.git_credential_approve_title)) },
                 text = {
@@ -82,7 +82,7 @@ fun GlobalCredentialDialogHost(
 
     val useRequest by manager.useRequest.collectAsStateWithLifecycle()
     useRequest?.let { req ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { manager.resolveUse(req.requestId, false) },
             title = { Text(stringResource(R.string.generic_credential_use_title)) },
             text = {

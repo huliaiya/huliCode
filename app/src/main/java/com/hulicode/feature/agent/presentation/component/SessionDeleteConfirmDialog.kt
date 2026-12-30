@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.hulicode.R
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.feature.agent.domain.model.ChatSession
 
@@ -46,7 +46,7 @@ internal fun SessionDeleteFinalConfirmDialog(
         else -> stringResource(R.string.chat_batch_delete_confirm, sessions.size)
     }
     var deleteRepo by remember { mutableStateOf(true) }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.chat_delete_final_title)) },
         text = {

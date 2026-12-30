@@ -1,4 +1,5 @@
 package com.hulicode.feature.git.presentation.component
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppExposedDropdownMenu
 
 import androidx.annotation.StringRes
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -143,7 +143,7 @@ internal fun BranchesTab(
 
     pendingCheckout?.let { (ref, isRemote) ->
         val isTag = tags.any { it.name == ref }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingCheckout = null },
             title = { Text(stringResource(R.string.git_switch_branch)) },
             text = {
@@ -247,7 +247,7 @@ internal fun BranchesTab(
     }
 
     pendingDelete?.let { (name, isRemote) ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(if (isRemote) stringResource(R.string.git_delete_remote_branch) else stringResource(R.string.git_delete_branch)) },
             text = {
@@ -270,7 +270,7 @@ internal fun BranchesTab(
 
     pendingRename?.let { oldName ->
         var newName by remember(oldName) { mutableStateOf(oldName) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingRename = null },
             title = { Text(stringResource(R.string.git_rename_branch)) },
             text = {
@@ -359,7 +359,7 @@ internal fun BranchesTab(
     }
 
     pendingDeleteTag?.let { name ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDeleteTag = null },
             title = { Text(stringResource(R.string.git_delete_tag)) },
             text = { Text(stringResource(R.string.git_delete_tag_confirm, name)) },
@@ -377,7 +377,7 @@ internal fun BranchesTab(
 
     pendingMerge?.let { targetBranch ->
         val currentBranch = branches.firstOrNull { it.current }?.name ?: "HEAD"
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingMerge = null },
             title = { Text(stringResource(R.string.git_action_merge)) },
             text = {

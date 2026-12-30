@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -44,6 +43,7 @@ import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
@@ -113,7 +113,7 @@ internal fun StatusOverlays(
     }
 
     if (state.showAbortMergeConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.showAbortMergeConfirm = false },
             title = { Text(stringResource(R.string.git_action_abort_merge)) },
             text = { Text(stringResource(R.string.git_abort_merge_confirm)) },
@@ -130,7 +130,7 @@ internal fun StatusOverlays(
     }
 
     state.pendingDropStash?.let { index ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.pendingDropStash = null },
             title = { Text(stringResource(R.string.git_stash_drop)) },
             text = { Text(stringResource(R.string.git_stash_drop_confirm, index)) },
@@ -147,7 +147,7 @@ internal fun StatusOverlays(
     }
 
     if (state.showClearStashConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.showClearStashConfirm = false },
             title = { Text(stringResource(R.string.git_stash_clear)) },
             text = { Text(stringResource(R.string.git_stash_clear_confirm)) },
@@ -169,7 +169,7 @@ internal fun StatusOverlays(
 
     state.pendingRevert?.let { target ->
         val titleRes = if (target.deleted) R.string.git_action_restore_file else R.string.git_action_revert
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.pendingRevert = null },
             title = { Text(stringResource(titleRes)) },
             text = {
@@ -200,7 +200,7 @@ internal fun StatusOverlays(
     }
 
     state.pendingDelete?.let { path ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.pendingDelete = null },
             title = {
                 Text(
@@ -223,7 +223,7 @@ internal fun StatusOverlays(
     }
 
     if (state.showRevertAllConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.showRevertAllConfirm = false },
             title = { Text(stringResource(R.string.git_action_revert_all)) },
             text = { Text(stringResource(R.string.git_revert_all_confirm, unstagedCount)) },
@@ -242,7 +242,7 @@ internal fun StatusOverlays(
     }
 
     if (state.showUnstageAllConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { state.showUnstageAllConfirm = false },
             title = { Text(stringResource(R.string.git_action_unstage_all)) },
             text = { Text(stringResource(R.string.git_unstage_all_confirm)) },

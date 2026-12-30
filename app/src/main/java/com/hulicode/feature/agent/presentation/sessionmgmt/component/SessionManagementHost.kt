@@ -5,7 +5,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -23,6 +22,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.ListSelectionState
 import com.hulicode.core.ui.dialogTextFieldColors
@@ -271,7 +271,7 @@ internal fun SessionManagementHostContent(
 
     pendingConfirmMove?.let { confirm ->
         when (confirm) {
-            is PendingConfirmMove.CrossEnv -> AlertDialog(
+            is PendingConfirmMove.CrossEnv -> AppAlertDialog(
                 onDismissRequest = { pendingConfirmMove = null },
                 title = { Text(stringResource(R.string.session_mgmt_cross_env_title)) },
                 text = {
@@ -299,7 +299,7 @@ internal fun SessionManagementHostContent(
                     }
                 }
             )
-            is PendingConfirmMove.SwitchWorkspace -> AlertDialog(
+            is PendingConfirmMove.SwitchWorkspace -> AppAlertDialog(
                 onDismissRequest = { pendingConfirmMove = null },
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
@@ -315,7 +315,7 @@ internal fun SessionManagementHostContent(
                     }
                 }
             )
-            is PendingConfirmMove.OpenInChat -> AlertDialog(
+            is PendingConfirmMove.OpenInChat -> AppAlertDialog(
                 onDismissRequest = { pendingConfirmMove = null },
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
@@ -339,7 +339,7 @@ internal fun SessionManagementHostContent(
         val title = if (ids.size == 1) {
             allRootSessions[ids.first()]?.title.orEmpty()
         } else ""
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDeleteIds = null },
             title = {
                 Text(
@@ -389,7 +389,7 @@ internal fun SessionManagementHostContent(
 
     pendingRenameSession?.let { session ->
         var renameText by remember(session.id) { mutableStateOf(session.title) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingRenameSession = null },
             title = { Text(stringResource(R.string.chat_rename_session)) },
             text = {

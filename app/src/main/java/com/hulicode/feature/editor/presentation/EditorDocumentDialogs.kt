@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.util.LineDiff
 
 /**
@@ -58,7 +58,7 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
 
     when (val current = dialog) {
         null -> Unit
-        is EditorDialogState.CloseTab -> AlertDialog(
+        is EditorDialogState.CloseTab -> AppAlertDialog(
             onDismissRequest = viewModel::dismissDialog,
             title = { Text(stringResource(R.string.editor_unsaved_title)) },
             text = {
@@ -81,7 +81,7 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
             }
         )
 
-        is EditorDialogState.CloseTabs -> AlertDialog(
+        is EditorDialogState.CloseTabs -> AppAlertDialog(
             onDismissRequest = viewModel::dismissDialog,
             title = { Text(stringResource(R.string.editor_unsaved_title)) },
             text = {
@@ -110,7 +110,7 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
             }
         )
 
-        is EditorDialogState.WorkspaceSwitch -> AlertDialog(
+        is EditorDialogState.WorkspaceSwitch -> AppAlertDialog(
             onDismissRequest = viewModel::dismissDialog,
             title = { Text(stringResource(R.string.editor_unsaved_title)) },
             text = {
@@ -139,7 +139,7 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
             }
         )
 
-        is EditorDialogState.SaveConflict -> AlertDialog(
+        is EditorDialogState.SaveConflict -> AppAlertDialog(
             onDismissRequest = viewModel::dismissDialog,
             title = { Text(stringResource(R.string.editor_save_conflict_title)) },
             text = {

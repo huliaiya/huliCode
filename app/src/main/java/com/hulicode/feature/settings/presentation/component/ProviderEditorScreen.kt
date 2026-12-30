@@ -1,4 +1,5 @@
 package com.hulicode.feature.settings.presentation.component
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.globalTopBarSurface
 
 import com.hulicode.feature.onboarding.domain.OnboardingStep
@@ -33,7 +34,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -1061,7 +1061,7 @@ fun ProviderEditorScreen(
     }
 
     if (showBatchDeleteConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showBatchDeleteConfirm = false },
             title = { Text(stringResource(R.string.provider_models_batch_delete_title)) },
             text = {

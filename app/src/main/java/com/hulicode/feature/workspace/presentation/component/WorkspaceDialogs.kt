@@ -3,7 +3,6 @@ package com.hulicode.feature.workspace.presentation.component
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,6 +16,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.core.workspace.model.Workspace
@@ -42,7 +42,7 @@ internal fun RenameWorkspaceDialog(
             other.displayNameFor(sidebarPreferences.alias(other.ref)).equals(trimmed, ignoreCase = true)
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(stringResource(R.string.workspace_rename)) },
         text = {
@@ -115,7 +115,7 @@ internal fun WorkspaceDeleteConfirmDialog(
 ) {
     var busyName by remember(workspace.ref) { mutableStateOf<String?>(null) }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.workspace_delete)) },
         text = {
@@ -147,7 +147,7 @@ internal fun WorkspaceDeleteConfirmDialog(
     )
 
     busyName?.let { name ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.workspace_delete)) },
             text = { Text(stringResource(R.string.workspace_delete_busy, name)) },
@@ -173,7 +173,7 @@ internal fun CreateWorkspaceDialog(
         it.trim().equals(trimmed, ignoreCase = true)
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
         title = { Text(title) },
         text = {

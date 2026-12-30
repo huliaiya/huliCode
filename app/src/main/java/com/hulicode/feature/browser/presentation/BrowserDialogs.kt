@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +35,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
@@ -258,7 +258,7 @@ internal fun BrowserCustomUaDialog(
 ) {
     var uaText by rememberSaveable { mutableStateOf(initialValue) }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(text = stringResource(R.string.browser_ua_custom_dialog_title))
@@ -312,7 +312,7 @@ internal fun BrowserJsDialog(
         else -> stringResource(R.string.browser_dialog_alert_title)
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = { },
         title = { Text(text = title) },
         text = {

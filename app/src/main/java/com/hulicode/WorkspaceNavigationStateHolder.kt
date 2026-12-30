@@ -2,7 +2,6 @@ package com.hulicode
 
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -11,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
@@ -108,7 +108,7 @@ internal class WorkspaceNavigationStateHolder(
 @Composable
 internal fun WorkspaceSwitchConfirmDialog(workspaceNavigation: WorkspaceNavigationStateHolder) {
     workspaceNavigation.pendingWorkspaceNavigation?.let { nav ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = {
                 workspaceNavigation.pendingWorkspaceNavigation = null
                 workspaceNavigation.consumePendingOnApplied()

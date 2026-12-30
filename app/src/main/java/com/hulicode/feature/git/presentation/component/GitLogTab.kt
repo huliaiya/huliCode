@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -33,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.SectionHeader
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -719,7 +719,7 @@ private fun CommitDetailSheet(
     var resetMode by remember { mutableStateOf("mixed") }
 
     if (showCreateBranchDialog) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showCreateBranchDialog = false },
             title = { Text(stringResource(R.string.git_create_branch_from_commit)) },
             text = {
@@ -755,7 +755,7 @@ private fun CommitDetailSheet(
     }
 
     if (showCreateTagDialog) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showCreateTagDialog = false },
             title = { Text(stringResource(R.string.git_create_tag_at_commit)) },
             text = {
@@ -790,7 +790,7 @@ private fun CommitDetailSheet(
     }
 
     if (showResetDialog) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showResetDialog = false },
             title = { Text(stringResource(R.string.git_reset_to_commit)) },
             text = {

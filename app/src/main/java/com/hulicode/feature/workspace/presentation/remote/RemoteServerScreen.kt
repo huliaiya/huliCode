@@ -1,4 +1,5 @@
 package com.hulicode.feature.workspace.presentation.remote
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.globalTopBarSurface
 
 import androidx.compose.animation.core.animateDpAsState
@@ -22,7 +23,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -335,7 +335,7 @@ fun RemoteServerScreen(
     }
 
     pendingDeleteConnection?.let { conn ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDeleteConnection = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Text(stringResource(R.string.remote_delete_connection_confirm, conn.name)) },
@@ -352,7 +352,7 @@ fun RemoteServerScreen(
     }
 
     pendingDeleteMount?.let { mount ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDeleteMount = null },
             title = { Text(stringResource(R.string.common_delete)) },
             text = {
@@ -419,7 +419,7 @@ fun RemoteServerScreen(
 
     if (showAddMountDialog) {
         if (uiState.connections.isEmpty()) {
-            AlertDialog(
+            AppAlertDialog(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 0.dp,
                 onDismissRequest = { showAddMountDialog = false },

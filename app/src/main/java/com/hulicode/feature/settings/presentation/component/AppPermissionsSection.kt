@@ -19,10 +19,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
@@ -357,7 +357,7 @@ internal fun AppPermissionsSection(
     }
 
     if (showSelfAdbDialog) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showSelfAdbDialog = false },
             title = { Text(stringResource(R.string.settings_self_adb_dialog_title)) },
             text = { Text(stringResource(R.string.settings_self_adb_dialog_desc)) },
@@ -384,7 +384,7 @@ internal fun AppPermissionsSection(
     if (showSelfAdbManualDialog) {
         var manualPort by remember { mutableStateOf("") }
         var manualCode by remember { mutableStateOf("") }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showSelfAdbManualDialog = false },
             title = { Text(stringResource(R.string.settings_self_adb_dialog_title)) },
             text = {
@@ -708,7 +708,7 @@ private fun PermissionDeniedDialog(
     onDismiss: () -> Unit,
     onCancel: () -> Unit = onDismiss
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onCancel,
         title = { Text(title) },
         text = { Text(message) },

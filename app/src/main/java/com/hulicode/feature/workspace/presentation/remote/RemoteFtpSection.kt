@@ -17,10 +17,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -288,7 +288,7 @@ fun WiFiFtpServerSection(
     }
 
     if (showAnonymousConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showAnonymousConfirm = false },
             title = { Text(stringResource(R.string.ftp_anonymous_confirm_title)) },
             text = { Text(stringResource(R.string.ftp_anonymous_confirm_message)) },

@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -62,6 +61,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Brand
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ContentWidth
 import com.hulicode.core.ui.ExpandableChevronIcon
@@ -261,7 +261,7 @@ private fun SkillCapsule(
         val description = commands.firstOrNull {
             it.kind == SlashCommandKind.SKILL && it.name.equals(name, ignoreCase = true)
         }?.description
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showDetails = false },
             title = { Text("/$name") },
             text = { Text(description?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_skill_no_description)) },

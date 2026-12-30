@@ -29,7 +29,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -58,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.core.plugin.PluginEntryContext
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.ContentWidth
 import com.hulicode.core.ui.ImageViewerState
 import com.hulicode.core.ui.settingsPageBackground
@@ -477,7 +477,7 @@ internal fun FilesScreen(
     }
 
     pasteConflict?.let { (_, targetPath) ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { agentViewModel.fileBrowse.clearPasteConflict() },
             title = { Text(stringResource(R.string.file_browser_paste_conflict_title)) },
             text = {

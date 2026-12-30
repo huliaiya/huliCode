@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +52,7 @@ import com.hulicode.core.theme.LogLevelColors
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.util.LogLevel
 import com.hulicode.feature.settings.presentation.AiLogBlock
 import com.hulicode.feature.settings.presentation.AiLogDetail
@@ -218,7 +218,7 @@ internal fun AiLogsViewport(
                 onDismiss = { detailSeq = null }
             )
         } else {
-            AlertDialog(
+            AppAlertDialog(
                 onDismissRequest = { detailSeq = null },
                 title = { Text(stringResource(R.string.log_detail_title)) },
                 text = {

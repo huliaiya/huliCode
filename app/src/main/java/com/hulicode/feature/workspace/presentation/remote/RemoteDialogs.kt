@@ -1,4 +1,5 @@
 package com.hulicode.feature.workspace.presentation.remote
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppExposedDropdownMenu
 
 import android.net.Uri
@@ -24,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
@@ -554,7 +554,7 @@ fun AddRemoteConnectionDialog(
             // 局域网 FTP 明文降级确认：服务器不支持 FTPS 时由测试连通性触发，
             // 用户明确确认前不发送口令。
             pendingFtpPlaintext?.let { pending ->
-                AlertDialog(
+                AppAlertDialog(
                     onDismissRequest = {
                         onRejectFtpPlaintext()
                         isTesting = false
@@ -802,7 +802,7 @@ fun RemoteDirectoryBrowserDialog(
         }
     }
 
-    AlertDialog(
+    AppAlertDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         onDismissRequest = onDismiss,
@@ -867,7 +867,7 @@ internal fun SshHostKeyConfirmDialog(
     onConfirm: () -> Unit,
     onReject: () -> Unit
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onReject,
         containerColor = MaterialTheme.colorScheme.surface,
         title = {

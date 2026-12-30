@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +53,7 @@ import com.hulicode.core.net.RepoDataFetcher
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MARKDOWN_MAX_EDGE
 import com.hulicode.core.ui.THUMBNAIL_MAX_EDGE
@@ -309,7 +309,7 @@ private fun SponsorQrDialog(
         value = false to loaded
     }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

@@ -88,9 +88,12 @@ fun AdaptiveModalBottomSheet(
     modifier: Modifier = Modifier,
     sheetState: SheetState = rememberModalBottomSheetState(),
     shape: Shape = BottomSheetDefaults.ExpandedShape,
-    // 弹层默认面色不透明兜底：不吃全局玻璃半透明 surface，避免透字。
-    containerColor: Color = opaqueOverlayColor(),
-    contentColor: Color = contentColorFor(containerColor),
+    // 容器面色：Unspecified 表示调用方未指定，走下方默认（全不透明）。
+    // 调用方显式传值（含 alpha）原样生效，不再被全局材质覆盖——
+    // 此前玻璃档把凭据弹层传的 alpha=1f 覆盖成半透明面透字。
+    containerColor: Color = Color.Unspecified,
+    // Unspecified 时按最终容器色推导，口径与此前 contentColorFor 一致。
+    contentColor: Color = Color.Unspecified,
     tonalElevation: Dp = BottomSheetDefaults.Elevation,
     scrimColor: Color = BottomSheetDefaults.ScrimColor,
     dragHandle: @Composable (() -> Unit)? = { BottomSheetDefaults.DragHandle() },
@@ -100,27 +103,41 @@ fun AdaptiveModalBottomSheet(
     dialogMaxWidth: Dp = 560.dp,
     alwaysBottom: Boolean = false,
     // 全局材质弹层：默认开启，全站底部弹层（模型选择、终端设置等
-    // 85 处调用）统一跟随——全局液态玻璃时容器走主题磨砂面 + 高光描边，
-    // 独立窗口跨窗口采样主窗口 Backdrop 不可靠，不冒充真折射；
-    // 玻璃面透明度跟随卡片透明度设置（下限保可读，避免 rc.16 的透字），
-    // 不再恒全不透明成一块白板；全局 MIUI 时 miuix surfaceContainer
-    // 纯色面。都关时原样，调用方自带 containerColor 只在都关时生效。
-    // 确需例外才传 false。
+    // 84 处调用）统一跟随——全局液态玻璃时容器走全不透明磨砂面 +
+    // 高光描边（独立窗口跨窗口采样主窗口 Backdrop 不可靠，不冒充
+    // 真折射；0.92 档仍透下层文字，故默认面 alpha 恒 1，玻璃感靠
+    // 高光描边与色阶，不靠半透明）；全局 MIUI 时 miuix
+    // surfaceContainer 纯色面。调用方显式传 containerColor 时以
+    // 调用方为准（含 alpha），全局材质只补高光描边。确需例外才传
+    // false 关掉全局材质跟随。
     globalMaterialSheet: Boolean = true,
+    // 凭据/敏感内容弹层（凭证编辑、OAuth、备份目标、自定义请求头、
+    // SSH 主机密钥等）：容器 alpha 强制 1，无论调用方传的面色多透
+    // 都不透下层文字；高光描边保留。
+    sensitiveContent: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val miuiGlobal = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glassGlobal = com.hulicode.core.theme.LocalLiquidGlassGlobal.current &&
         !miuiGlobal
-    val cardAlpha = com.hulicode.core.theme.LocalCardAlpha.current
-    val effectiveContainerColor = when {
-        !globalMaterialSheet -> containerColor
-        miuiGlobal -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
-        // 默认卡片透明度时约 0.92，背景图微微透出不透字；滑杆调低更透。
-        glassGlobal -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-            alpha = 0.72f + 0.20f * cardAlpha
-        )
-        else -> containerColor
+    val baseContainerColor = when {
+        // 调用方传值生效：显式 containerColor（含 alpha=1f）不被覆盖。
+        containerColor != Color.Unspecified -> containerColor
+        globalMaterialSheet && miuiGlobal ->
+            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
+        // 默认全不透明不透字；玻璃折射感由下方高光描边保留。
+        globalMaterialSheet && glassGlobal -> opaqueOverlayColor()
+        else -> opaqueOverlayColor()
+    }
+    val effectiveContainerColor = if (sensitiveContent) {
+        baseContainerColor.copy(alpha = 1f)
+    } else {
+        baseContainerColor
+    }
+    val effectiveContentColor = if (contentColor != Color.Unspecified) {
+        contentColor
+    } else {
+        contentColorFor(effectiveContainerColor.copy(alpha = 1f))
     }
     // 高光描边只画在弹层容器外缘一层：此前画在内层 Column 上，
     // 顶弧落在拖拽手柄下方、侧边线与 sheet 外框并行，成双框观感。
@@ -146,7 +163,7 @@ fun AdaptiveModalBottomSheet(
             sheetState = sheetState,
             shape = shape,
             containerColor = effectiveContainerColor,
-            contentColor = contentColor,
+            contentColor = effectiveContentColor,
             tonalElevation = 0.dp,
             scrimColor = scrimColor,
             dragHandle = dragHandle,
@@ -187,7 +204,7 @@ fun AdaptiveModalBottomSheet(
                     maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
                 ),
                 color = effectiveContainerColor,
-                contentColor = contentColor,
+                contentColor = effectiveContentColor,
                 tonalElevation = tonalElevation
             ) {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {

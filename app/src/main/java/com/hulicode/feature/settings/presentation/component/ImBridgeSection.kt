@@ -19,7 +19,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +44,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.LocalBottomBarClearance
@@ -384,7 +384,7 @@ internal fun ImBridgeSection() {
         )
     }
     deleteAccount?.let { item ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { deleteAccount = null },
             title = { Text(stringResource(R.string.im_bridge_confirm_delete_title)) },
             text = { Text(stringResource(R.string.im_bridge_confirm_delete_message, item.account.label)) },
@@ -470,7 +470,7 @@ private fun QrConfirmDialog(
     onConfirm: () -> Unit,
     onReject: () -> Unit
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onReject,
         title = { Text(stringResource(R.string.im_bridge_qr_confirm_title)) },
         text = {
@@ -883,7 +883,7 @@ private fun QqCredentialDialog(
 ) {
     var appId by rememberSaveable(account.id) { mutableStateOf(account.externalId) }
     var secret by rememberSaveable(account.id) { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_qq_credentials)) },
         text = {
@@ -925,7 +925,7 @@ private fun RenameAccountDialog(
     onSave: (String) -> Unit
 ) {
     var label by rememberSaveable(account.id) { mutableStateOf(account.label) }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_rename_title)) },
         text = {
@@ -963,7 +963,7 @@ private fun AllowListDialog(
                 .formatChannelUsers(allowList.channelUsers)
         )
     }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_allowlist_title)) },
         text = {
@@ -1027,7 +1027,7 @@ private fun SessionPickerDialog(
     onPick: (SessionChoice) -> Unit,
     onClear: () -> Unit
 ) {
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_choose_session)) },
         text = {
@@ -1100,7 +1100,7 @@ private fun QrLoginDialog(
     val bitmap = remember(flow.qrcode) {
         if (flow.qrcode.isNotBlank()) generateQrBitmap(flow.qrcode) else null
     }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = { if (flow.active) onCancel() else onDismiss() },
         title = { Text(title) },
         text = {
@@ -1169,7 +1169,7 @@ private fun WecomCredentialDialog(
     var agentId by remember { mutableStateOf("") }
     var target by remember { mutableStateOf("@all") }
     var webhook by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_wecom_credentials)) },
         text = {
@@ -1198,7 +1198,7 @@ private fun TelegramTokenDialog(
     onSave: (String) -> Unit
 ) {
     var token by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_telegram_credentials)) },
         text = {
@@ -1219,7 +1219,7 @@ private fun DiscordTokenDialog(
     onSave: (String) -> Unit
 ) {
     var token by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_discord_credentials)) },
         text = {
@@ -1241,7 +1241,7 @@ private fun SlackTokensDialog(
 ) {
     var app by remember { mutableStateOf("") }
     var bot by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_slack_credentials)) },
         text = {
@@ -1263,7 +1263,7 @@ private fun DingTalkDialog(
 ) {
     var id by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_dingtalk_credentials)) },
         text = {
@@ -1285,7 +1285,7 @@ private fun WecomBotDialog(
 ) {
     var id by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_wecombots_credentials)) },
         text = {
@@ -1309,7 +1309,7 @@ private fun MatrixDialog(
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_matrix_credentials)) },
         text = {
@@ -1333,7 +1333,7 @@ private fun FeishuDialog(
 ) {
     var id by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_feishu_credentials)) },
         text = {
@@ -1358,7 +1358,7 @@ private fun WhatsAppDialog(
     var token by remember { mutableStateOf("") }
     var tpl by remember { mutableStateOf("") }
     var lang by remember { mutableStateOf("en_US") }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.im_bridge_whatsapp_credentials)) },
         text = {

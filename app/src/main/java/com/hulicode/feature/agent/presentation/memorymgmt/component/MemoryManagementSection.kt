@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +26,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.ModelSearchField
 import com.hulicode.core.ui.SettingsDivider
@@ -372,7 +372,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
     }
 
     pendingDelete?.let { request ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.memory_mgmt_delete_title)) },
             text = {
@@ -410,7 +410,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
     }
 
     pendingOrphanDelete?.let { store ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { pendingOrphanDelete = null },
             title = { Text(stringResource(R.string.memory_mgmt_orphan_delete_title)) },
             text = {
@@ -442,7 +442,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
     }
 
     state.errorRes?.let { errorRes ->
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { viewModel.clearError() },
             text = { Text(stringResource(errorRes)) },
             confirmButton = {

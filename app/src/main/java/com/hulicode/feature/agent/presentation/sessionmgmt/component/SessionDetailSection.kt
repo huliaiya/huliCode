@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,6 +59,7 @@ import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.dialogTextFieldColors
@@ -221,7 +221,7 @@ internal fun SessionDetailSectionHost(
 
     pendingConfirmMove?.let { confirm ->
         when (confirm) {
-            is PendingConfirmMove.CrossEnv -> AlertDialog(
+            is PendingConfirmMove.CrossEnv -> AppAlertDialog(
                 onDismissRequest = { pendingConfirmMove = null },
                 title = { Text(stringResource(R.string.session_mgmt_cross_env_title)) },
                 text = {
@@ -249,7 +249,7 @@ internal fun SessionDetailSectionHost(
                     }
                 }
             )
-            is PendingConfirmMove.SwitchWorkspace -> AlertDialog(
+            is PendingConfirmMove.SwitchWorkspace -> AppAlertDialog(
                 onDismissRequest = { pendingConfirmMove = null },
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
@@ -265,7 +265,7 @@ internal fun SessionDetailSectionHost(
                     }
                 }
             )
-            is PendingConfirmMove.OpenInChat -> AlertDialog(
+            is PendingConfirmMove.OpenInChat -> AppAlertDialog(
                 onDismissRequest = { pendingConfirmMove = null },
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
@@ -286,7 +286,7 @@ internal fun SessionDetailSectionHost(
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
@@ -322,7 +322,7 @@ internal fun SessionDetailSectionHost(
 
     if (showRenameDialog) {
         var renameText by remember(session.id) { mutableStateOf(session.title) }
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = { showRenameDialog = false },
             title = { Text(stringResource(R.string.chat_rename_session)) },
             text = {

@@ -19,8 +19,9 @@ import com.hulicode.core.theme.LocalScreenCaptureBlocked
  * 带 FLAG_SECURE 的层遮黑，非 secure 的弹层层照常被拍到（凭据弹窗、
  * 模型 Key 底栏、菜单文字都会漏）。每个弹层窗口必须自己增删标志。
  *
- * 用法：在弹层内容组合的最外层调用一次（AlertDialog 放进 text/title
- * 槽、Dialog/BottomSheet/DropdownMenu 放进 content 槽首行）。标志跟随
+ * 用法：AlertDialog 一律走中央入口 AppAlertDialog（已内置本效应，
+ * 不要裸用 Material3 AlertDialog）；其余弹层在内容组合的最外层调用
+ * 一次（Dialog/BottomSheet/DropdownMenu 放进 content 槽首行）。标志跟随
  * [LocalScreenCaptureBlocked]（MainActivity 由开关流注入，默认 true
  * fail-safe），开关在弹层打开期间变化也即时增删，与主窗口/浮层同口径。
  *
