@@ -938,8 +938,11 @@ class LlmRequestPipeline @Inject constructor(
                             attemptEffort = GatewayTimeoutRecovery.lowerEffort(
                                 attemptEffort, steps = 99, forceLowWhenUnknown = true
                             )
+                            // 压缩输入用未瘦身的 compactedMessages：attemptMessages
+                            // 已被裁到头尾几百字，以它摘要再落库标记完整原文，
+                            // 一次 504 就永久抹掉历史中段。
                             val recovery = runCompactor.recoverFromOverflow(
-                                attemptMessages, context, compactionProvider(), provider,
+                                compactedMessages, context, compactionProvider(), provider,
                                 attemptPrompt, tools, predictedInput, roomSessionId, compactionEvent,
                                 // 压缩目标与网关恢复同口径 <=60k，不按比例给
                                 // 仍吃紧的 hint。
@@ -1016,8 +1019,11 @@ class LlmRequestPipeline @Inject constructor(
                             // 不再按预测比例（295k 三成半约 103k 仍吃紧）。
                             val hint = GatewayTimeoutRecovery.COMPACT_HINTS
                                 .getOrElse(gatewayRecoveriesUsed - 3) { 30_000 }
+                            // 压缩输入用未瘦身的 compactedMessages：attemptMessages
+                            // 已被裁到头尾几百字，以它摘要再落库标记完整原文，
+                            // 一次 504 就永久抹掉历史中段。
                             val recovery = runCompactor.recoverFromOverflow(
-                                attemptMessages,
+                                compactedMessages,
                                 context,
                                 compactionProvider(),
                                 provider,

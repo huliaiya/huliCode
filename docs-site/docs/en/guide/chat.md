@@ -124,3 +124,5 @@ In newer versions, each new local session gets its own repository directory unde
 - The attachment sheet offers Files, Photos, Video and Camera.
 - The lightning button in chat adjusts reasoning effort (see Providers).
 - Entry: tap Chat in the bottom bar first; the sidebar opens inside the chat page.
+
+- When the retained tail is slimmed or there is no new material, compaction stays in memory and originals are not marked away; 504 recovery summarizes the unslimmed history, and switching workspaces restores the previous session.

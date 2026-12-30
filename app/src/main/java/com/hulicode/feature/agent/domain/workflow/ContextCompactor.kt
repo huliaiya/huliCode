@@ -389,8 +389,11 @@ class ContextCompactor @Inject constructor(
             // 标记范围与摘要材料一致：头部 + 超大最新原文 + 保留段被截断/丢弃的原文
             // 都进了材料，落库时一并标记；此前 tailAlteredOriginals 漏标记，下一轮
             // 原文整段回来与摘要重复、再次触发压缩。未改动的保留段原文不标记。
-            val headIds = (head + extraMaterial + tailAlteredOriginals).map { it.id }
+            // 只标记头部原文：保留段被瘦身/超大最新原文的截断副本不落库，
+            // 若一并标记，下一轮回放原文消失、配对对方变孤儿被丢弃（莫名丢上下文）。
+            val headIds = head.map { it.id }
                 .filter { it in persistedIds }.distinct()
+            val tailAlteredBlocksCommit = tailAlteredOriginals.isNotEmpty() || extraMaterial.isNotEmpty()
 
             // tailTokens 已包含 systemPrompt 与工具定义，这里就是摘要可占用的主模型预算。
             // 固定开销本身超预算时 summaryRoom 为负：历史照样压到最小并返回，
@@ -400,7 +403,12 @@ class ContextCompactor @Inject constructor(
 
             var usedLocalFallback = false
             var summary: String = when {
-                material.isEmpty() -> CompactionText.trimToTokens(previousSummary.orEmpty(), localBudget)
+                material.isEmpty() -> {
+                    // 无新材料只剩旧摘要：只进内存截断，不落库覆盖，
+                    // 否则反复 /compress 会把摘要越压越短。
+                    usedLocalFallback = true
+                    CompactionText.trimToTokens(previousSummary.orEmpty(), localBudget)
+                }
                 coolingDown -> {
                     // 退避冷却期：不重试注定大概率再失败的模型摘要，直接本地兜底
                     // 让本轮请求发出去；冷却到期或历史明显增长后再重试模型摘要。
@@ -486,6 +494,7 @@ class ContextCompactor @Inject constructor(
 
             var storedSummary = summary
             var resultTail = tail
+            var tailShrunkAfterSummary = false
             var compacted = buildResult(storedSummary, resultTail)
             var compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
 
@@ -512,6 +521,7 @@ class ContextCompactor @Inject constructor(
             if (compactedTokens > inputBudget || compactedTokens >= estimatedTotal) {
                 for (divisor in listOf(2, 4, 8, 16)) {
                     resultTail = sanitizeTail(resultTail, (tailRoom / divisor).coerceAtLeast(128), dropOldest = false)
+                    if (resultTail != tail) tailShrunkAfterSummary = true
                     compacted = buildResult(storedSummary, resultTail)
                     compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
                     if (compactedTokens <= inputBudget && compactedTokens < estimatedTotal) break
@@ -526,6 +536,7 @@ class ContextCompactor @Inject constructor(
                 )
                 usedLocalFallback = true
                 resultTail = sanitizeTail(resultTail, (tailRoom / 2).coerceAtLeast(128), dropOldest = false)
+                if (resultTail != tail) tailShrunkAfterSummary = true
                 compacted = buildResult(storedSummary, resultTail)
                 compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
             }
@@ -593,7 +604,13 @@ class ContextCompactor @Inject constructor(
             if (usedLocalFallback) {
                 FileLogger.i(TAG, "本地兜底摘要不落库，保留原历史待下轮重试模型摘要")
             }
-            if (canCommit && !usedLocalFallback && sessionId != null && expectedHistory != null) {
+            if (tailAlteredBlocksCommit || tailShrunkAfterSummary) {
+                // 保留段瘦身副本不落库：本轮只进内存，原文保留待下轮，
+                // 不能标记原文已压缩让下一轮回放整段消失。
+                FileLogger.i(TAG, "保留段被瘦身，压缩结果只进内存不落库，保留原文")
+            }
+            if (canCommit && !usedLocalFallback && !tailAlteredBlocksCommit && !tailShrunkAfterSummary &&
+                sessionId != null && expectedHistory != null) {
                 try {
                     currentCoroutineContext().ensureActive()
                     messageRepository.commitCompaction(

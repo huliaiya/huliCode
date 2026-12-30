@@ -190,18 +190,22 @@ class SessionCoordinator @Inject constructor(
         val atMs: Long
     )
 
-    @Volatile
-    private var focusLossSnapshot: FocusLossSnapshot? = null
+    // 按工作区分槽位：单槽位时 A->B 记录 A、B->A 又覆盖成 B，
+    // 几秒内切回 A 也恢复不了原会话，表现为上下文莫名丢失。
+    private val focusLossSnapshots = java.util.concurrent.ConcurrentHashMap<String, FocusLossSnapshot>()
+
+    private fun focusLossKey(ref: WorkspaceRef?, path: String) = "${ref?.stableKey.orEmpty()}\u0000$path"
 
     private fun recordFocusLoss() {
         val sessionId = _currentSessionId.value ?: return
         val focus = _workspaceFocus.value
         if (focus.path.isBlank()) return
-        focusLossSnapshot = FocusLossSnapshot(focus.ref, focus.path, sessionId, System.currentTimeMillis())
+        focusLossSnapshots[focusLossKey(focus.ref, focus.path)] =
+            FocusLossSnapshot(focus.ref, focus.path, sessionId, System.currentTimeMillis())
     }
 
     private fun freshFocusLossSnapshot(ref: WorkspaceRef?, path: String): FocusLossSnapshot? =
-        focusLossSnapshot?.takeIf {
+        focusLossSnapshots[focusLossKey(ref, path)]?.takeIf {
             it.ref == ref && it.path == path &&
                 System.currentTimeMillis() - it.atMs in 0..FOCUS_JITTER_WINDOW_MS
         }
@@ -578,7 +582,7 @@ class SessionCoordinator @Inject constructor(
                 ) ?: createAndUpsertSession(ref, path)
             }
             select(targetId)
-            if (targetId == jitterRestoreId) focusLossSnapshot = null
+            if (targetId == jitterRestoreId) focusLossSnapshots.remove(focusLossKey(ref, path))
             if (targetId == pendingSessionId) pending?.messageId?.let { host.revealMessage(targetId, it) }
             // 显式固定了初始模式时，复用的空会话也要跟上，否则改完设置回到聊天页看到的仍是旧模式；
             // 「记住上次选择」不动它：空会话自己的模式就是用户上次的选择。
