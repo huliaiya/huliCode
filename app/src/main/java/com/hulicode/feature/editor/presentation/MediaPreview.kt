@@ -63,6 +63,9 @@ import com.hulicode.core.ui.ZoomableImage
 import com.hulicode.core.ui.decodeSampledBitmap
 import com.hulicode.feature.editor.domain.mediaMimeTypeForMagic
 import com.hulicode.feature.editor.domain.MediaFileKind
+import com.hulicode.feature.editor.domain.SentFileEntry
+import com.hulicode.feature.editor.domain.scaledAnimatedSize
+import com.hulicode.feature.editor.domain.selectSentFilesEvictions
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -139,6 +142,11 @@ private const val MAX_PREVIEW_PIXELS = 4_000_000L
 
 /** 外部打开/分享的单文件上限，与编辑器媒体预览 256MiB 口径一致。 */
 private const val MAX_EXTERNAL_MEDIA_BYTES = 256L * 1024 * 1024
+
+/** sent_files 分享缓存：7 天过期、总量 512MB、刚分享 1 小时内不淘汰。 */
+private const val SENT_FILES_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+private const val SENT_FILES_QUOTA_BYTES = 512L * 1024 * 1024
+private const val SENT_FILES_GRACE_MS = 60L * 60 * 1000
 
 private fun mediaMimeType(kind: MediaFileKind, fileName: String, head: ByteArray? = null): String {
     // 真实内容优先：扩展名写错时按扩展名 MIME 外部应用打不开。
@@ -271,7 +279,6 @@ private fun shareableMediaUri(context: Context, fileName: String, source: File):
     val safeName = fileName.substringAfterLast('/').substringAfterLast('\\')
         .takeIf { it.isNotBlank() && it != "." && it != ".." } ?: "media"
     val sentRoot = File(context.cacheDir, "sent_files")
-    pruneSentFiles(sentRoot)
     // 目录名用路径+大小+mtime 的 SHA-256 前缀：hashCode 易碰撞串文件。
     val identity = java.security.MessageDigest.getInstance("SHA-256")
         .digest(
@@ -285,6 +292,12 @@ private fun shareableMediaUri(context: Context, fileName: String, source: File):
     if (target.isFile && target.length() == source.length() &&
         target.lastModified() >= source.lastModified()
     ) {
+        // 刷新分享时间并在淘汰时保护本次目标：此前淘汰在拷贝前按 mtime
+        // 执行，刚分享/正要分享的文件会被删掉（P2）。
+        val now = System.currentTimeMillis()
+        target.setLastModified(now)
+        dir.setLastModified(now)
+        pruneSentFiles(sentRoot, protectDir = dir)
         return runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
         }.getOrNull()
@@ -318,28 +331,104 @@ private fun shareableMediaUri(context: Context, fileName: String, source: File):
         runCatching { temp.delete() }
         return null
     }
-    target.setLastModified(source.lastModified())
+    // mtime 记分享时刻（仍 >= 源 mtime，复用判定不变），淘汰在拷贝后
+    // 执行并保护本次目标，宽限期内刚分享的也不删（P2）。
+    val sharedAt = System.currentTimeMillis()
+    target.setLastModified(sharedAt)
+    dir.setLastModified(sharedAt)
+    pruneSentFiles(sentRoot, protectDir = dir)
     return runCatching {
         FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
     }.getOrNull()
 }
 
-/** sent_files 清理：7 天过期删除，总量超 512MB 按旧到新删。 */
-private fun pruneSentFiles(root: File) {
+/**
+ * sent_files 清理：拷贝完成后执行，7 天过期删除、总量超 512MB 按旧到新
+ * 删；本次目标 [protectDir] 与宽限期内刚分享的目录永不淘汰（P2）。
+ * 符号链接目录不碰，删除不跟随链接。
+ */
+private fun pruneSentFiles(root: File, protectDir: File) {
     runCatching {
-        val dirs = root.listFiles()?.filter { it.isDirectory } ?: return
-        val cutoff = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
-        dirs.filter { it.lastModified() < cutoff }.forEach { it.deleteRecursively() }
-        val remaining = root.listFiles()?.filter { it.isDirectory }
-            ?.sortedBy { it.lastModified() } ?: return
-        var total = remaining.sumOf { dir ->
-            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val dirs = root.listFiles()
+            ?.filter { it.isDirectory && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+            ?: return
+        val entries = dirs.map { dir ->
+            SentFileEntry(
+                name = dir.name,
+                lastModifiedMs = dir.lastModified(),
+                sizeBytes = dir.walkTopDown()
+                    .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .sumOf { it.length() }
+            )
         }
-        for (dir in remaining) {
-            if (total <= 512L * 1024 * 1024) break
-            val size = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            if (dir.deleteRecursively()) total -= size
+        val evict = selectSentFilesEvictions(
+            entries = entries,
+            nowMs = System.currentTimeMillis(),
+            protectedName = protectDir.name,
+            maxAgeMs = SENT_FILES_MAX_AGE_MS,
+            quotaBytes = SENT_FILES_QUOTA_BYTES,
+            graceMs = SENT_FILES_GRACE_MS
+        )
+        dirs.filter { it.name in evict }.forEach { deleteTreeNoFollow(it) }
+    }
+}
+
+/** 递归删除但不跟随符号链接：链接只删链接本身，不进目标目录。 */
+private fun deleteTreeNoFollow(file: File) {
+    runCatching {
+        java.nio.file.Files.walkFileTree(
+            file.toPath(),
+            object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                override fun visitFile(
+                    path: java.nio.file.Path,
+                    attrs: java.nio.file.attribute.BasicFileAttributes
+                ): java.nio.file.FileVisitResult {
+                    runCatching { java.nio.file.Files.delete(path) }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                override fun postVisitDirectory(
+                    dir: java.nio.file.Path,
+                    exc: java.io.IOException?
+                ): java.nio.file.FileVisitResult {
+                    runCatching { java.nio.file.Files.delete(dir) }
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+            }
+        )
+    }
+}
+
+/**
+ * GIF/动画 WebP 降采样解码：按最大边 4096 + 总像素封顶 setTargetSize，
+ * 不再全尺寸解码（此前绕过静态图 4M 像素上限，大 GIF 打开即 OOM）。
+ * OOM/解码失败返回 null，调用方回退静态首帧采样解码。
+ */
+private fun decodeAnimatedDrawable(
+    localPath: String
+): android.graphics.drawable.AnimatedImageDrawable? {
+    return try {
+        val source = android.graphics.ImageDecoder.createSource(File(localPath))
+        val drawable = android.graphics.ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+            val target = scaledAnimatedSize(
+                width = info.size.width,
+                height = info.size.height,
+                maxEdge = 4096,
+                maxPixels = MAX_PREVIEW_PIXELS
+            )
+            if (target != null &&
+                (target.first != info.size.width || target.second != info.size.height)
+            ) {
+                decoder.setTargetSize(target.first, target.second)
+            }
         }
+        drawable as? android.graphics.drawable.AnimatedImageDrawable
+    } catch (e: OutOfMemoryError) {
+        // runCatching 不捕 Error：显式接住 OOM，回退静态首帧。
+        null
+    } catch (e: Exception) {
+        null
     }
 }
 
@@ -369,12 +458,9 @@ private fun ImagePreview(localPath: String) {
             android.os.Build.VERSION.SDK_INT >= 28
         ) {
             val drawable = withContext(Dispatchers.IO) {
-                runCatching {
-                    val source = android.graphics.ImageDecoder.createSource(File(localPath))
-                    android.graphics.ImageDecoder.decodeDrawable(source)
-                }.getOrNull()
+                decodeAnimatedDrawable(localPath)
             }
-            if (drawable is android.graphics.drawable.AnimatedImageDrawable) {
+            if (drawable != null) {
                 animated = drawable
                 return@LaunchedEffect
             }

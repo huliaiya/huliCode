@@ -26,6 +26,8 @@ import com.hulicode.feature.editor.domain.lsp.LspServerSpec
 import com.hulicode.feature.editor.domain.lsp.LspStatus
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import com.hulicode.core.workspace.FileAccessProvider
+import com.hulicode.core.workspace.TempCopyGuard
+import com.hulicode.core.workspace.TempCopyInUseRegistry
 import com.hulicode.core.workspace.FileReadTooLargeException
 import com.hulicode.feature.execution.domain.WorkspacePathMapper
 import com.hulicode.core.workspace.model.Workspace
@@ -1259,24 +1261,19 @@ internal class EditorSessionStateHolder(
     /**
      * 删除媒体预览的临时副本（远程 hulicode_remote_*.dir/、插件
      * hulicode_plugin_*.copy）。本地模式 copyToLocal 直返宿主原文件，
-     * 不匹配临时命名的一律不删，绝不误删用户原文件。
+     * 此前只按命名模式对父目录 deleteRecursively，用户媒体放在同名
+     * 目录下关标签即递归删整目录（P1-1）。现在经 [TempCopyGuard]
+     * 校验 canonical 归属 App 缓存根、非符号链接、临时命名结构，
+     * 任一不满足一律不删；远程副本也只删文件本身，目录删空才删。
      */
     private fun deleteMediaTempCopy(localPath: String?) {
-        if (localPath.isNullOrBlank()) return
-        val file = File(localPath)
-        val parent = file.parentFile
-        when {
-            parent != null &&
-                parent.name.startsWith("hulicode_remote_") &&
-                parent.name.endsWith(".dir") ->
-                runCatching { parent.deleteRecursively() }
-            file.name.startsWith("hulicode_plugin_") && file.name.endsWith(".copy") ->
-                runCatching { file.delete() }
-        }
+        val cacheRoots = listOfNotNull(context.cacheDir, context.externalCacheDir)
+        TempCopyGuard.deleteOwnedTempCopy(localPath, cacheRoots)
     }
 
     /** 关标签/换作用域/重载时回收该文档的媒体缓存副本并清引用。 */
     private fun releaseMediaCache(doc: Document) {
+        TempCopyInUseRegistry.unregister(doc.mediaLocalPath)
         deleteMediaTempCopy(doc.mediaLocalPath)
         doc.mediaLocalPath = null
         doc.mediaKind = null
@@ -1329,7 +1326,11 @@ internal class EditorSessionStateHolder(
                 if (doc === activeDocument()) publishUiState()
             }
             is LoadOutcome.Media -> {
-                if (doc.mediaLocalPath != outcome.localPath) releaseMediaCache(doc)
+                if (doc.mediaLocalPath != outcome.localPath) {
+                    releaseMediaCache(doc)
+                    // 登记在用：远程缓存配额淘汰不得删正在预览的文件。
+                    TempCopyInUseRegistry.register(outcome.localPath)
+                }
                 doc.status = LoadStatus.MEDIA
                 doc.content = null
                 doc.mediaKind = outcome.kind

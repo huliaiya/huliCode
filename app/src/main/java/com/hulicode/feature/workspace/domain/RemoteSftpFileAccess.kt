@@ -34,6 +34,7 @@ import javax.inject.Inject
 import com.hulicode.core.workspace.AgentConfigKind
 import com.hulicode.core.workspace.AgentConfigSnapshot
 import com.hulicode.core.workspace.FileAccessProvider
+import com.hulicode.core.workspace.TempCopyInUseRegistry
 import com.hulicode.core.workspace.FileEntry
 import com.hulicode.core.workspace.FileReadTooLargeException
 import com.hulicode.core.workspace.readBytesBounded
@@ -56,6 +57,9 @@ private const val MAX_REMOTE_CACHE_BYTES = 512L * 1024 * 1024
 
 private const val REMOTE_CACHE_DIR_PREFIX = "hulicode_remote_"
 private const val REMOTE_CACHE_DIR_SUFFIX = ".dir"
+
+/** 远程缓存淘汰宽限：刚下载 30 分钟内的副本不淘汰（可能正在被打开）。 */
+private const val REMOTE_CACHE_EVICT_GRACE_MS = 30L * 60 * 1000
 
 /** 远程文件超过上限时抛出：调用方据此给出「内容过大」提示，而不是误判为文件不存在。 */
 class RemoteOutputTooLargeException(message: String) : IOException(message)
@@ -470,29 +474,66 @@ class RemoteSftpFileAccess @Inject constructor(
 
     /**
      * 远程缓存总量封顶 [MAX_REMOTE_CACHE_BYTES]：扫描同目录下全部
-     * hulicode_remote_*.dir，按最后修改时间从旧到新淘汰（刚下载的 [keep]
-     * 不淘汰）。编辑器关标签会主动删自己的缓存，这里兜住其它调用方
-     * （sendFile/附件等）只下载不清理的孤儿副本。
+     * hulicode_remote_*.dir，按最后修改时间从旧到新淘汰。刚下载的 [keep]、
+     * 正在预览（[TempCopyInUseRegistry] 已登记）与宽限期内刚下载的副本
+     * 永不淘汰——此前只看 mtime，可删正在预览的文件（P2）。符号链接目录
+     * 不碰，删除不跟随链接。编辑器关标签会主动删自己的缓存，这里兜住
+     * 其它调用方（sendFile/附件等）只下载不清理的孤儿副本。
      */
     private fun pruneRemoteCache(keep: File) {
         runCatching {
             val parent = keep.parentFile ?: return
             val dirs = parent.listFiles { file ->
                 file.isDirectory &&
+                    !java.nio.file.Files.isSymbolicLink(file.toPath()) &&
                     file.name.startsWith(REMOTE_CACHE_DIR_PREFIX) &&
                     file.name.endsWith(REMOTE_CACHE_DIR_SUFFIX)
             }?.toList().orEmpty()
             fun dirSize(dir: File): Long =
-                dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                dir.walkTopDown()
+                    .onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .filter { it.isFile && !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+                    .sumOf { it.length() }
             var total = dirs.sumOf { dirSize(it) }
             if (total <= MAX_REMOTE_CACHE_BYTES) return
+            val now = System.currentTimeMillis()
             for (dir in dirs.sortedBy { it.lastModified() }) {
                 if (total <= MAX_REMOTE_CACHE_BYTES) break
                 if (dir.absolutePath == keep.absolutePath) continue
+                if (TempCopyInUseRegistry.isInUse(dir)) continue
+                if (now - dir.lastModified() < REMOTE_CACHE_EVICT_GRACE_MS) continue
                 val size = dirSize(dir)
-                if (dir.deleteRecursively()) total -= size
+                if (deleteTreeNoFollow(dir)) total -= size
             }
         }.onFailure { FileLogger.w(TAG, "远程缓存淘汰失败", it) }
+    }
+
+    /** 递归删除但不跟随符号链接：链接只删链接本身，不进目标目录。 */
+    private fun deleteTreeNoFollow(file: File): Boolean {
+        var ok = true
+        runCatching {
+            java.nio.file.Files.walkFileTree(
+                file.toPath(),
+                object : java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                    override fun visitFile(
+                        path: java.nio.file.Path,
+                        attrs: java.nio.file.attribute.BasicFileAttributes
+                    ): java.nio.file.FileVisitResult {
+                        if (!runCatching { java.nio.file.Files.delete(path) }.isSuccess) ok = false
+                        return java.nio.file.FileVisitResult.CONTINUE
+                    }
+
+                    override fun postVisitDirectory(
+                        dir: java.nio.file.Path,
+                        exc: IOException?
+                    ): java.nio.file.FileVisitResult {
+                        if (!runCatching { java.nio.file.Files.delete(dir) }.isSuccess) ok = false
+                        return java.nio.file.FileVisitResult.CONTINUE
+                    }
+                }
+            )
+        }.onFailure { ok = false }
+        return ok && !file.exists()
     }
 
     override fun delete(path: String) {

@@ -7,8 +7,8 @@ import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolParameter
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
+import com.hulicode.feature.agent.domain.tool.SessionWorkspaceGuard
 import com.hulicode.feature.agent.domain.tool.ToolResult
-import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import com.hulicode.feature.execution.domain.PathHomeResolver
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
@@ -24,7 +24,6 @@ import javax.inject.Inject
  */
 class SearchCodeTool @Inject constructor(
     private val commandEngine: CommandEngine,
-    private val workspaceRepository: WorkspaceRepository,
     private val pathHomeResolver: PathHomeResolver
 ) : AgentTool() {
 
@@ -47,7 +46,20 @@ class SearchCodeTool @Inject constructor(
         )
     )
 
-    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+    /** 无会话上下文不执行：搜索只在会话绑定的工作区内跑（P1-7）。 */
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult =
+        ToolResult.Error(SessionWorkspaceGuard.unboundError(name), "WORKSPACE_UNBOUND")
+
+    override suspend fun executeWithContext(
+        args: Map<String, JsonElement>,
+        context: com.hulicode.feature.agent.domain.model.AgentContext
+    ): ToolResult {
+        // 此前恒用前台 currentPath 且 AUTO_APPROVE，未绑会话可跨会话读
+        // 前台仓库（P1-7）。现在只认本会话 projectRoot，未绑定拒绝。
+        val workdir = SessionWorkspaceGuard.resolve(context.projectRoot)
+            ?: return ToolResult.Error(
+                SessionWorkspaceGuard.unboundError(name), "WORKSPACE_UNBOUND"
+            )
         return try {
             val rawArgs = args["args"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             if (rawArgs.isEmpty()) return ToolResult.Error("缺少必需参数：args", "MISSING_ARGS")
@@ -62,7 +74,7 @@ class SearchCodeTool @Inject constructor(
             val startedAt = System.currentTimeMillis()
             val result = commandEngine.runCommandSyncIfReady(
                 command = command,
-                projectPath = workspaceRepository.currentPath(),
+                projectPath = workdir,
                 timeoutMs = SEARCH_TIMEOUT_MS
             ) ?: return ToolResult.Error("容器未就绪，无法执行 rg", "CONTAINER_NOT_READY")
 

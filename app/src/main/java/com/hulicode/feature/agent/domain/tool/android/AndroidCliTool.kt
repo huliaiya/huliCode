@@ -5,13 +5,13 @@ import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
+import com.hulicode.feature.agent.domain.tool.SessionWorkspaceGuard
 import com.hulicode.feature.agent.domain.tool.ToolCapability
 import com.hulicode.feature.agent.domain.tool.ToolParameter
 import com.hulicode.feature.agent.domain.tool.ToolPermissionPolicy
 import com.hulicode.feature.agent.domain.tool.ToolResult
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.execution.domain.CommandEngine
-import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -36,7 +36,6 @@ import javax.inject.Inject
  */
 class AndroidCliTool @Inject constructor(
     private val commandEngine: CommandEngine,
-    private val workspaceRepository: WorkspaceRepository,
     private val fileAccess: FileAccessProvider
 ) : AgentTool() {
 
@@ -190,7 +189,20 @@ class AndroidCliTool @Inject constructor(
         )
     }
 
-    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+    /** 无会话上下文不执行：含写文件的动作只在会话工作区内跑（P1-7）。 */
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult =
+        ToolResult.Error(SessionWorkspaceGuard.unboundError(name), "WORKSPACE_UNBOUND")
+
+    override suspend fun executeWithContext(
+        args: Map<String, JsonElement>,
+        context: com.hulicode.feature.agent.domain.model.AgentContext
+    ): ToolResult {
+        // 此前恒用前台 currentPath，未绑会话的 preview_render 等写文件
+        // 动作会落进前台另一仓库（P1-7）。只认本会话 projectRoot。
+        val workdir = SessionWorkspaceGuard.resolve(context.projectRoot)
+            ?: return ToolResult.Error(
+                SessionWorkspaceGuard.unboundError(name), "WORKSPACE_UNBOUND"
+            )
         val action = normalizeAction(args)
         // 每次渲染用唯一子目录：固定输出目录会把上次渲染的旧图、甚至切换
         // 工作区后同名目录里的图附回来，模型对照的是错图。唯一目录在新
@@ -222,16 +234,6 @@ class AndroidCliTool @Inject constructor(
             return ToolResult.Error(e.message ?: "参数不合法", "INVALID_ARGS")
         }
         val timeoutMs = resolveTimeoutMs(action, args)
-        val workdir = try {
-            workspaceRepository.currentPath()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            return ToolResult.Error(
-                "Android CLI 未执行：当前工作区不可用（${e.message ?: e.javaClass.simpleName}）。",
-                "WORKSPACE_UNAVAILABLE"
-            )
-        }
         return try {
             val result = commandEngine.runCommandSyncWithExit(command, workdir, timeoutMs)
             val output = result.output.trim()
