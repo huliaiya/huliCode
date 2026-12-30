@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_screen_capture_block_title">Block screenshots and recording</string>
+    <string name="settings_screen_capture_block_subtitle">When on, blocks screenshots and screen recording to protect on-screen content</string>
+</resources>
