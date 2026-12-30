@@ -70,7 +70,6 @@ internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
                 goalProMode = g.goalProMode(),
                 goalMaxTurns = g.goalMaxTurns(),
                 goalMaxTokens = g.goalMaxTokens(),
-                maxIterationsPerRun = g.maxIterationsPerRun(),
                 subagentMaxRunning = g.subagentMaxRunning(),
                 autoExpandReasoning = g.autoExpandReasoningFlow.first(),
                 autoCollapseReasoningDone = g.autoCollapseReasoningDoneFlow.first(),
@@ -362,9 +361,7 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
                 g.restoreGoalProMode(extra.goalProMode)
                 if (extra.goalMaxTurns > 0) g.setGoalMaxTurns(extra.goalMaxTurns)
                 if (extra.goalMaxTokens > 0) g.setGoalMaxTokens(extra.goalMaxTokens)
-                if (extra.maxIterationsPerRun > 0) {
-                    g.setMaxIterationsPerRun(extra.maxIterationsPerRun)
-                }
+                // maxIterationsPerRun 已随单轮迭代上限移除：旧备份中的该字段忽略。
                 if (extra.subagentMaxRunning > 0) {
                     g.setSubagentMaxRunning(extra.subagentMaxRunning)
                 }
