@@ -3,15 +3,14 @@ package com.hulicode.feature.settings.data.remote
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.net.AppProxy
-import com.hulicode.core.net.FREE_GITHUB_MIRRORS
 import com.hulicode.core.net.GitHubMirrorLookup
-import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
+import java.net.Proxy
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -19,7 +18,6 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -52,16 +50,20 @@ class ApkDownloader @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val mirrorLookup: GitHubMirrorLookup
 ) {
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .proxyAuthenticator(AppProxy.okHttpAuthenticator)
-            .addSensitiveRedirectProtection()
-            // 更新包只走 https：禁止 https 降级 http 的重定向，防镜像/中间人换包。
-            .followSslRedirects(false)
-            .build()
-    }
+    private val client by lazy { buildClient(direct = false) }
+
+    /** 真直连客户端：镜像与代理路线都用不了时绕开全局代理直连 GitHub。 */
+    private val directClient by lazy { buildClient(direct = true) }
+
+    private fun buildClient(direct: Boolean): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .apply { if (direct) proxy(Proxy.NO_PROXY) }
+        .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+        .addSensitiveRedirectProtection()
+        // 更新包只走 https：禁止 https 降级 http 的重定向，防镜像/中间人换包。
+        .followSslRedirects(false)
+        .build()
 
     /**
      * 下载 [url] 指向的更新包。偏好设置里的镜像非空且合法时先试镜像，再回退直连。
@@ -92,27 +94,21 @@ class ApkDownloader @Inject constructor(
 
         // 有 sha256 摘要时才允许走镜像（镜像换包会被摘要拦下，失败回退直连）；
         // 无摘要时镜像返回旧版/异版签名包只能靠版本自检兜底，风险不值得，
-        // 故只直连 GitHub。配置镜像优先，其余免费镜像轮换，最后直连兜底。
+        // 故只直连 GitHub。更新专用代理自动测速排名（AUTO 只试测通的免费节点、
+        // CUSTOM 只试用户镜像、DIRECT 不试镜像）；镜像都用不了时先经全局代理
+        // 直连，最后真直连（绕开全局代理）兜底。
         val mirrors = if (expectedSha256.isNullOrBlank()) {
             emptyList()
         } else {
-            // 尊重用户镜像策略：DIRECT 只直连、CUSTOM 只用其填写的镜像，
-            // 不得擅自轮换免费镜像；只有 AUTO 才轮换免费节点兜底。
-            when (mirrorLookup.mode.first()) {
-                GitHubMirrorMode.DIRECT -> emptyList()
-                GitHubMirrorMode.CUSTOM -> listOf(mirrorLookup.mirror.first())
-                GitHubMirrorMode.AUTO -> buildList {
-                    add(mirrorLookup.mirror.first())
-                    addAll(FREE_GITHUB_MIRRORS)
-                }
-            }.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            runCatching { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
         }
-        val candidates = apkDownloadCandidates(url, mirrors)
+        val candidates = apkDownloadCandidates(url, mirrors).map { it to client } +
+            (url to directClient)
 
         val errors = mutableListOf<String>()
-        for (candidate in candidates) {
+        for ((candidate, candidateClient) in candidates) {
             val result = runCatching {
-                fetch(candidate, dest, expectedSize, expectedSha256, onProgress)
+                fetch(candidate, candidateClient, dest, expectedSize, expectedSha256, onProgress)
             }
             result.getOrNull()?.let { sha256 ->
                 val finalDest = File(dir, safeName)
@@ -156,12 +152,13 @@ class ApkDownloader @Inject constructor(
     /** 单地址下载：返回实际文件的 sha256，任一步不符直接抛异常（由调用方换下一个地址）。 */
     private suspend fun fetch(
         url: String,
+        fetchClient: OkHttpClient,
         dest: File,
         expectedSize: Long,
         expectedSha256: String?,
         onProgress: (downloaded: Long, total: Long) -> Unit
     ): String = suspendCancellableCoroutine { cont ->
-        val call = client.newCall(Request.Builder().url(url).build())
+        val call = fetchClient.newCall(Request.Builder().url(url).build())
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

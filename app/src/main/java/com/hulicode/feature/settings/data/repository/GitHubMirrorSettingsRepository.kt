@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 
@@ -76,6 +78,13 @@ class GitHubMirrorSettingsRepository @Inject constructor(
     private val _speedTestState = MutableStateFlow(MirrorSpeedTestState())
     val speedTestState: StateFlow<MirrorSpeedTestState> = _speedTestState.asStateFlow()
 
+    /** 测速互斥：启动测速与更新专用测速不并发重复探活。 */
+    private val probeMutex = Mutex()
+
+    /** 更新专用测速排名缓存（时刻 to 排名），短时间内检查+下载共用一次测速。 */
+    @Volatile
+    private var rankedCache: Pair<Long, List<String>>? = null
+
     /** 兼容旧调用：非空值切换到自定义镜像，空值切换为直连。 */
     suspend fun setMirror(value: String) {
         val text = value.trim()
@@ -113,50 +122,87 @@ class GitHubMirrorSettingsRepository @Inject constructor(
 
     /**
      * 并发测速免费镜像并保存最快的可用节点。测速过程中如果用户切到了自定义/直连模式，
-     * 结果不会写回镜像配置。
+     * 结果不会写回镜像配置。全部测不通时自动切换直连（auto 镜像置空），
+     * 不再保留一个用不了的默认镜像让更新一直失败；下次启动/重新测速会再探。
      */
     suspend fun speedTestAndSelect() {
-        if (_speedTestState.value.testing) return
-        val currentMode = mode.first()
-        if (currentMode != GitHubMirrorMode.AUTO) return
-        _speedTestState.value = _speedTestState.value.copy(testing = true, error = null)
-        val results = withContext(Dispatchers.IO) {
+        if (!probeMutex.tryLock()) return
+        try {
+            if (mode.first() != GitHubMirrorMode.AUTO) return
+            _speedTestState.value = _speedTestState.value.copy(testing = true, error = null)
+            applyProbeResults(probeAllMirrors())
+        } finally {
+            probeMutex.unlock()
+        }
+    }
+
+    /**
+     * 更新检查/下载专用：AUTO 时现测速免费节点并按延迟排名，只返回测通的；
+     * 全部测不通返回空（调用方自动直连），同时把 auto 镜像置空同步为直连。
+     * CUSTOM 只返回用户镜像，DIRECT 返回空。排名缓存 [RANKED_CACHE_MS]，
+     * 一次更新的检查与下载不重复测速。
+     */
+    override suspend fun rankedUpdateMirrors(): List<String> {
+        when (mode.first()) {
+            GitHubMirrorMode.DIRECT -> return emptyList()
+            GitHubMirrorMode.CUSTOM -> return listOf(mirror.first().trim())
+                .filter { it.isNotEmpty() && isValidGitHubMirror(it) }
+            GitHubMirrorMode.AUTO -> Unit
+        }
+        rankedCache?.takeIf { System.currentTimeMillis() - it.first < RANKED_CACHE_MS }
+            ?.let { return it.second }
+        return probeMutex.withLock {
+            rankedCache?.takeIf { System.currentTimeMillis() - it.first < RANKED_CACHE_MS }
+                ?.let { return@withLock it.second }
+            if (mode.first() != GitHubMirrorMode.AUTO) {
+                return@withLock when (mode.first()) {
+                    GitHubMirrorMode.CUSTOM -> listOf(mirror.first().trim())
+                        .filter { it.isNotEmpty() && isValidGitHubMirror(it) }
+                    else -> emptyList()
+                }
+            }
+            _speedTestState.value = _speedTestState.value.copy(testing = true, error = null)
+            val ranked = applyProbeResults(probeAllMirrors())
+            rankedCache = System.currentTimeMillis() to ranked
+            ranked
+        }
+    }
+
+    private suspend fun probeAllMirrors(): List<MirrorProbeResult> =
+        withContext(Dispatchers.IO) {
             coroutineScope {
                 FREE_GITHUB_MIRRORS.distinct().map { mirror ->
                     async { probeMirror(mirror) }
                 }.awaitAll()
             }
         }
-        val best = results.filter { it.latencyMs != null }
-            .minByOrNull { it.latencyMs ?: Long.MAX_VALUE }
+
+    /**
+     * 把一次测速结果写回配置与状态，返回测通的镜像排名（延迟升序）。
+     * 有可用节点保存最快者；全部失败保存空串表示自动直连。
+     * 期间用户切到自定义/直连时不写回配置（排名仍返回给本次更新用）。
+     */
+    private suspend fun applyProbeResults(results: List<MirrorProbeResult>): List<String> {
+        val ranked = results.filter { it.latencyMs != null }
+            .sortedBy { it.latencyMs ?: Long.MAX_VALUE }
+        val best = ranked.firstOrNull()
         val now = System.currentTimeMillis()
-        if (best != null) {
-            context.githubMirrorDataStore.edit { prefs ->
-                if (resolveMode(prefs) == GitHubMirrorMode.AUTO) {
-                    prefs[KEY_AUTO_MIRROR] = best.mirror
-                    prefs[KEY_AUTO_LATENCY] = best.latencyMs ?: 0L
-                    prefs[KEY_AUTO_TESTED_AT] = now
-                }
+        context.githubMirrorDataStore.edit { prefs ->
+            if (resolveMode(prefs) == GitHubMirrorMode.AUTO) {
+                prefs[KEY_AUTO_MIRROR] = best?.mirror.orEmpty()
+                prefs[KEY_AUTO_LATENCY] = best?.latencyMs ?: 0L
+                prefs[KEY_AUTO_TESTED_AT] = now
             }
-            _speedTestState.value = MirrorSpeedTestState(
-                testing = false,
-                selectedMirror = best.mirror,
-                latencyMs = best.latencyMs,
-                testedAt = now,
-                results = results
-            )
-        } else {
-            val fallback = context.githubMirrorDataStore.data.first()[KEY_AUTO_MIRROR]
-                ?.takeIf { it.isNotBlank() } ?: DEFAULT_GITHUB_MIRROR
-            _speedTestState.value = MirrorSpeedTestState(
-                testing = false,
-                selectedMirror = fallback,
-                latencyMs = null,
-                testedAt = now,
-                results = results,
-                error = "所有免费镜像测速失败，保留默认镜像"
-            )
         }
+        _speedTestState.value = MirrorSpeedTestState(
+            testing = false,
+            selectedMirror = best?.mirror.orEmpty(),
+            latencyMs = best?.latencyMs,
+            testedAt = now,
+            results = results,
+            error = if (best == null) "所有免费镜像测速失败，已自动切换直连" else null
+        )
+        return ranked.map { it.mirror }
     }
 
     private suspend fun probeMirror(mirror: String): MirrorProbeResult {
@@ -237,10 +283,13 @@ class GitHubMirrorSettingsRepository @Inject constructor(
     }
 
     private fun resolveMirror(prefs: Preferences): String = when (resolveMode(prefs)) {
-        GitHubMirrorMode.AUTO -> prefs[KEY_AUTO_MIRROR]
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() && isValidGitHubMirror(it) }
-            ?: DEFAULT_GITHUB_MIRROR
+        // KEY_AUTO_MIRROR 存在但为空 = 测速全失败已自动直连；从未测速（无 key）才用默认镜像。
+        GitHubMirrorMode.AUTO -> if (prefs.contains(KEY_AUTO_MIRROR)) {
+            prefs[KEY_AUTO_MIRROR].orEmpty().trim()
+                .takeIf { it.isNotEmpty() && isValidGitHubMirror(it) }.orEmpty()
+        } else {
+            DEFAULT_GITHUB_MIRROR
+        }
         GitHubMirrorMode.CUSTOM -> prefs[KEY_MIRROR].orEmpty().trim()
         GitHubMirrorMode.DIRECT -> ""
     }
@@ -255,6 +304,7 @@ class GitHubMirrorSettingsRepository @Inject constructor(
         const val KEY_LEGACY_UPDATE = "download_mirror"
         val KEY_LEGACY_PLUGIN = stringPreferencesKey("download_mirror")
 
+        const val RANKED_CACHE_MS = 10 * 60 * 1000L
         const val TEST_URL = "https://raw.githubusercontent.com/huliaiya/huliCode/main/README.md"
         val SPEED_TEST_CLIENT = RepoDataFetcher.DEFAULT_CLIENT.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)

@@ -6,7 +6,6 @@ import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.GitHubApi
 import com.hulicode.core.net.GitHubMirrorLookup
-import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.GitHubRateLimitException
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
@@ -17,6 +16,7 @@ import com.hulicode.feature.settings.data.repository.UpdateChannel
 import com.google.gson.JsonParser
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -85,15 +85,19 @@ class UpdateCheckService @Inject constructor(
     private val api: GitHubApi,
     private val mirrorLookup: GitHubMirrorLookup
 ) {
-    private val httpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .proxyAuthenticator(AppProxy.okHttpAuthenticator)
-            .addSensitiveRedirectProtection()
-            .followSslRedirects(false)
-            .build()
-    }
+    private val httpClient by lazy { buildClient(direct = false) }
+
+    /** 真直连客户端：镜像与代理路线都用不了时绕开全局代理直连 GitHub。 */
+    private val directClient by lazy { buildClient(direct = true) }
+
+    private fun buildClient(direct: Boolean): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .apply { if (direct) proxy(Proxy.NO_PROXY) }
+        .proxyAuthenticator(AppProxy.okHttpAuthenticator)
+        .addSensitiveRedirectProtection()
+        .followSslRedirects(false)
+        .build()
 
     suspend fun checkForUpdate(currentVersion: String, channel: UpdateChannel): UpdateCheckResult =
         withContext(Dispatchers.IO) {
@@ -163,7 +167,7 @@ class UpdateCheckService @Inject constructor(
     }
 
     private suspend fun fetchReleasesViaApi(): List<ReleaseInfo> {
-        val body = api.getJson("$GITHUB_RELEASES_API?per_page=50")
+        val body = api.getJson("$GITHUB_RELEASES_API?per_page=50", allowDirectFallback = true)
         val array = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
             ?: throw IOException(context.getString(R.string.about_parse_version_failed))
         return array.mapNotNull { el ->
@@ -192,15 +196,21 @@ class UpdateCheckService @Inject constructor(
      * 最高版本（单调记录）时整份丢弃、改走直连。直连 GitHub 的 Atom 视为可信。
      */
     private suspend fun fetchReleasesViaAtom(): List<ReleaseInfo>? {
-        val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.DIRECT)
-        val mirror = if (mode == GitHubMirrorMode.DIRECT) "" else runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
-        val mirrored = applyGitHubMirror(RELEASES_ATOM_URL, mirror)
+        // 更新专用代理：AUTO 现测速排名、只试测通的镜像；镜像都用不了
+        // （排名为空）或逐个失败后，先经全局代理直连 GitHub，最后真直连
+        // （绕开全局代理）兜底。CUSTOM 只试用户镜像，DIRECT 不试镜像。
+        val mirrors = runCatching { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
         val candidates = buildList {
-            if (mirrored != RELEASES_ATOM_URL) add(mirrored to false)
-            add(RELEASES_ATOM_URL to true)
+            mirrors.forEach { mirror ->
+                applyGitHubMirror(RELEASES_ATOM_URL, mirror)
+                    .takeIf { it != RELEASES_ATOM_URL }
+                    ?.let { add(Triple(it, false, httpClient)) }
+            }
+            add(Triple(RELEASES_ATOM_URL, true, httpClient))
+            add(Triple(RELEASES_ATOM_URL, true, directClient))
         }
-        for ((url, trusted) in candidates) {
-            val xml = runCatching { fetchText(url) }.getOrNull() ?: continue
+        for ((url, trusted, client) in candidates) {
+            val xml = runCatching { fetchText(url, client) }.getOrNull() ?: continue
             val releases = parseAtomReleases(xml) ?: continue
             if (trusted) return releases
             if (isMirrorRollback(releases.map { it.version }, highestSeenVersion())) continue
@@ -225,9 +235,9 @@ class UpdateCheckService @Inject constructor(
         }
     }
 
-    private fun fetchText(url: String): String {
+    private fun fetchText(url: String, client: OkHttpClient): String {
         val request = Request.Builder().url(url).header("User-Agent", "hulicode-android").get().build()
-        httpClient.newCall(request).execute().use { response ->
+        client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             // Atom 源限长读取：镜像返回无限流时不把整份读进内存。
             if (response.body == null) throw IOException("Empty Atom feed")

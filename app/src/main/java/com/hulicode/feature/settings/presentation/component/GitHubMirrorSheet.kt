@@ -115,9 +115,13 @@ internal fun GitHubMirrorSheet(
                 Column(
                     modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
                 ) {
-                    val currentMirror = speedTestState.selectedMirror.ifBlank { current.ifBlank { DEFAULT_GITHUB_MIRROR } }
+                    // 测速全失败已自动直连时 current 为空，如实显示直连，不假装默认镜像。
+                    val currentMirror = speedTestState.selectedMirror.ifBlank { current }
                     Text(
-                        text = stringResource(R.string.github_mirror_current, currentMirror),
+                        text = stringResource(
+                            R.string.github_mirror_current,
+                            currentMirror.ifBlank { stringResource(R.string.github_mirror_mode_direct) }
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
