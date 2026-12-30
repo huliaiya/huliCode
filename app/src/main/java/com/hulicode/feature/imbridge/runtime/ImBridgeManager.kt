@@ -1306,7 +1306,9 @@ class ImBridgeManager @Inject constructor(
         val sessions = loadRootSessions(limit).map { session ->
             SessionChoice(session.id, session.title, occupied[session.id].orEmpty())
         }
-        return (groups + sessions).take(limit)
+        // 会话与群聊分开计数、会话在前：此前群聊先占满名额，/new 之前的旧会话
+        // 在 /list 里根本出现不了，用户无从 /use 切回，看起来像被清空。
+        return sessions + groups
     }
 
     private fun isGroupTarget(targetId: String): Boolean = targetId.startsWith(GROUP_TARGET_PREFIX)
@@ -1428,7 +1430,11 @@ class ImBridgeManager @Inject constructor(
             if (!requestBus.isAttached) {
                 last = "聊天界面未就绪，请打开 App 主界面后重试"
             } else {
-                val accepted = requestBus.submit(AgentChatRequest.Send(sessionId, text, session.workspacePath))
+                // skipTitleUpdate：机器人会话标题带账号与时间（如「QQ机器人1 会话 12-31 01:18」），
+                // 首聊被首条消息/AI 标题覆盖后，用户在列表里再也认不出旧会话，以为被清空。
+                val accepted = requestBus.submit(
+                    AgentChatRequest.Send(sessionId, text, session.workspacePath, skipTitleUpdate = true)
+                )
                 if (accepted) return true to ""
                 last = "会话队列已满，请稍后再试"
                 if (!requestBus.isAttached) {
@@ -2310,17 +2316,27 @@ class ImBridgeManager @Inject constructor(
                 val title = arg.ifBlank {
                     "${account.label} 会话 ${java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())}"
                 }.take(60)
+                // 覆盖绑定前先记下旧会话：/new 只新建并切换绑定，绝不删除或清空旧会话；
+                // 回复里明说旧会话保留与切回方法，避免用户以为原来的被清掉。
+                val previous = resolveBinding(account, peerId)
+                val previousTitle = previous?.let { prev ->
+                    if (isGroupTarget(prev.sessionId)) prev.title
+                    else chatSessionRepository.getById(prev.sessionId)?.title ?: prev.title
+                }?.takeIf { it.isNotBlank() }
                 val sessionId = createSession(title, AgentMode.BUILD)
+                val keptNote = if (previous != null && previous.sessionId != sessionId) {
+                    "\n旧会话「${previousTitle ?: previous.sessionId}」已保留、没有清空，发 /list 再用 /use <序号> 可切回。"
+                } else ""
                 if (account.sessionId.isNotBlank()) {
                     config = store.updateConfig { current ->
                         current.copy(accounts = current.accounts.map {
                             if (it.id == account.id) it.copy(sessionId = sessionId, sessionTitle = title) else it
                         })
                     }
-                    sendPlain(account, message, "已新建会话「$title」，并把「${account.label}」固定到它。")
+                    sendPlain(account, message, "已新建会话「$title」，并把「${account.label}」固定到它。$keptNote")
                 } else {
                     store.saveBinding(PeerBinding(peerId, sessionId, System.currentTimeMillis(), title))
-                    sendPlain(account, message, "已新建并绑定会话「$title」。")
+                    sendPlain(account, message, "已新建并绑定会话「$title」。$keptNote")
                 }
                 publish()
                 return true
@@ -2332,9 +2348,11 @@ class ImBridgeManager @Inject constructor(
                     sendPlain(account, message, "当前工作区还没有会话或群聊，直接发消息会自动新建一个会话。")
                     return true
                 }
+                val currentId = resolveBinding(account, peerId)?.sessionId
                 val lines = targets.mapIndexed { index, target ->
                     val owner = target.occupiedBy.takeIf { it.isNotBlank() }?.let { "（已被「$it」占用）" } ?: ""
-                    "${index + 1}. ${target.title}$owner"
+                    val current = if (target.id == currentId) "（当前绑定）" else ""
+                    "${index + 1}. ${target.title}$current$owner"
                 }
                 sendPlain(account, message, (listOf("当前工作区的会话与群聊：") + lines + listOf("", "用 /use <序号> 绑定；/bind <序号> 把这个账号固定到某个会话或群聊。")).joinToString("\n"))
                 return true

@@ -10,7 +10,9 @@ sealed interface AgentChatRequest {
     data class Send(
         val sessionId: String,
         val text: String,
-        val workspacePath: String
+        val workspacePath: String,
+        /** 机器人桥接等外部入口置 true：首聊不覆盖会话原有标题，保留来源辨识名。 */
+        val skipTitleUpdate: Boolean = false
     ) : AgentChatRequest
 
     /** 停止 [sessionId] 正在运行的 AI 轮次。 */

@@ -396,7 +396,8 @@ class AgentRunManager @Inject constructor(
         isAutoTrigger: Boolean = false,
         persistUserMessage: Boolean = true,
         targetSessionId: String? = null,
-        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT
+        loopGuard: LoopGuardRunOptions = LoopGuardRunOptions.DEFAULT,
+        skipTitleUpdate: Boolean = false
     ) {
         val sid = targetSessionId ?: return
         val started = executeAgentRequestStream(
@@ -410,6 +411,7 @@ class AgentRunManager @Inject constructor(
             targetSessionId = sid,
             isAutoTrigger = isAutoTrigger,
             persistUserMessage = persistUserMessage,
+            skipTitleUpdate = skipTitleUpdate,
             loopGuard = loopGuard
         )
         if (started != null) return
@@ -424,6 +426,7 @@ class AgentRunManager @Inject constructor(
             inputAttachments = inputAttachments,
             isAutoTrigger = isAutoTrigger,
             persistUserMessage = persistUserMessage,
+            skipTitleUpdate = skipTitleUpdate,
             loopGuard = loopGuard
         )
         if (!requestQueue.add(sid, req)) {
@@ -471,7 +474,8 @@ class AgentRunManager @Inject constructor(
         projectRoot: String = "",
         inputImages: List<AgentImage> = emptyList(),
         inputAttachments: List<AgentAttachment> = emptyList(),
-        targetSessionId: String? = null
+        targetSessionId: String? = null,
+        skipTitleUpdate: Boolean = false
     ) {
         val sid = targetSessionId ?: return
         if (!isSessionBusy(sid)) {
@@ -483,7 +487,8 @@ class AgentRunManager @Inject constructor(
                 projectRoot = projectRoot,
                 inputImages = inputImages,
                 inputAttachments = inputAttachments,
-                targetSessionId = sid
+                targetSessionId = sid,
+                skipTitleUpdate = skipTitleUpdate
             )
             return
         }
@@ -662,6 +667,7 @@ class AgentRunManager @Inject constructor(
                 targetSessionId = sessionId,
                 isAutoTrigger = next.isAutoTrigger,
                 persistUserMessage = next.persistUserMessage,
+                skipTitleUpdate = next.skipTitleUpdate,
                 loopGuard = next.loopGuard
             ) ?: return@synchronized false
         } catch (e: CancellationException) {
@@ -1404,13 +1410,15 @@ class AgentRunManager @Inject constructor(
                     interjectAgentRequest(
                         request = request.text,
                         projectRoot = request.workspacePath,
-                        targetSessionId = request.sessionId
+                        targetSessionId = request.sessionId,
+                        skipTitleUpdate = request.skipTitleUpdate
                     )
                 } else {
                     enqueueAgentRequest(
                         request = request.text,
                         projectRoot = request.workspacePath,
-                        targetSessionId = request.sessionId
+                        targetSessionId = request.sessionId,
+                        skipTitleUpdate = request.skipTitleUpdate
                     )
                 }
             }

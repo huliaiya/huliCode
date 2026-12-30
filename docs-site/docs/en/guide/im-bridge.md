@@ -60,7 +60,7 @@ A session or group chat can be occupied by only one account or person at a time.
 | Command | Effect |
 | --- | --- |
 | Send text directly | Executed by the currently bound session; auto-creates a session if none bound |
-| `/new [title]` | Create and bind a new session (also `/新对话`) |
+| `/new [title]` | Create and bind a new session; the previous session is kept, switch back with `/list` + `/use` (also `/新对话`). Bot session titles keep the account and time and are not renamed by the first message |
 | `/list` | List current workspace sessions and occupants (also `/列表`) |
 | `/use <index>` | Bind to an existing session (also `/用`) |
 | `/bind [index]` / `/bind off` | Pin the account to a session / unpin (also `/绑定`) |

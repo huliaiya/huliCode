@@ -37,6 +37,7 @@ import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import com.hulicode.feature.execution.domain.RemoteSshConnection
+import com.hulicode.feature.imbridge.data.ImBridgeStore
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -91,6 +92,7 @@ class SessionCoordinator @Inject constructor(
     private val agentRunManager: AgentRunManager,
     private val activeSessionStore: ActiveSessionStore,
     private val sessionRepoStore: SessionRepoStore,
+    private val imBridgeStore: ImBridgeStore,
     private val remoteSshConnection: RemoteSshConnection,
     @param:ApplicationContext private val context: Context
 ) {
@@ -664,8 +666,9 @@ class SessionCoordinator @Inject constructor(
 
             // 空会话回收每个工作区首次进入时执行一次；删除前重查 busy 家族与消息，避免刮掉刚开始执行的会话。
             val staleEmptyIds = if (recycledWorkspaceKeys.add(ref.stableKey)) {
+                val bridgeBound = bridgeBoundSessionIds()
                 val withMessages = messageRepository.sessionsWithMessages(roots.map { it.id }.filter { it != targetId })
-                roots.filter { it.id != targetId && it.id !in withMessages }.map { it.id }
+                roots.filter { it.id != targetId && it.id !in withMessages && it.id !in bridgeBound }.map { it.id }
             } else {
                 emptyList()
             }
@@ -686,6 +689,21 @@ class SessionCoordinator @Inject constructor(
             }
         }
     }
+
+    /**
+     * 机器人桥接绑定中的会话 id（peer 绑定 + 账号固定会话）。
+     * 这类会话即使暂时为空也不能被空会话回收删除、也不能被 App「新建会话」
+     * 复用串话：绑定还指着它，删掉后机器人下一条消息只能报「原来的会话
+     * 已被删除」再新建，用户看到的就是旧会话被清空。
+     */
+    private suspend fun bridgeBoundSessionIds(): Set<String> = runCatching {
+        val ids = mutableSetOf<String>()
+        imBridgeStore.loadBindings().values.forEach { ids += it.sessionId }
+        imBridgeStore.loadConfig().accounts.forEach {
+            if (it.sessionId.isNotBlank()) ids += it.sessionId
+        }
+        ids
+    }.getOrDefault(emptySet())
 
     /** 记住当前会话：Activity 被回收重建后按它恢复。 */
     suspend fun observeSelectionPersistence() {
@@ -721,12 +739,16 @@ class SessionCoordinator @Inject constructor(
         val currentBelongs = curId?.let { id ->
             sessionUseCase.getSessionById(id)?.let { scope?.belongsTo(it, ref, ws) == true }
         } == true
-        val reusableId = if (curId != null && currentBelongs && sessionUseCase.isSessionEmpty(curId)) {
+        val bridgeBound = bridgeBoundSessionIds()
+        val reusableId = if (
+            curId != null && curId !in bridgeBound && currentBelongs && sessionUseCase.isSessionEmpty(curId)
+        ) {
             curId
         } else {
             val candidates = workspaceSessionsSnapshot(focus)
             val withMessages = messageRepository.sessionsWithMessages(candidates.map { it.id })
-            candidates.filter { it.id !in withMessages }.maxByOrNull { it.updatedAt }?.id
+            candidates.filter { it.id !in withMessages && it.id !in bridgeBound }
+                .maxByOrNull { it.updatedAt }?.id
         }
         if (reusableId != null) {
             select(reusableId)
