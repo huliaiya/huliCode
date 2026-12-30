@@ -188,54 +188,28 @@ class LlmRequestPipeline @Inject constructor(
         knownPredictedInput: Int = 0,
         sendEvent: suspend (AgentEvent) -> Unit
     ): LlmCallResult {
-        // 压缩会临时改 provider 的 maxOutputTokens/maxNetworkRetries（见 ContextCompactor）：
-        // 无专用压缩模型时也装配独立实例，绝不与主对话共享同一实例，
-        // 否则并发轮次/子代理会读到被压缩收紧的输出上限与重试数。
-        // 懒装配：插话快速通道不走压缩检查，没必要为重发再装配一个
-        // provider 实例（读配置+工厂创建）；真要压缩/恢复时才装配。
-        // 不能用 by lazy：compactionProvider/effectiveProvider 均为 suspend
-        // 函数，而 lazy 初始化器不是协程体，编译报 Suspension functions can
-        // only be called within coroutine body。改本地 suspend 函数 + 缓存，
-        // 首次调用才装配、之后复用同一独立实例，语义与 lazy 一致。
-        var compactionProviderCache: AIProvider? = null
-        suspend fun compactionProvider(): AIProvider =
-            compactionProviderCache ?: (modelResolver.compactionProvider(context.sessionId)
-                ?: modelResolver.effectiveProvider(context))
-                .also { compactionProviderCache = it }
-        val roomSessionId = when (val turn = context.turn) {
-            null -> context.sessionId
-            else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
+        val prep = when (val outcome = prepareRequest(
+            state, context, tools, provider, systemPrompt, modelMetadata,
+            baselineEstimate, baselineUsage, compactionFailureCount,
+            overflowRecoveryCount, hook, snapshotRecoveryTried,
+            knownPredictedInput, sendEvent
+        )) {
+            is PrepareOutcome.Early -> return outcome.result
+            is PrepareOutcome.Ready -> outcome.prep
         }
-        val effectiveSystemPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, context.loopGuard)
-        val effectiveReasoningEffort = LoopRetryPolicy.effectiveReasoningEffort(
-            context.reasoningEffort,
-            context.loopGuard
-        )
-        val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
-            .getOrDefault(ReasoningLoopSettings())
-        // 已学到的上游单请求上限封顶元数据窗口：元数据 1M、上游只收
-        // 100k 时，发送前预算/压缩阈值都按 100k 算，不再每轮先压到
-        // 136k 撞一次 400 才恢复。
-        val learnedContextLimit = ContextLimitLearning.learnedLimit(
-            provider.providerId, provider.baseUrl, provider.model
-        )
-        val effectiveMetadata = if (learnedContextLimit != null &&
-            learnedContextLimit < ModelContextPolicy.configuredContextTokens(modelMetadata)
-        ) {
-            modelMetadata.copy(
-                contextTokens = learnedContextLimit,
-                inputTokens = modelMetadata.inputTokens?.coerceAtMost(learnedContextLimit)
-            )
-        } else {
-            modelMetadata
-        }
-        val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, effectiveMetadata)
-        var currentState = state
-        var currentBaselineEstimate = baselineEstimate
-        var currentBaselineUsage = baselineUsage
-        var compactionFailures = compactionFailureCount
-        // 压缩失败计数由压缩事件驱动并跨轮保留（工作流按会话存取）：失败累加、
-        // 压缩成功清零；普通 LLM 调用成功不清零，否则每轮计数归零、退避形同虚设。
+        val roomSessionId = prep.roomSessionId
+        val effectiveSystemPrompt = prep.effectiveSystemPrompt
+        val effectiveReasoningEffort = prep.effectiveReasoningEffort
+        val loopSettings = prep.loopSettings
+        val learnedContextLimit = prep.learnedContextLimit
+        val effectiveMetadata = prep.effectiveMetadata
+        val loopGuardConfig = prep.loopGuardConfig
+        var currentState = prep.currentState
+        var currentBaselineEstimate = prep.currentBaselineEstimate
+        var currentBaselineUsage = prep.currentBaselineUsage
+        var compactionFailures = prep.compactionFailures
+        // 请求前阶段的 compactionEvent 捕获的是 prepareRequest 内的计数变量，
+        // 此后恢复路径改用捕获本函数计数变量的新 lambda，计数口径不变。
         val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
             when (event) {
                 is AgentEvent.CompactionFailed -> compactionFailures++
@@ -244,224 +218,17 @@ class LlmRequestPipeline @Inject constructor(
             }
             sendEvent(event)
         }
-        var overflowRecoveries = overflowRecoveryCount
-        var snapshotRecoveryTriedState = snapshotRecoveryTried
-        var compactedMessages = currentState.messages
-        var preCompactionEstimate: Int? = null
-        val inputBudget = ModelContextPolicy.effectiveInputBudget(effectiveMetadata)
-        val configuredContext = ModelContextPolicy.configuredContextTokens(effectiveMetadata)
+        var overflowRecoveries = prep.overflowRecoveries
+        var snapshotRecoveryTriedState = prep.snapshotRecoveryTriedState
+        var compactedMessages = prep.compactedMessages
+        val inputBudget = prep.inputBudget
+        val configuredContext = prep.configuredContext
+        val fastResend = prep.fastResend
+        var requestEstimate = prep.requestEstimate
+        var predictedInput = prep.predictedInput
+        val gatewayOriginalPredicted = prep.gatewayOriginalPredicted
+        val compactionProvider = prep.compactionProvider
 
-        if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
-            val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
-            sendEvent(AgentEvent.ContextUsage(inputBudget, inputBudget, true))
-            return LlmCallResult(
-                currentState,
-                currentBaselineEstimate,
-                currentBaselineUsage,
-                compactionFailures,
-                overflowRecoveries,
-                0,
-                AgentAction.LlmError(detail, "model_context_too_small"),
-                snapshotRecoveryTried = snapshotRecoveryTriedState
-            )
-        }
-
-        val fastResend = knownPredictedInput in 1 until inputBudget
-        val fixedOverhead = if (fastResend) 0 else withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(effectiveSystemPrompt, emptyList(), tools)
-        }
-        if (fixedOverhead >= inputBudget) {
-            // 固定开销（系统提示词+工具定义）本身超预算时压缩救不了本轮请求，
-            // 但历史照样先压到最小：切回大窗口模型或关掉工具后不用再撞一次超限，
-            // 错误也明确区分是固定开销超限，而不是历史太长。
-            if (currentState.messages.size > 1) {
-                val compaction = runCompactor.recoverFromOverflow(
-                    currentState.messages,
-                    context,
-                    compactionProvider(),
-                    provider,
-                    effectiveSystemPrompt,
-                    tools,
-                    fixedOverhead,
-                    roomSessionId,
-                    compactionEvent
-                )
-                if (compaction.compacted) {
-                    currentState = currentState.copy(messages = compaction.messages)
-                    compactedMessages = compaction.messages
-                    currentBaselineUsage = 0
-                    currentBaselineEstimate = 0
-                }
-            }
-            val detail = "fixed_overhead_exceeds_budget: fixedOverhead=$fixedOverhead, " +
-                "inputBudget=$inputBudget, contextTokens=$configuredContext"
-            sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
-            return LlmCallResult(
-                currentState,
-                currentBaselineEstimate,
-                currentBaselineUsage,
-                compactionFailures,
-                overflowRecoveries,
-                0,
-                AgentAction.LlmError(detail, "input_budget_exceeded"),
-                snapshotRecoveryTried = snapshotRecoveryTriedState
-            )
-        }
-
-        if (fastResend) {
-            // 快速通道：预测量直接用锚点值，压缩判定上一请求已做过；
-            // 插话增量已含在 knownPredictedInput 里，未超预算不重新判定。
-            preCompactionEstimate = knownPredictedInput
-            FileLogger.i(
-                TAG,
-                "插话重发快速通道: predictedInput=$knownPredictedInput, inputBudget=$inputBudget, " +
-                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-            )
-        } else if (compactionFailures < MAX_COMPACTION_FAILURES) {
-            val estimate = withContext(Dispatchers.Default) {
-                ContextTokenEstimator.estimate(effectiveSystemPrompt, currentState.messages, tools)
-            }
-            preCompactionEstimate = estimate
-            val predictedInput = ContextTokenEstimator.calibrated(
-                estimate,
-                currentBaselineEstimate,
-                currentBaselineUsage
-            )
-            val compaction = runCompactor.compactBeforeRequest(
-                currentState.messages,
-                context,
-                compactionProvider(),
-                provider,
-                effectiveSystemPrompt,
-                tools,
-                predictedInput,
-                roomSessionId,
-                hook,
-                compactionEvent
-            )
-            compactedMessages = compaction.messages
-            if (compaction.compacted) {
-                currentState = currentState.copy(messages = compaction.messages)
-                currentBaselineUsage = 0
-                currentBaselineEstimate = 0
-                preCompactionEstimate = null
-            }
-        }
-
-        var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
-        }
-        var predictedInput = if (fastResend) {
-            knownPredictedInput
-        } else {
-            ContextTokenEstimator.calibrated(
-                requestEstimate,
-                currentBaselineEstimate,
-                currentBaselineUsage
-            )
-        }
-        // 预测已超预算（常见于切到小窗口模型）时不直接报错：先多轮强制压缩，
-        // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
-        while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
-            overflowRecoveries++
-            val hint = if (overflowRecoveries == 1 && learnedContextLimit == null) {
-                null
-            } else {
-                GatewayTimeoutRecovery.overflowRecoveryHint(
-                    learnedContextLimit, overflowRecoveries, predictedInput, configuredContext
-                )
-            }
-            val recovery = runCompactor.recoverFromOverflow(
-                compactedMessages,
-                context,
-                compactionProvider(),
-                provider,
-                effectiveSystemPrompt,
-                tools,
-                predictedInput,
-                roomSessionId,
-                compactionEvent,
-                contextLimitHint = hint
-            )
-            if (!recovery.compacted) break
-            compactedMessages = recovery.messages
-            currentState = currentState.copy(messages = recovery.messages)
-            currentBaselineUsage = 0
-            currentBaselineEstimate = 0
-            requestEstimate = withContext(Dispatchers.Default) {
-                ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
-            }
-            predictedInput = ContextTokenEstimator.calibrated(
-                requestEstimate,
-                currentBaselineEstimate,
-                currentBaselineUsage
-            )
-        }
-        sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
-        if (predictedInput >= inputBudget) {
-            val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, " +
-                "contextTokens=$configuredContext, fixedOverhead=$fixedOverhead"
-            return LlmCallResult(
-                currentState,
-                currentBaselineEstimate,
-                currentBaselineUsage,
-                compactionFailures,
-                overflowRecoveries,
-                0,
-                AgentAction.LlmError(detail, "input_budget_exceeded"),
-                snapshotRecoveryTried = snapshotRecoveryTriedState
-            )
-        }
-
-        // 本轮原始预测体量（压缩前）：504 恢复锁定口径，压后/瘦身后跌破
-        // 阈值也继续升级、不回落原样重发。
-        val gatewayOriginalPredicted = predictedInput
-        // 首发前强制压缩：预测 >=150k 不看窗口占比直接压（295k 在大窗口
-        // 下占比 <85% 曾漏过请求前压缩、又够不到旧 300k 线，首发即撞
-        // 网关窗口）。目标 <=60k：压后复估验收，不达标换更紧 hint 复压，
-        // 最多三轮；压缩结果落库（transient=false），后续轮次不再重复撞。
-        // 插话快速通道同样适用：锚点已 >=150k 时不能绕过压缩直接重发大包。
-        if (predictedInput >= GatewayTimeoutRecovery.HUGE_CONTEXT_TOKENS) {
-            for (hint in GatewayTimeoutRecovery.COMPACT_HINTS) {
-                if (predictedInput <= GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS) break
-                val beforeCompact = predictedInput
-                val preRecovery = runCompactor.recoverFromOverflow(
-                    compactedMessages,
-                    context,
-                    compactionProvider(),
-                    provider,
-                    effectiveSystemPrompt,
-                    tools,
-                    predictedInput,
-                    roomSessionId,
-                    compactionEvent,
-                    contextLimitHint = hint
-                        .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
-                )
-                if (!preRecovery.compacted) {
-                    FileLogger.w(
-                        TAG,
-                        "大上下文首发前强制压缩未生效: predictedInput=$beforeCompact, hint=$hint, " +
-                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
-                    break
-                }
-                compactedMessages = preRecovery.messages
-                currentState = currentState.copy(messages = preRecovery.messages)
-                currentBaselineUsage = 0
-                currentBaselineEstimate = 0
-                requestEstimate = withContext(Dispatchers.Default) {
-                    ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
-                }
-                FileLogger.w(
-                    TAG,
-                    "大上下文首发前强制压缩落库: predictedInput=$beforeCompact -> estimate=$requestEstimate, " +
-                        "target=${GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS}, hint=$hint, " +
-                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                )
-                predictedInput = requestEstimate
-            }
-        }
 
         val requestId = UUID.randomUUID().toString()
         pluginHookDispatcher.dispatchRequestStarted(
@@ -719,384 +486,72 @@ class LlmRequestPipeline @Inject constructor(
                 }
                 break
             } catch (interrupted: ReasoningLoopInterrupted) {
-                val aborted = interrupted.abort
-                if (LoopJudge.decide(null, autoRetriesUsed) == LoopJudgeAction.AUTO_RETRY) {
-                    autoRetriesUsed++
-                    // 截断复读部分，保留有效前缀（界面与累积器都不清空）。
-                    stream.trimTo(aborted.trimReasoningRaw, aborted.trimTextRaw)
-                    retryPrefixText = stream.text.toString()
-                    attemptContext = LoopRetryPolicy.retryContext(attemptContext)
-                    attemptPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, attemptContext.loopGuard)
-                    attemptEffort = LoopRetryPolicy.effectiveReasoningEffort(
-                        context.reasoningEffort, attemptContext.loopGuard
-                    ).let { effort ->
-                        // 大包/已瘦身时循环重试也不能把思考档抬回高档。
-                        if (gatewayRecoveriesUsed > 0 ||
-                            gatewayOriginalPredicted >= GatewayTimeoutRecovery.LARGE_CONTEXT_TOKENS
-                        ) {
-                            GatewayTimeoutRecovery.lowerEffort(effort)
-                        } else {
-                            effort
-                        }
-                    }
-                    attemptMessages = buildList {
-                        addAll(messagesToSend)
-                        if (retryPrefixText.isNotBlank()) {
-                            add(AgentMessage.AssistantMessage(content = retryPrefixText))
-                        }
-                        add(
-                            AgentMessage.UserMessage(
-                                content = "上一轮输出检测到重复循环并已截断复读部分。" +
-                                    "请保留以上全部上下文与已完成的工作，从截断处继续，直接执行下一步或给出结论，" +
-                                    "不要重复已经说过的内容，不要从头重做。"
-                            )
-                        )
-                    }
-                    FileLogger.w(
-                        LoopJudge.LOG_TAG,
-                        "确认循环自动重试: attempt=$autoRetriesUsed/${ReasoningLoopDefaults.MAX_AUTO_RETRIES_PER_TURN}, " +
-                            "kind=${aborted.kind}, model=${provider.model}, preservedTextChars=${retryPrefixText.length}, " +
-                            "historyMessages=${messagesToSend.size}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
-                    continue
-                }
-                FileLogger.w(
-                    LoopJudge.LOG_TAG,
-                    "循环自动重试已达上限停止: kind=${aborted.kind}, model=${provider.model}, " +
-                        "sessionId=${hook.sessionId}, runId=${hook.runId}"
-                )
-                runCatching { judgeProvider?.close() }
-                callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
-                // 用量按完整已消费内容估算（含复读部分），落库内容再截断到有效前缀。
-                val fullText = stream.text.toString()
-                val fullReasoning = stream.reasoning.toString()
-                val fullUsage = resolveUsageForMessage(
-                    reported = stream.finalResponse,
-                    status = "error",
-                    content = fullText,
-                    reasoning = fullReasoning,
-                    toolCalls = emptyList(),
-                    systemPrompt = effectiveSystemPrompt,
-                    messages = compactedMessages,
-                    tools = tools,
-                    provider = provider
-                )
-                messageUsageForEvent = fullUsage
-                messageUsageStatus = "error"
-                aborted.trimReasoningRaw?.let { limit ->
-                    stream.reasoning.setLength(limit.coerceIn(0L, stream.reasoning.length.toLong()).toInt())
-                }
-                aborted.trimTextRaw?.let { limit ->
-                    stream.text.setLength(limit.coerceIn(0L, stream.text.length.toLong()).toInt())
-                }
-                val partial = stream.text.toString()
-                val reasoning = stream.reasoning.toString()
-                val attempt = LoopRetryPolicy.attemptNumber(context.loopGuard.triggerCount, 1)
-                val canRetry = LoopRetryPolicy.canRetry(attempt)
-                sendEvent(
-                    AgentEvent.ReasoningLoopDetected(
-                        kind = aborted.kind,
-                        excerpt = aborted.excerpt,
-                        elapsedMs = aborted.elapsedMs,
-                        reasoningTokens = aborted.reasoningTokens,
-                        attempt = attempt,
-                        canRetry = canRetry,
-                        model = provider.model
-                    )
-                )
-                FileLogger.w(
-                    TAG,
-                    "检测到模型输出循环并已打断: model=${provider.model}, kind=${aborted.kind}, " +
-                        "triggeredAt=${System.currentTimeMillis()}, elapsedMs=${aborted.elapsedMs}, " +
-                        "reasoningTokens=${aborted.reasoningTokens}, excerpt=${aborted.excerpt.take(160)}, " +
-                        "sessionId=${hook.sessionId}, runId=${hook.runId}"
-                )
-                if (partial.isNotBlank() || reasoning.isNotBlank()) {
-                    sendEvent(
-                        AgentEvent.AssistantText(
-                            content = partial,
-                            toolCalls = emptyList(),
-                            reasoning = reasoning,
-                            inputTokens = fullUsage.inputTokens,
-                            outputTokens = fullUsage.outputTokens,
-                            messageId = responseMessageId,
-                            ttfbMillis = stream.ttfbElapsed?.toInt()
-                        )
-                    )
-                }
-                callError = "reasoning_loop:${aborted.kind}"
-                return LlmCallResult(
-                    currentState,
-                    currentBaselineEstimate,
-                    currentBaselineUsage,
-                    compactionFailures,
-                    overflowRecoveries,
-                    0,
-                    nextAction = AgentAction.LlmError(
-                        error = "检测到模型输出循环（${aborted.kind}），已中止本轮",
-                        reasonCode = LoopKinds.REASONING_LOOP_ERROR_CODE
-                    ),
-                    snapshotRecoveryTried = snapshotRecoveryTriedState,
-                    predictedInputTokens = predictedInput
-                )
-            } catch (gatewayError: Exception) {
-                // 确定性参数错纠正重发（已吐字不重发）：多模态未启用 ->
-                // 剥本次发送的全部图片；max_tokens 超上游上限 -> 按报错明示上限
-                // 压输出上限（最多 3 次逐级压低）并跨轮学习；字段名被拒 ->
-                // 换 max_tokens/max_completion_tokens 并跨轮学习；惩罚参数只许 0
-                // （推理模型）-> 整组不下发
-                // frequency/presence penalty 并跨轮学习。纠正重发与普通重试
-                // 同口径计入用户重试次数：用户填 0 表示不自动重发，纠正也不
-                // 例外（但惩罚参数仍先学习，用户手动重试整轮时首发即纠正）。
-                // 原样自动/手动重试只会重复撞同一错误。
-                if (gatewayError !is CancellationException &&
-                    stream.text.isEmpty() && stream.reasoning.isEmpty()
-                ) {
-                    val multimodal = !multimodalStripped && gatewayError.isMultimodalNotEnabledError()
-                    // 网关可能逐级揭示更低上限：允许最多纠正 3 次、每次必须更低。
-                    val tokenLimit = if (maxTokensCorrections >= 3) null
-                        else gatewayError.maxOutputTokensLimitFromError()
-                    val unsupportedField = !maxTokensFieldSwitched &&
-                        gatewayError.isUnsupportedMaxTokensFieldError()
-                    // 先学习再判重试次数：填 0 不自动重发时，用户手动重试首发即纠正。
-                    MaxTokensLearning.observe(
-                        provider.providerId, provider.baseUrl, provider.model, gatewayError
-                    )
-                    val unsupportedPenalty = !disableRepetitionPenalty &&
-                        gatewayError.isUnsupportedPenaltyError()
-                    if (unsupportedPenalty) {
-                        PenaltyLearning.observe(
-                            provider.providerId, provider.baseUrl, provider.model, gatewayError
-                        )
-                    }
-                    if ((multimodal || unsupportedPenalty || unsupportedField ||
-                        (tokenLimit != null && tokenLimit < outputLimit)) &&
-                        retriesConsumed < userMaxRetries
-                    ) {
-                        if (multimodal) {
-                            multimodalStripped = true
-                            messagesToSend = sanitizeImagesForModel(messagesToSend, false)
-                            attemptMessages = sanitizeImagesForModel(attemptMessages, false)
-                        }
-                        if (tokenLimit != null && tokenLimit < outputLimit) {
-                            maxTokensCorrections++
-                            outputLimit = tokenLimit
-                        }
-                        if (unsupportedField) {
-                            maxTokensFieldSwitched = true
-                        }
-                        if (unsupportedPenalty) {
-                            disableRepetitionPenalty = true
-                        }
-                        retriesConsumed++
-                        FileLogger.w(
-                            TAG,
-                            "确定性参数错纠正重试: multimodalStripped=$multimodalStripped, " +
-                                "outputLimit=$outputLimit, " +
-                                "disableRepetitionPenalty=$disableRepetitionPenalty, " +
-                                "model=${provider.model}, " +
-                                "sessionId=${hook.sessionId}, runId=${hook.runId}"
-                        )
-                        stream.onChunk(
-                            AIStreamChunk.Retrying(
-                                retriesConsumed, userMaxRetries,
-                                RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
-                            )
-                        )
+                when (val outcome = handleLoopInterrupt(
+                    interrupted, autoRetriesUsed, attemptContext, systemPrompt,
+                    context, gatewayRecoveriesUsed, gatewayOriginalPredicted,
+                    messagesToSend, stream, judgeProvider, callStartElapsed,
+                    effectiveSystemPrompt, compactedMessages, tools, provider,
+                    hook, responseMessageId, currentState,
+                    currentBaselineEstimate, currentBaselineUsage,
+                    compactionFailures, overflowRecoveries,
+                    snapshotRecoveryTriedState, predictedInput, sendEvent
+                )) {
+                    is LoopInterruptOutcome.Retry -> {
+                        autoRetriesUsed = outcome.autoRetriesUsed
+                        retryPrefixText = outcome.retryPrefixText
+                        attemptContext = outcome.attemptContext
+                        attemptPrompt = outcome.attemptPrompt
+                        attemptEffort = outcome.attemptEffort
+                        attemptMessages = outcome.attemptMessages
                         continue
                     }
-                }
-                // 上游 400 invalid params（11133/400102 的 server_error 包装）：不原样
-                // 重发，逐级降参再发（裁工具输出+关惩罚参数 -> 激进裁剪剥快照 ->
-                // 临时压缩），不限体量；已吐字/次数用完不重发。
-                val invalidParams = gatewayError !is CancellationException &&
-                    gatewayError.isRecoverableInvalidParamsError()
-                if (invalidParams) {
-                    if (stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
-                        retriesConsumed >= userMaxRetries ||
-                        invalidParamsRecoveriesUsed >= GatewayTimeoutRecovery.MAX_RECOVERIES
-                    ) {
-                        throw gatewayError
+                    is LoopInterruptOutcome.Terminal -> {
+                        callDurationMillis = outcome.callDurationMillis
+                        messageUsageForEvent = outcome.messageUsageForEvent
+                        messageUsageStatus = outcome.messageUsageStatus
+                        callError = outcome.callError
+                        return outcome.result
                     }
-                    invalidParamsRecoveriesUsed++
-                    disableRepetitionPenalty = true
-                    when (invalidParamsRecoveriesUsed) {
-                        1 -> {
-                            attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
-                            attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
-                                attemptMessages, keepRecent = 3, maxChars = 1_000
-                            ).first
-                        }
-                        2 -> {
-                            attemptEffort = GatewayTimeoutRecovery.lowerEffort(
-                                attemptEffort, steps = 99, forceLowWhenUnknown = true
-                            )
-                            attemptMessages =
-                                GatewayTimeoutRecovery.aggressiveTrim(attemptMessages).first
-                        }
-                        else -> {
-                            attemptEffort = GatewayTimeoutRecovery.lowerEffort(
-                                attemptEffort, steps = 99, forceLowWhenUnknown = true
-                            )
-                            // 压缩输入用未瘦身的 compactedMessages：attemptMessages
-                            // 已被裁到头尾几百字，以它摘要再落库标记完整原文，
-                            // 一次 504 就永久抹掉历史中段。
-                            val recovery = runCompactor.recoverFromOverflow(
-                                compactedMessages, context, compactionProvider(), provider,
-                                attemptPrompt, tools, predictedInput, roomSessionId, compactionEvent,
-                                // 压缩目标与网关恢复同口径 <=60k，不按比例给
-                                // 仍吃紧的 hint。
-                                contextLimitHint = GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS
-                                    .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
-                                transient = true
-                            )
-                            attemptMessages = if (recovery.compacted) {
-                                recovery.messages
-                            } else {
-                                // 压不动（小上下文）就全量剥思考快照/图片再发，只改副本不落库。
-                                GatewayTimeoutRecovery.aggressiveTrim(
-                                    attemptMessages, keepRecentMessages = 0
-                                ).first
-                            }
-                        }
-                    }
-                    retriesConsumed++
-                    FileLogger.w(
-                        TAG,
-                        "上游400 invalid params降参重试($invalidParamsRecoveriesUsed/" +
-                            "${GatewayTimeoutRecovery.MAX_RECOVERIES}): effort=$attemptEffort, " +
-                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
-                    stream.onChunk(
-                        AIStreamChunk.Retrying(
-                            retriesConsumed, userMaxRetries,
-                            RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
-                        )
-                    )
-                    continue
                 }
-                // 大上下文网关错误（502/504）：零原样重发，逐级换更小的包——
-                // 裁工具输出 -> 激进裁剪（含最近工具/数组入参）-> 强制压缩
-                // 落库（目标 <=60k）-> 深压缩复压 -> 全量最小包；思考档每级
-                // 强制 low 落到请求。已吐字同样瘦身重发：Retrying 事件清空
-                // 累积器与已展示内容，不重复正文，工具本轮未执行不重复执行。
-                // 瘦身重发不计入用户重试次数、压缩级数始终预留（默认 6 次
-                // 不再被吃光）；用户填 0 表示不自动重发，瘦身也不例外，填
-                // 1000 则五级用完后以最小包继续原样重试。锁定口径取原始
-                // 体量：瘦身跌破阈值也继续升级，不回落原样重发。
-                if (gatewayError is CancellationException || !isGatewayTimeoutError(gatewayError) ||
-                    userMaxRetries <= 0 ||
-                    !GatewayTimeoutRecovery.shouldRecover(
-                        maxOf(gatewayOriginalPredicted, predictedInput, attemptPredicted),
-                        gatewayRecoveriesUsed,
-                        gatewayOriginalPredicted
-                    )
-                ) {
-                    throw gatewayError
-                }
-                // 每级发送前复估：仍 >60k 且削减不足两成就不发送、跳下一级，
-                // 不拿一次注定再撞的请求换一级。压缩级压后同样验收复估，
-                // 不达标由下一级更紧 hint 复压。
-                var beforeSlimEstimate = attemptPredicted
-                while (true) {
-                    gatewayRecoveriesUsed++
-                    attemptEffort = GatewayTimeoutRecovery.lowerEffort(attemptEffort)
-                    when (gatewayRecoveriesUsed) {
-                        1 -> {
-                            outputLimit = minOf(outputLimit, 16_384)
-                            attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
-                                attemptMessages, keepRecent = 1, maxChars = 600
-                            ).first
-                        }
-                        2 -> {
-                            outputLimit = minOf(outputLimit, 8_192)
-                            attemptMessages =
-                                GatewayTimeoutRecovery.aggressiveTrim(attemptMessages).first
-                        }
-                        else -> {
-                            // 压缩落库（transient=false）：此前只改副本不落库，
-                            // 下一轮同一大历史再撞一遍。hint 按验收目标给，
-                            // 不再按预测比例（295k 三成半约 103k 仍吃紧）。
-                            val hint = GatewayTimeoutRecovery.COMPACT_HINTS
-                                .getOrElse(gatewayRecoveriesUsed - 3) { 30_000 }
-                            // 压缩输入用未瘦身的 compactedMessages：attemptMessages
-                            // 已被裁到头尾几百字，以它摘要再落库标记完整原文，
-                            // 一次 504 就永久抹掉历史中段。
-                            val recovery = runCompactor.recoverFromOverflow(
-                                compactedMessages,
-                                context,
-                                compactionProvider(),
-                                provider,
-                                attemptPrompt,
-                                tools,
-                                maxOf(predictedInput, attemptPredicted),
-                                roomSessionId,
-                                compactionEvent,
-                                contextLimitHint = hint
-                                    .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
-                                transient = false
-                            )
-                            if (recovery.compacted) {
-                                attemptMessages = recovery.messages
-                                compactedMessages = recovery.messages
-                                currentState = currentState.copy(messages = recovery.messages)
-                                messagesToSend = sanitizeImagesForModel(
-                                    recovery.messages, supportsVision
-                                )
-                                currentBaselineUsage = 0
-                                currentBaselineEstimate = 0
-                            } else {
-                                // 压不动不能放弃：全量激进裁剪兜底再发。
-                                attemptMessages = GatewayTimeoutRecovery.aggressiveTrim(
-                                    attemptMessages, keepRecentMessages = 0
-                                ).first
-                            }
-                            // 第 4 级起全量最小包：最近工具输出也裁、输出上限
-                            // 压到 4k；第 5 级工具结果一条原文不留。
-                            if (gatewayRecoveriesUsed >= 4) {
-                                outputLimit = minOf(outputLimit, 4_096)
-                                attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
-                                    GatewayTimeoutRecovery.aggressiveTrim(
-                                        attemptMessages, keepRecentMessages = 0
-                                    ).first,
-                                    keepRecent = if (gatewayRecoveriesUsed >= 5) 0 else 1,
-                                    maxChars = 400
-                                ).first
-                            }
-                        }
-                    }
-                    val afterSlimEstimate =
-                        ContextTokenEstimator.estimate(attemptPrompt, attemptMessages, tools)
-                    FileLogger.w(
-                        TAG,
-                        "大上下文网关瘦身重试($gatewayRecoveriesUsed/" +
-                            "${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
-                            "beforeEstimate=$beforeSlimEstimate, afterEstimate=$afterSlimEstimate, " +
-                            "target=${GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS}, " +
-                            "effort=$attemptEffort, retriesConsumed=$retriesConsumed/$userMaxRetries, " +
-                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
-                    if (gatewayRecoveriesUsed >= GatewayTimeoutRecovery.MAX_RECOVERIES ||
-                        !GatewayTimeoutRecovery.needsEscalation(
-                            beforeSlimEstimate, afterSlimEstimate
-                        )
-                    ) {
-                        predictedInput = afterSlimEstimate
-                        break
-                    }
-                    // 削减不足：不发送本级包，直接跳下一级（不计用户次数）。
-                    beforeSlimEstimate = afterSlimEstimate
-                }
-                // 瘦身重发不计入用户总次数：展示序号把瘦身级数单列在总盘
-                // 之外，避免 UI 显示已用满而实际压缩级数才刚开始。
-                stream.onChunk(
-                    AIStreamChunk.Retrying(
-                        retriesConsumed + gatewayRecoveriesUsed,
-                        userMaxRetries + GatewayTimeoutRecovery.MAX_RECOVERIES,
-                        gatewayError.toRetryErrorInfo()
-                    )
+
+            } catch (gatewayError: Exception) {
+                val recoveryState = GatewayRecoveryState(
+                    messagesToSend, attemptMessages, attemptEffort, outputLimit,
+                    multimodalStripped, maxTokensCorrections,
+                    maxTokensFieldSwitched, disableRepetitionPenalty,
+                    retriesConsumed, invalidParamsRecoveriesUsed,
+                    gatewayRecoveriesUsed, compactedMessages, currentState,
+                    currentBaselineUsage, currentBaselineEstimate, predictedInput
                 )
+                try {
+                    recoverFromGatewayError(
+                        gatewayError, recoveryState, stream, provider, context,
+                        tools, attemptPrompt, attemptPredicted,
+                        gatewayOriginalPredicted, userMaxRetries, supportsVision,
+                        roomSessionId, compactionEvent, compactionProvider, hook
+                    )
+                } finally {
+                    // 恢复中途抛错时已改状态也要写回，外层 catch 按更新后
+                    // 的 currentState/compactedMessages/predictedInput 恢复。
+                    messagesToSend = recoveryState.messagesToSend
+                    attemptMessages = recoveryState.attemptMessages
+                    attemptEffort = recoveryState.attemptEffort
+                    outputLimit = recoveryState.outputLimit
+                    multimodalStripped = recoveryState.multimodalStripped
+                    maxTokensCorrections = recoveryState.maxTokensCorrections
+                    maxTokensFieldSwitched = recoveryState.maxTokensFieldSwitched
+                    disableRepetitionPenalty = recoveryState.disableRepetitionPenalty
+                    retriesConsumed = recoveryState.retriesConsumed
+                    invalidParamsRecoveriesUsed = recoveryState.invalidParamsRecoveriesUsed
+                    gatewayRecoveriesUsed = recoveryState.gatewayRecoveriesUsed
+                    compactedMessages = recoveryState.compactedMessages
+                    currentState = recoveryState.currentState
+                    currentBaselineUsage = recoveryState.currentBaselineUsage
+                    currentBaselineEstimate = recoveryState.currentBaselineEstimate
+                    predictedInput = recoveryState.predictedInput
+                }
                 continue
+
             }
             }
             runCatching { judgeProvider?.close() }
@@ -1462,6 +917,847 @@ class LlmRequestPipeline @Inject constructor(
      * 疑似、请求摘要、原始回复与结论都记入 [LoopJudge.LOG_TAG] 日志（不记 API Key）。
      * 时长/token 硬上限不送判定，直接按本地规则处理。
      */
+
+    // 以下三组 holder/outcome 仅为拆分 call 方法体量（JVM 64KB 方法上限）：
+    // 请求前准备、循环中断处理、网关错误恢复各自成函数，状态经 holder 进出，
+    // 语义与原内联代码一致。
+    private class PreparedRequest(
+        val roomSessionId: String?,
+        val effectiveSystemPrompt: String,
+        val effectiveReasoningEffort: String?,
+        val loopSettings: ReasoningLoopSettings,
+        val learnedContextLimit: Int?,
+        val effectiveMetadata: ModelMetadata,
+        val loopGuardConfig: LoopGuardConfig,
+        val currentState: AgentSessionState,
+        val currentBaselineEstimate: Int,
+        val currentBaselineUsage: Int,
+        val compactionFailures: Int,
+        val overflowRecoveries: Int,
+        val snapshotRecoveryTriedState: Boolean,
+        val compactedMessages: List<AgentMessage>,
+        val inputBudget: Int,
+        val configuredContext: Int,
+        val fastResend: Boolean,
+        val requestEstimate: Int,
+        val predictedInput: Int,
+        val gatewayOriginalPredicted: Int,
+        val compactionProvider: suspend () -> AIProvider
+    )
+
+    private sealed interface PrepareOutcome {
+        class Early(val result: LlmCallResult) : PrepareOutcome
+        class Ready(val prep: PreparedRequest) : PrepareOutcome
+    }
+
+    private sealed interface LoopInterruptOutcome {
+        class Retry(
+            val autoRetriesUsed: Int,
+            val retryPrefixText: String,
+            val attemptContext: AgentContext,
+            val attemptPrompt: String,
+            val attemptEffort: String?,
+            val attemptMessages: List<AgentMessage>
+        ) : LoopInterruptOutcome
+
+        class Terminal(
+            val result: LlmCallResult,
+            val callDurationMillis: Int?,
+            val messageUsageForEvent: ContextTokenEstimator.TokenUsageResolution?,
+            val messageUsageStatus: String?,
+            val callError: String?
+        ) : LoopInterruptOutcome
+    }
+
+    private class GatewayRecoveryState(
+        var messagesToSend: List<AgentMessage>,
+        var attemptMessages: List<AgentMessage>,
+        var attemptEffort: String?,
+        var outputLimit: Int,
+        var multimodalStripped: Boolean,
+        var maxTokensCorrections: Int,
+        var maxTokensFieldSwitched: Boolean,
+        var disableRepetitionPenalty: Boolean,
+        var retriesConsumed: Int,
+        var invalidParamsRecoveriesUsed: Int,
+        var gatewayRecoveriesUsed: Int,
+        var compactedMessages: List<AgentMessage>,
+        var currentState: AgentSessionState,
+        var currentBaselineUsage: Int,
+        var currentBaselineEstimate: Int,
+        var predictedInput: Int
+    )
+
+
+    /** 请求前准备：压缩、预算判定与大上下文强制压缩；提前结束走 [PrepareOutcome.Early]。 */
+    private suspend fun prepareRequest(
+        state: AgentSessionState,
+        context: AgentContext,
+        tools: List<AgentTool>,
+        provider: AIProvider,
+        systemPrompt: String,
+        modelMetadata: ModelMetadata,
+        baselineEstimate: Int,
+        baselineUsage: Int,
+        compactionFailureCount: Int,
+        overflowRecoveryCount: Int,
+        hook: RunHookContext,
+        snapshotRecoveryTried: Boolean,
+        knownPredictedInput: Int,
+        sendEvent: suspend (AgentEvent) -> Unit
+    ): PrepareOutcome {
+
+        // 压缩会临时改 provider 的 maxOutputTokens/maxNetworkRetries（见 ContextCompactor）：
+        // 无专用压缩模型时也装配独立实例，绝不与主对话共享同一实例，
+        // 否则并发轮次/子代理会读到被压缩收紧的输出上限与重试数。
+        // 懒装配：插话快速通道不走压缩检查，没必要为重发再装配一个
+        // provider 实例（读配置+工厂创建）；真要压缩/恢复时才装配。
+        // 不能用 by lazy：compactionProvider/effectiveProvider 均为 suspend
+        // 函数，而 lazy 初始化器不是协程体，编译报 Suspension functions can
+        // only be called within coroutine body。改本地 suspend 函数 + 缓存，
+        // 首次调用才装配、之后复用同一独立实例，语义与 lazy 一致。
+        var compactionProviderCache: AIProvider? = null
+        suspend fun compactionProvider(): AIProvider =
+            compactionProviderCache ?: (modelResolver.compactionProvider(context.sessionId)
+                ?: modelResolver.effectiveProvider(context))
+                .also { compactionProviderCache = it }
+        val roomSessionId = when (val turn = context.turn) {
+            null -> context.sessionId
+            else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
+        }
+        val effectiveSystemPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, context.loopGuard)
+        val effectiveReasoningEffort = LoopRetryPolicy.effectiveReasoningEffort(
+            context.reasoningEffort,
+            context.loopGuard
+        )
+        val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
+            .getOrDefault(ReasoningLoopSettings())
+        // 已学到的上游单请求上限封顶元数据窗口：元数据 1M、上游只收
+        // 100k 时，发送前预算/压缩阈值都按 100k 算，不再每轮先压到
+        // 136k 撞一次 400 才恢复。
+        val learnedContextLimit = ContextLimitLearning.learnedLimit(
+            provider.providerId, provider.baseUrl, provider.model
+        )
+        val effectiveMetadata = if (learnedContextLimit != null &&
+            learnedContextLimit < ModelContextPolicy.configuredContextTokens(modelMetadata)
+        ) {
+            modelMetadata.copy(
+                contextTokens = learnedContextLimit,
+                inputTokens = modelMetadata.inputTokens?.coerceAtMost(learnedContextLimit)
+            )
+        } else {
+            modelMetadata
+        }
+        val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, effectiveMetadata)
+        var currentState = state
+        var currentBaselineEstimate = baselineEstimate
+        var currentBaselineUsage = baselineUsage
+        var compactionFailures = compactionFailureCount
+        // 压缩失败计数由压缩事件驱动并跨轮保留（工作流按会话存取）：失败累加、
+        // 压缩成功清零；普通 LLM 调用成功不清零，否则每轮计数归零、退避形同虚设。
+        val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
+            when (event) {
+                is AgentEvent.CompactionFailed -> compactionFailures++
+                is AgentEvent.CompactionCompleted -> compactionFailures = 0
+                else -> Unit
+            }
+            sendEvent(event)
+        }
+        var overflowRecoveries = overflowRecoveryCount
+        var snapshotRecoveryTriedState = snapshotRecoveryTried
+        var compactedMessages = currentState.messages
+        var preCompactionEstimate: Int? = null
+        val inputBudget = ModelContextPolicy.effectiveInputBudget(effectiveMetadata)
+        val configuredContext = ModelContextPolicy.configuredContextTokens(effectiveMetadata)
+
+        if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
+            val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
+            sendEvent(AgentEvent.ContextUsage(inputBudget, inputBudget, true))
+            return PrepareOutcome.Early(LlmCallResult(
+                currentState,
+                currentBaselineEstimate,
+                currentBaselineUsage,
+                compactionFailures,
+                overflowRecoveries,
+                0,
+                AgentAction.LlmError(detail, "model_context_too_small"),
+                snapshotRecoveryTried = snapshotRecoveryTriedState
+            ))
+        }
+
+        val fastResend = knownPredictedInput in 1 until inputBudget
+        val fixedOverhead = if (fastResend) 0 else withContext(Dispatchers.Default) {
+            ContextTokenEstimator.estimate(effectiveSystemPrompt, emptyList(), tools)
+        }
+        if (fixedOverhead >= inputBudget) {
+            // 固定开销（系统提示词+工具定义）本身超预算时压缩救不了本轮请求，
+            // 但历史照样先压到最小：切回大窗口模型或关掉工具后不用再撞一次超限，
+            // 错误也明确区分是固定开销超限，而不是历史太长。
+            if (currentState.messages.size > 1) {
+                val compaction = runCompactor.recoverFromOverflow(
+                    currentState.messages,
+                    context,
+                    compactionProvider(),
+                    provider,
+                    effectiveSystemPrompt,
+                    tools,
+                    fixedOverhead,
+                    roomSessionId,
+                    compactionEvent
+                )
+                if (compaction.compacted) {
+                    currentState = currentState.copy(messages = compaction.messages)
+                    compactedMessages = compaction.messages
+                    currentBaselineUsage = 0
+                    currentBaselineEstimate = 0
+                }
+            }
+            val detail = "fixed_overhead_exceeds_budget: fixedOverhead=$fixedOverhead, " +
+                "inputBudget=$inputBudget, contextTokens=$configuredContext"
+            sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
+            return PrepareOutcome.Early(LlmCallResult(
+                currentState,
+                currentBaselineEstimate,
+                currentBaselineUsage,
+                compactionFailures,
+                overflowRecoveries,
+                0,
+                AgentAction.LlmError(detail, "input_budget_exceeded"),
+                snapshotRecoveryTried = snapshotRecoveryTriedState
+            ))
+        }
+
+        if (fastResend) {
+            // 快速通道：预测量直接用锚点值，压缩判定上一请求已做过；
+            // 插话增量已含在 knownPredictedInput 里，未超预算不重新判定。
+            preCompactionEstimate = knownPredictedInput
+            FileLogger.i(
+                TAG,
+                "插话重发快速通道: predictedInput=$knownPredictedInput, inputBudget=$inputBudget, " +
+                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+            )
+        } else if (compactionFailures < MAX_COMPACTION_FAILURES) {
+            val estimate = withContext(Dispatchers.Default) {
+                ContextTokenEstimator.estimate(effectiveSystemPrompt, currentState.messages, tools)
+            }
+            preCompactionEstimate = estimate
+            val predictedInput = ContextTokenEstimator.calibrated(
+                estimate,
+                currentBaselineEstimate,
+                currentBaselineUsage
+            )
+            val compaction = runCompactor.compactBeforeRequest(
+                currentState.messages,
+                context,
+                compactionProvider(),
+                provider,
+                effectiveSystemPrompt,
+                tools,
+                predictedInput,
+                roomSessionId,
+                hook,
+                compactionEvent
+            )
+            compactedMessages = compaction.messages
+            if (compaction.compacted) {
+                currentState = currentState.copy(messages = compaction.messages)
+                currentBaselineUsage = 0
+                currentBaselineEstimate = 0
+                preCompactionEstimate = null
+            }
+        }
+
+        var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
+            ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
+        }
+        var predictedInput = if (fastResend) {
+            knownPredictedInput
+        } else {
+            ContextTokenEstimator.calibrated(
+                requestEstimate,
+                currentBaselineEstimate,
+                currentBaselineUsage
+            )
+        }
+        // 预测已超预算（常见于切到小窗口模型）时不直接报错：先多轮强制压缩，
+        // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
+        while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
+            overflowRecoveries++
+            val hint = if (overflowRecoveries == 1 && learnedContextLimit == null) {
+                null
+            } else {
+                GatewayTimeoutRecovery.overflowRecoveryHint(
+                    learnedContextLimit, overflowRecoveries, predictedInput, configuredContext
+                )
+            }
+            val recovery = runCompactor.recoverFromOverflow(
+                compactedMessages,
+                context,
+                compactionProvider(),
+                provider,
+                effectiveSystemPrompt,
+                tools,
+                predictedInput,
+                roomSessionId,
+                compactionEvent,
+                contextLimitHint = hint
+            )
+            if (!recovery.compacted) break
+            compactedMessages = recovery.messages
+            currentState = currentState.copy(messages = recovery.messages)
+            currentBaselineUsage = 0
+            currentBaselineEstimate = 0
+            requestEstimate = withContext(Dispatchers.Default) {
+                ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
+            }
+            predictedInput = ContextTokenEstimator.calibrated(
+                requestEstimate,
+                currentBaselineEstimate,
+                currentBaselineUsage
+            )
+        }
+        sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
+        if (predictedInput >= inputBudget) {
+            val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, " +
+                "contextTokens=$configuredContext, fixedOverhead=$fixedOverhead"
+            return PrepareOutcome.Early(LlmCallResult(
+                currentState,
+                currentBaselineEstimate,
+                currentBaselineUsage,
+                compactionFailures,
+                overflowRecoveries,
+                0,
+                AgentAction.LlmError(detail, "input_budget_exceeded"),
+                snapshotRecoveryTried = snapshotRecoveryTriedState
+            ))
+        }
+
+        // 本轮原始预测体量（压缩前）：504 恢复锁定口径，压后/瘦身后跌破
+        // 阈值也继续升级、不回落原样重发。
+        val gatewayOriginalPredicted = predictedInput
+        // 首发前强制压缩：预测 >=150k 不看窗口占比直接压（295k 在大窗口
+        // 下占比 <85% 曾漏过请求前压缩、又够不到旧 300k 线，首发即撞
+        // 网关窗口）。目标 <=60k：压后复估验收，不达标换更紧 hint 复压，
+        // 最多三轮；压缩结果落库（transient=false），后续轮次不再重复撞。
+        // 插话快速通道同样适用：锚点已 >=150k 时不能绕过压缩直接重发大包。
+        if (predictedInput >= GatewayTimeoutRecovery.HUGE_CONTEXT_TOKENS) {
+            for (hint in GatewayTimeoutRecovery.COMPACT_HINTS) {
+                if (predictedInput <= GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS) break
+                val beforeCompact = predictedInput
+                val preRecovery = runCompactor.recoverFromOverflow(
+                    compactedMessages,
+                    context,
+                    compactionProvider(),
+                    provider,
+                    effectiveSystemPrompt,
+                    tools,
+                    predictedInput,
+                    roomSessionId,
+                    compactionEvent,
+                    contextLimitHint = hint
+                        .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                )
+                if (!preRecovery.compacted) {
+                    FileLogger.w(
+                        TAG,
+                        "大上下文首发前强制压缩未生效: predictedInput=$beforeCompact, hint=$hint, " +
+                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                    )
+                    break
+                }
+                compactedMessages = preRecovery.messages
+                currentState = currentState.copy(messages = preRecovery.messages)
+                currentBaselineUsage = 0
+                currentBaselineEstimate = 0
+                requestEstimate = withContext(Dispatchers.Default) {
+                    ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
+                }
+                FileLogger.w(
+                    TAG,
+                    "大上下文首发前强制压缩落库: predictedInput=$beforeCompact -> estimate=$requestEstimate, " +
+                        "target=${GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS}, hint=$hint, " +
+                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                predictedInput = requestEstimate
+            }
+        }
+        return PrepareOutcome.Ready(
+            PreparedRequest(
+                roomSessionId = roomSessionId,
+                effectiveSystemPrompt = effectiveSystemPrompt,
+                effectiveReasoningEffort = effectiveReasoningEffort,
+                loopSettings = loopSettings,
+                learnedContextLimit = learnedContextLimit,
+                effectiveMetadata = effectiveMetadata,
+                loopGuardConfig = loopGuardConfig,
+                currentState = currentState,
+                currentBaselineEstimate = currentBaselineEstimate,
+                currentBaselineUsage = currentBaselineUsage,
+                compactionFailures = compactionFailures,
+                overflowRecoveries = overflowRecoveries,
+                snapshotRecoveryTriedState = snapshotRecoveryTriedState,
+                compactedMessages = compactedMessages,
+                inputBudget = inputBudget,
+                configuredContext = configuredContext,
+                fastResend = fastResend,
+                requestEstimate = requestEstimate,
+                predictedInput = predictedInput,
+                gatewayOriginalPredicted = gatewayOriginalPredicted,
+                compactionProvider = { compactionProvider() }
+            )
+        )
+    }
+
+
+    /** 循环中断处理：自动重试续跑或终止本轮，状态经 [LoopInterruptOutcome] 返回。 */
+    private suspend fun handleLoopInterrupt(
+        interrupted: ReasoningLoopInterrupted,
+        autoRetriesUsedIn: Int,
+        attemptContextIn: AgentContext,
+        systemPrompt: String,
+        context: AgentContext,
+        gatewayRecoveriesUsed: Int,
+        gatewayOriginalPredicted: Int,
+        messagesToSend: List<AgentMessage>,
+        stream: StreamAccumulator,
+        judgeProvider: AIProvider?,
+        callStartElapsed: Long,
+        effectiveSystemPrompt: String,
+        compactedMessages: List<AgentMessage>,
+        tools: List<AgentTool>,
+        provider: AIProvider,
+        hook: RunHookContext,
+        responseMessageId: String,
+        currentState: AgentSessionState,
+        currentBaselineEstimate: Int,
+        currentBaselineUsage: Int,
+        compactionFailures: Int,
+        overflowRecoveries: Int,
+        snapshotRecoveryTriedState: Boolean,
+        predictedInput: Int,
+        sendEvent: suspend (AgentEvent) -> Unit
+    ): LoopInterruptOutcome {
+        var autoRetriesUsed = autoRetriesUsedIn
+        var attemptContext = attemptContextIn
+        var retryPrefixText = ""
+        var attemptPrompt = effectiveSystemPrompt
+        var attemptEffort: String? = null
+        var attemptMessages: List<AgentMessage> = messagesToSend
+        var callDurationMillis: Int? = null
+        var messageUsageForEvent: ContextTokenEstimator.TokenUsageResolution? = null
+        var messageUsageStatus: String? = null
+        var callError: String? = null
+
+        val aborted = interrupted.abort
+        if (LoopJudge.decide(null, autoRetriesUsed) == LoopJudgeAction.AUTO_RETRY) {
+            autoRetriesUsed++
+            // 截断复读部分，保留有效前缀（界面与累积器都不清空）。
+            stream.trimTo(aborted.trimReasoningRaw, aborted.trimTextRaw)
+            retryPrefixText = stream.text.toString()
+            attemptContext = LoopRetryPolicy.retryContext(attemptContext)
+            attemptPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, attemptContext.loopGuard)
+            attemptEffort = LoopRetryPolicy.effectiveReasoningEffort(
+                context.reasoningEffort, attemptContext.loopGuard
+            ).let { effort ->
+                // 大包/已瘦身时循环重试也不能把思考档抬回高档。
+                if (gatewayRecoveriesUsed > 0 ||
+                    gatewayOriginalPredicted >= GatewayTimeoutRecovery.LARGE_CONTEXT_TOKENS
+                ) {
+                    GatewayTimeoutRecovery.lowerEffort(effort)
+                } else {
+                    effort
+                }
+            }
+            attemptMessages = buildList {
+                addAll(messagesToSend)
+                if (retryPrefixText.isNotBlank()) {
+                    add(AgentMessage.AssistantMessage(content = retryPrefixText))
+                }
+                add(
+                    AgentMessage.UserMessage(
+                        content = "上一轮输出检测到重复循环并已截断复读部分。" +
+                            "请保留以上全部上下文与已完成的工作，从截断处继续，直接执行下一步或给出结论，" +
+                            "不要重复已经说过的内容，不要从头重做。"
+                    )
+                )
+            }
+            FileLogger.w(
+                LoopJudge.LOG_TAG,
+                "确认循环自动重试: attempt=$autoRetriesUsed/${ReasoningLoopDefaults.MAX_AUTO_RETRIES_PER_TURN}, " +
+                    "kind=${aborted.kind}, model=${provider.model}, preservedTextChars=${retryPrefixText.length}, " +
+                    "historyMessages=${messagesToSend.size}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+            )
+            return LoopInterruptOutcome.Retry(
+                autoRetriesUsed, retryPrefixText, attemptContext,
+                attemptPrompt, attemptEffort, attemptMessages
+            )
+        }
+        FileLogger.w(
+            LoopJudge.LOG_TAG,
+            "循环自动重试已达上限停止: kind=${aborted.kind}, model=${provider.model}, " +
+                "sessionId=${hook.sessionId}, runId=${hook.runId}"
+        )
+        runCatching { judgeProvider?.close() }
+        callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+        // 用量按完整已消费内容估算（含复读部分），落库内容再截断到有效前缀。
+        val fullText = stream.text.toString()
+        val fullReasoning = stream.reasoning.toString()
+        val fullUsage = resolveUsageForMessage(
+            reported = stream.finalResponse,
+            status = "error",
+            content = fullText,
+            reasoning = fullReasoning,
+            toolCalls = emptyList(),
+            systemPrompt = effectiveSystemPrompt,
+            messages = compactedMessages,
+            tools = tools,
+            provider = provider
+        )
+        messageUsageForEvent = fullUsage
+        messageUsageStatus = "error"
+        aborted.trimReasoningRaw?.let { limit ->
+            stream.reasoning.setLength(limit.coerceIn(0L, stream.reasoning.length.toLong()).toInt())
+        }
+        aborted.trimTextRaw?.let { limit ->
+            stream.text.setLength(limit.coerceIn(0L, stream.text.length.toLong()).toInt())
+        }
+        val partial = stream.text.toString()
+        val reasoning = stream.reasoning.toString()
+        val attempt = LoopRetryPolicy.attemptNumber(context.loopGuard.triggerCount, 1)
+        val canRetry = LoopRetryPolicy.canRetry(attempt)
+        sendEvent(
+            AgentEvent.ReasoningLoopDetected(
+                kind = aborted.kind,
+                excerpt = aborted.excerpt,
+                elapsedMs = aborted.elapsedMs,
+                reasoningTokens = aborted.reasoningTokens,
+                attempt = attempt,
+                canRetry = canRetry,
+                model = provider.model
+            )
+        )
+        FileLogger.w(
+            TAG,
+            "检测到模型输出循环并已打断: model=${provider.model}, kind=${aborted.kind}, " +
+                "triggeredAt=${System.currentTimeMillis()}, elapsedMs=${aborted.elapsedMs}, " +
+                "reasoningTokens=${aborted.reasoningTokens}, excerpt=${aborted.excerpt.take(160)}, " +
+                "sessionId=${hook.sessionId}, runId=${hook.runId}"
+        )
+        if (partial.isNotBlank() || reasoning.isNotBlank()) {
+            sendEvent(
+                AgentEvent.AssistantText(
+                    content = partial,
+                    toolCalls = emptyList(),
+                    reasoning = reasoning,
+                    inputTokens = fullUsage.inputTokens,
+                    outputTokens = fullUsage.outputTokens,
+                    messageId = responseMessageId,
+                    ttfbMillis = stream.ttfbElapsed?.toInt()
+                )
+            )
+        }
+        callError = "reasoning_loop:${aborted.kind}"
+        return LoopInterruptOutcome.Terminal(
+            LlmCallResult(
+                currentState,
+                currentBaselineEstimate,
+                currentBaselineUsage,
+                compactionFailures,
+                overflowRecoveries,
+                0,
+                nextAction = AgentAction.LlmError(
+                    error = "检测到模型输出循环（${aborted.kind}），已中止本轮",
+                    reasonCode = LoopKinds.REASONING_LOOP_ERROR_CODE
+                ),
+                snapshotRecoveryTried = snapshotRecoveryTriedState,
+                predictedInputTokens = predictedInput
+            ),
+            callDurationMillis, messageUsageForEvent,
+            messageUsageStatus, callError
+        )
+    }
+
+    /**
+     * 网关/参数错误恢复：纠正或瘦身后返回（调用方 continue 重发），
+     * 不可恢复时原样抛出 [gatewayError]。可变状态经 [state] 进出。
+     */
+    private suspend fun recoverFromGatewayError(
+        gatewayError: Exception,
+        state: GatewayRecoveryState,
+        stream: StreamAccumulator,
+        provider: AIProvider,
+        context: AgentContext,
+        tools: List<AgentTool>,
+        attemptPrompt: String,
+        attemptPredicted: Int,
+        gatewayOriginalPredicted: Int,
+        userMaxRetries: Int,
+        supportsVision: Boolean,
+        roomSessionId: String?,
+        compactionEvent: suspend (AgentEvent) -> Unit,
+        compactionProvider: suspend () -> AIProvider,
+        hook: RunHookContext
+    ) {
+
+        // 确定性参数错纠正重发（已吐字不重发）：多模态未启用 ->
+        // 剥本次发送的全部图片；max_tokens 超上游上限 -> 按报错明示上限
+        // 压输出上限（最多 3 次逐级压低）并跨轮学习；字段名被拒 ->
+        // 换 max_tokens/max_completion_tokens 并跨轮学习；惩罚参数只许 0
+        // （推理模型）-> 整组不下发
+        // frequency/presence penalty 并跨轮学习。纠正重发与普通重试
+        // 同口径计入用户重试次数：用户填 0 表示不自动重发，纠正也不
+        // 例外（但惩罚参数仍先学习，用户手动重试整轮时首发即纠正）。
+        // 原样自动/手动重试只会重复撞同一错误。
+        if (gatewayError !is CancellationException &&
+            stream.text.isEmpty() && stream.reasoning.isEmpty()
+        ) {
+            val multimodal = !state.multimodalStripped && gatewayError.isMultimodalNotEnabledError()
+            // 网关可能逐级揭示更低上限：允许最多纠正 3 次、每次必须更低。
+            val tokenLimit = if (state.maxTokensCorrections >= 3) null
+                else gatewayError.maxOutputTokensLimitFromError()
+            val unsupportedField = !state.maxTokensFieldSwitched &&
+                gatewayError.isUnsupportedMaxTokensFieldError()
+            // 先学习再判重试次数：填 0 不自动重发时，用户手动重试首发即纠正。
+            MaxTokensLearning.observe(
+                provider.providerId, provider.baseUrl, provider.model, gatewayError
+            )
+            val unsupportedPenalty = !state.disableRepetitionPenalty &&
+                gatewayError.isUnsupportedPenaltyError()
+            if (unsupportedPenalty) {
+                PenaltyLearning.observe(
+                    provider.providerId, provider.baseUrl, provider.model, gatewayError
+                )
+            }
+            if ((multimodal || unsupportedPenalty || unsupportedField ||
+                (tokenLimit != null && tokenLimit < state.outputLimit)) &&
+                state.retriesConsumed < userMaxRetries
+            ) {
+                if (multimodal) {
+                    state.multimodalStripped = true
+                    state.messagesToSend = sanitizeImagesForModel(state.messagesToSend, false)
+                    state.attemptMessages = sanitizeImagesForModel(state.attemptMessages, false)
+                }
+                if (tokenLimit != null && tokenLimit < state.outputLimit) {
+                    state.maxTokensCorrections++
+                    state.outputLimit = tokenLimit
+                }
+                if (unsupportedField) {
+                    state.maxTokensFieldSwitched = true
+                }
+                if (unsupportedPenalty) {
+                    state.disableRepetitionPenalty = true
+                }
+                state.retriesConsumed++
+                FileLogger.w(
+                    TAG,
+                    "确定性参数错纠正重试: state.multimodalStripped=${state.multimodalStripped}, " +
+                        "state.outputLimit=${state.outputLimit}, " +
+                        "state.disableRepetitionPenalty=${state.disableRepetitionPenalty}, " +
+                        "model=${provider.model}, " +
+                        "sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                stream.onChunk(
+                    AIStreamChunk.Retrying(
+                        state.retriesConsumed, userMaxRetries,
+                        RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+                    )
+                )
+                return
+            }
+        }
+        // 上游 400 invalid params（11133/400102 的 server_error 包装）：不原样
+        // 重发，逐级降参再发（裁工具输出+关惩罚参数 -> 激进裁剪剥快照 ->
+        // 临时压缩），不限体量；已吐字/次数用完不重发。
+        val invalidParams = gatewayError !is CancellationException &&
+            gatewayError.isRecoverableInvalidParamsError()
+        if (invalidParams) {
+            if (stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                state.retriesConsumed >= userMaxRetries ||
+                state.invalidParamsRecoveriesUsed >= GatewayTimeoutRecovery.MAX_RECOVERIES
+            ) {
+                throw gatewayError
+            }
+            state.invalidParamsRecoveriesUsed++
+            state.disableRepetitionPenalty = true
+            when (state.invalidParamsRecoveriesUsed) {
+                1 -> {
+                    state.attemptEffort = GatewayTimeoutRecovery.lowerEffort(state.attemptEffort)
+                    state.attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
+                        state.attemptMessages, keepRecent = 3, maxChars = 1_000
+                    ).first
+                }
+                2 -> {
+                    state.attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                        state.attemptEffort, steps = 99, forceLowWhenUnknown = true
+                    )
+                    state.attemptMessages =
+                        GatewayTimeoutRecovery.aggressiveTrim(state.attemptMessages).first
+                }
+                else -> {
+                    state.attemptEffort = GatewayTimeoutRecovery.lowerEffort(
+                        state.attemptEffort, steps = 99, forceLowWhenUnknown = true
+                    )
+                    // 压缩输入用未瘦身的 state.compactedMessages：state.attemptMessages
+                    // 已被裁到头尾几百字，以它摘要再落库标记完整原文，
+                    // 一次 504 就永久抹掉历史中段。
+                    val recovery = runCompactor.recoverFromOverflow(
+                        state.compactedMessages, context, compactionProvider(), provider,
+                        attemptPrompt, tools, state.predictedInput, roomSessionId, compactionEvent,
+                        // 压缩目标与网关恢复同口径 <=60k，不按比例给
+                        // 仍吃紧的 hint。
+                        contextLimitHint = GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
+                        transient = true
+                    )
+                    state.attemptMessages = if (recovery.compacted) {
+                        recovery.messages
+                    } else {
+                        // 压不动（小上下文）就全量剥思考快照/图片再发，只改副本不落库。
+                        GatewayTimeoutRecovery.aggressiveTrim(
+                            state.attemptMessages, keepRecentMessages = 0
+                        ).first
+                    }
+                }
+            }
+            state.retriesConsumed++
+            FileLogger.w(
+                TAG,
+                "上游400 invalid params降参重试(${state.invalidParamsRecoveriesUsed}/" +
+                    "${GatewayTimeoutRecovery.MAX_RECOVERIES}): effort=${state.attemptEffort}, " +
+                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+            )
+            stream.onChunk(
+                AIStreamChunk.Retrying(
+                    state.retriesConsumed, userMaxRetries,
+                    RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+                )
+            )
+            return
+        }
+        // 大上下文网关错误（502/504）：零原样重发，逐级换更小的包——
+        // 裁工具输出 -> 激进裁剪（含最近工具/数组入参）-> 强制压缩
+        // 落库（目标 <=60k）-> 深压缩复压 -> 全量最小包；思考档每级
+        // 强制 low 落到请求。已吐字同样瘦身重发：Retrying 事件清空
+        // 累积器与已展示内容，不重复正文，工具本轮未执行不重复执行。
+        // 瘦身重发不计入用户重试次数、压缩级数始终预留（默认 6 次
+        // 不再被吃光）；用户填 0 表示不自动重发，瘦身也不例外，填
+        // 1000 则五级用完后以最小包继续原样重试。锁定口径取原始
+        // 体量：瘦身跌破阈值也继续升级，不回落原样重发。
+        if (gatewayError is CancellationException || !isGatewayTimeoutError(gatewayError) ||
+            userMaxRetries <= 0 ||
+            !GatewayTimeoutRecovery.shouldRecover(
+                maxOf(gatewayOriginalPredicted, state.predictedInput, attemptPredicted),
+                state.gatewayRecoveriesUsed,
+                gatewayOriginalPredicted
+            )
+        ) {
+            throw gatewayError
+        }
+        // 每级发送前复估：仍 >60k 且削减不足两成就不发送、跳下一级，
+        // 不拿一次注定再撞的请求换一级。压缩级压后同样验收复估，
+        // 不达标由下一级更紧 hint 复压。
+        var beforeSlimEstimate = attemptPredicted
+        while (true) {
+            state.gatewayRecoveriesUsed++
+            state.attemptEffort = GatewayTimeoutRecovery.lowerEffort(state.attemptEffort)
+            when (state.gatewayRecoveriesUsed) {
+                1 -> {
+                    state.outputLimit = minOf(state.outputLimit, 16_384)
+                    state.attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
+                        state.attemptMessages, keepRecent = 1, maxChars = 600
+                    ).first
+                }
+                2 -> {
+                    state.outputLimit = minOf(state.outputLimit, 8_192)
+                    state.attemptMessages =
+                        GatewayTimeoutRecovery.aggressiveTrim(state.attemptMessages).first
+                }
+                else -> {
+                    // 压缩落库（transient=false）：此前只改副本不落库，
+                    // 下一轮同一大历史再撞一遍。hint 按验收目标给，
+                    // 不再按预测比例（295k 三成半约 103k 仍吃紧）。
+                    val hint = GatewayTimeoutRecovery.COMPACT_HINTS
+                        .getOrElse(state.gatewayRecoveriesUsed - 3) { 30_000 }
+                    // 压缩输入用未瘦身的 state.compactedMessages：state.attemptMessages
+                    // 已被裁到头尾几百字，以它摘要再落库标记完整原文，
+                    // 一次 504 就永久抹掉历史中段。
+                    val recovery = runCompactor.recoverFromOverflow(
+                        state.compactedMessages,
+                        context,
+                        compactionProvider(),
+                        provider,
+                        attemptPrompt,
+                        tools,
+                        maxOf(state.predictedInput, attemptPredicted),
+                        roomSessionId,
+                        compactionEvent,
+                        contextLimitHint = hint
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
+                        transient = false
+                    )
+                    if (recovery.compacted) {
+                        state.attemptMessages = recovery.messages
+                        state.compactedMessages = recovery.messages
+                        state.currentState = state.currentState.copy(messages = recovery.messages)
+                        state.messagesToSend = sanitizeImagesForModel(
+                            recovery.messages, supportsVision
+                        )
+                        state.currentBaselineUsage = 0
+                        state.currentBaselineEstimate = 0
+                    } else {
+                        // 压不动不能放弃：全量激进裁剪兜底再发。
+                        state.attemptMessages = GatewayTimeoutRecovery.aggressiveTrim(
+                            state.attemptMessages, keepRecentMessages = 0
+                        ).first
+                    }
+                    // 第 4 级起全量最小包：最近工具输出也裁、输出上限
+                    // 压到 4k；第 5 级工具结果一条原文不留。
+                    if (state.gatewayRecoveriesUsed >= 4) {
+                        state.outputLimit = minOf(state.outputLimit, 4_096)
+                        state.attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
+                            GatewayTimeoutRecovery.aggressiveTrim(
+                                state.attemptMessages, keepRecentMessages = 0
+                            ).first,
+                            keepRecent = if (state.gatewayRecoveriesUsed >= 5) 0 else 1,
+                            maxChars = 400
+                        ).first
+                    }
+                }
+            }
+            val afterSlimEstimate =
+                ContextTokenEstimator.estimate(attemptPrompt, state.attemptMessages, tools)
+            FileLogger.w(
+                TAG,
+                "大上下文网关瘦身重试(${state.gatewayRecoveriesUsed}/" +
+                    "${GatewayTimeoutRecovery.MAX_RECOVERIES}): " +
+                    "beforeEstimate=$beforeSlimEstimate, afterEstimate=$afterSlimEstimate, " +
+                    "target=${GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS}, " +
+                    "effort=${state.attemptEffort}, state.retriesConsumed=${state.retriesConsumed}/$userMaxRetries, " +
+                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+            )
+            if (state.gatewayRecoveriesUsed >= GatewayTimeoutRecovery.MAX_RECOVERIES ||
+                !GatewayTimeoutRecovery.needsEscalation(
+                    beforeSlimEstimate, afterSlimEstimate
+                )
+            ) {
+                state.predictedInput = afterSlimEstimate
+                break
+            }
+            // 削减不足：不发送本级包，直接跳下一级（不计用户次数）。
+            beforeSlimEstimate = afterSlimEstimate
+        }
+        // 瘦身重发不计入用户总次数：展示序号把瘦身级数单列在总盘
+        // 之外，避免 UI 显示已用满而实际压缩级数才刚开始。
+        stream.onChunk(
+            AIStreamChunk.Retrying(
+                state.retriesConsumed + state.gatewayRecoveriesUsed,
+                userMaxRetries + GatewayTimeoutRecovery.MAX_RECOVERIES,
+                gatewayError.toRetryErrorInfo()
+            )
+        )
+        return
+    }
+
     private suspend fun judgeSuspectedLoop(
         judgeProvider: AIProvider?,
         abort: LoopAbort,
