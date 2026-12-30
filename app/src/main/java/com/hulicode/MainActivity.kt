@@ -658,7 +658,7 @@ private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, blurDp: Flo
                 .fillMaxSize()
                 // 背景图模糊（个性化调节）；Compose blur 在 Android 12 以下自动无效果。
                 .then(if (blurDp > 0f) Modifier.blur(blurDp.dp) else Modifier)
-                .backgroundWithOverlayHoles(overlayState.bounds, (imageAlpha / 0.2f).coerceIn(0f, 1f))
+                .backgroundWithOverlayHoles(overlayState.bounds, imageAlpha.coerceIn(0f, 1f))
         )
     }
 }

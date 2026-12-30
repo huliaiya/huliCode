@@ -674,8 +674,11 @@ fun AppNavigation(
       // 否则长思考流式输出时整屏每帧离屏重录，弹键盘逐帧位移时最容易卡死/闪退。
       // 摘层发生在导航切换帧而非键盘动画帧，不触碰上面「键盘时不摘层」的防崩口径。
       // 全局液态玻璃强制主栏液态：backdrop 录入条件同步放行，否则主栏无背景可折射退回普通胶囊。
+      // 全局 MIUI 优先于导航风格与全局液态玻璃（MainBottomBar 同口径）：
+      // MIUI 时主栏是纯色胶囊，不再挂全屏 backdrop 录入层白耗性能。
       val liquidGlassBackdrop = currentTab != null && currentRoute != "chat" && !groupChatDetail &&
           !subTabBarPageOpen && !onboardingUiState.active &&
+          !com.hulicode.core.theme.LocalMiuiGlobal.current &&
           (navBarStyle == NavBarStyle.LIQUID_GLASS ||
               com.hulicode.core.theme.LocalLiquidGlassGlobal.current)
       val liquidGlass = showBottomBar && liquidGlassBackdrop
