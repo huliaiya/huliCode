@@ -77,7 +77,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
 
-    if (path === "/health") {
+    if (path === "/health" || path === "/v1/health") {
       return json({ ok: true });
     }
 
