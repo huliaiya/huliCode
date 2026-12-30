@@ -244,6 +244,8 @@ android {
 
     buildFeatures {
         compose = true
+        // AILogger/SystemPromptBuilder 等引用 BuildConfig，AGP 8+ 默认不生成，显式开启。
+        buildConfig = true
         // UserService 走 AIDL 跨进程接口（app/src/main/aidl），显式开启以免依赖 AGP 默认值。
         aidl = true
     }

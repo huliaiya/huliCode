@@ -34,10 +34,10 @@ fun isGitHubRateLimited(statusCode: Int, remainingHeader: String?): Boolean =
 class GitHubApi @Inject constructor(
     private val tokenLookup: GitHubTokenLookup
 ) {
-    private val client by lazy { buildClient(direct = false) }
+    private val client: OkHttpClient by lazy { buildClient(direct = false) }
 
     /** 真直连客户端：绕开全局/提供商代理，仅更新检查在代理路线全失败时兜底。 */
-    private val directClient by lazy { buildClient(direct = true) }
+    private val directClient: OkHttpClient by lazy { buildClient(direct = true) }
 
     private fun buildClient(direct: Boolean): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -77,7 +77,7 @@ class GitHubApi @Inject constructor(
             }
             // 尝试计划：(客户端, 是否带 token)。先代理路线，401 去 token；
             // 允许直连兜底时再真直连（同样先带 token、401 去 token）。
-            val plan = buildList {
+            val plan: List<Pair<OkHttpClient, Boolean>> = buildList {
                 add(client to (token != null))
                 if (token != null) add(client to false)
                 if (allowDirectFallback) {
