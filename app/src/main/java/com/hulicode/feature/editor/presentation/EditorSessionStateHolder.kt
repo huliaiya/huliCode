@@ -633,6 +633,7 @@ internal class EditorSessionStateHolder(
             if (discardDrafts && doc.dirty) clearDraft(doc)
             draftJobs.remove(doc.tabId)?.cancel()
             dirtyCheckJobs.remove(doc.tabId)?.cancel()
+            releaseMediaCache(doc)
             documents.remove(doc.tabId)
         }
         if (activeTabId in closingIds) activeTabId = null
@@ -1153,7 +1154,26 @@ internal class EditorSessionStateHolder(
             if (size > MAX_MEDIA_BYTES) return LoadOutcome.TooLarge(size)
             return mediaOutcome(doc, fileIdentity, size, head = null)
         }
-        if (size > MAX_EDITABLE_BYTES) return LoadOutcome.TooLarge(size)
+        if (size > MAX_EDITABLE_BYTES) {
+            // 无扩展名/扩展名写错的大文件先魔数嗅探再判文本上限：
+            // 是媒体就走 256MiB 媒体口径，不是才报过大。此前 >2MB 在
+            // 嗅探前被文本上限拦死，无扩展名视频永远打不开。
+            if (size > MAX_MEDIA_BYTES) return LoadOutcome.TooLarge(size)
+            val head = try {
+                fileAccess.readHead(doc.path, MEDIA_SNIFF_BYTES)
+            } catch (e: FileReadTooLargeException) {
+                return LoadOutcome.TooLarge(MAX_MEDIA_BYTES + 1)
+            }
+            if (!isScopeCurrent(doc) || identifyFile(doc.path) != fileIdentity) {
+                return LoadOutcome.Unavailable
+            }
+            val kind = detectMediaKind(doc.path, head)
+            return if (kind != null) {
+                mediaOutcome(doc, fileIdentity, size, head = head, knownKind = kind)
+            } else {
+                LoadOutcome.TooLarge(size)
+            }
+        }
         val bytes = fileAccess.readBytes(doc.path, MAX_EDITABLE_BYTES)
         if (!isScopeCurrent(doc) || identifyFile(doc.path) != fileIdentity) return LoadOutcome.Unavailable
         if (looksBinary(bytes)) {
@@ -1206,7 +1226,14 @@ internal class EditorSessionStateHolder(
         knownKind: MediaFileKind? = null
     ): LoadOutcome {
         val local = fileAccess.copyToLocal(doc.path)
+        // 自报 size 不可信（插件后端可报小）：以落盘实际大小判 256MiB 上限。
+        val actualSize = local.length()
+        if (actualSize > MAX_MEDIA_BYTES) {
+            deleteMediaTempCopy(local.absolutePath)
+            return LoadOutcome.TooLarge(actualSize)
+        }
         if (!isScopeCurrent(doc) || identifyFile(doc.path) != fileIdentity) {
+            deleteMediaTempCopy(local.absolutePath)
             return LoadOutcome.Unavailable
         }
         val localHead = head ?: runCatching {
@@ -1217,13 +1244,43 @@ internal class EditorSessionStateHolder(
             }
         }.getOrNull()
         val kind = knownKind ?: detectMediaKind(doc.path, localHead)
-            ?: return LoadOutcome.Binary
+        if (kind == null) {
+            deleteMediaTempCopy(local.absolutePath)
+            return LoadOutcome.Binary
+        }
         return LoadOutcome.Media(
             kind = kind,
             localPath = local.absolutePath,
-            sizeBytes = size,
+            sizeBytes = if (actualSize > 0) actualSize else size,
             fileIdentity = fileIdentity
         )
+    }
+
+    /**
+     * 删除媒体预览的临时副本（远程 hulicode_remote_*.dir/、插件
+     * hulicode_plugin_*.copy）。本地模式 copyToLocal 直返宿主原文件，
+     * 不匹配临时命名的一律不删，绝不误删用户原文件。
+     */
+    private fun deleteMediaTempCopy(localPath: String?) {
+        if (localPath.isNullOrBlank()) return
+        val file = File(localPath)
+        val parent = file.parentFile
+        when {
+            parent != null &&
+                parent.name.startsWith("hulicode_remote_") &&
+                parent.name.endsWith(".dir") ->
+                runCatching { parent.deleteRecursively() }
+            file.name.startsWith("hulicode_plugin_") && file.name.endsWith(".copy") ->
+                runCatching { file.delete() }
+        }
+    }
+
+    /** 关标签/换作用域/重载时回收该文档的媒体缓存副本并清引用。 */
+    private fun releaseMediaCache(doc: Document) {
+        deleteMediaTempCopy(doc.mediaLocalPath)
+        doc.mediaLocalPath = null
+        doc.mediaKind = null
+        doc.mediaSizeBytes = 0L
     }
 
     private fun applyLoadOutcome(doc: Document, outcome: LoadOutcome, keepContentOnFailure: Boolean) {
@@ -1237,6 +1294,7 @@ internal class EditorSessionStateHolder(
                 other !== doc && other.fileIdentity == outcomeIdentity && isScopeCurrent(other) && isScopeCurrent(doc)
             }
             if (duplicate != null) {
+                releaseMediaCache(doc)
                 documents.remove(doc.tabId)
                 if (activeTabId == doc.tabId) activateDocument(duplicate, doc.pendingReveal) else publishTabs()
                 return
@@ -1251,6 +1309,7 @@ internal class EditorSessionStateHolder(
         }
         when (outcome) {
             is LoadOutcome.Ready -> {
+                releaseMediaCache(doc)
                 doc.content = outcome.content
                 doc.contentGeneration = ++nextContentGeneration
                 doc.status = LoadStatus.READY
@@ -1270,6 +1329,7 @@ internal class EditorSessionStateHolder(
                 if (doc === activeDocument()) publishUiState()
             }
             is LoadOutcome.Media -> {
+                if (doc.mediaLocalPath != outcome.localPath) releaseMediaCache(doc)
                 doc.status = LoadStatus.MEDIA
                 doc.content = null
                 doc.mediaKind = outcome.kind
@@ -1342,6 +1402,7 @@ internal class EditorSessionStateHolder(
             draftJobs.remove(doc.tabId)?.cancel()
             dirtyCheckJobs.remove(doc.tabId)?.cancel()
             if (lspDocumentId == doc.identity?.id) endLsp()
+            releaseMediaCache(doc)
             documents.remove(doc.tabId)
             doc.pendingReveal = null
         }
@@ -1366,6 +1427,7 @@ internal class EditorSessionStateHolder(
         draftJobs.remove(doc.tabId)?.cancel()
         dirtyCheckJobs.remove(doc.tabId)?.cancel()
         if (lspDocumentId == doc.identity?.id) endLsp()
+        releaseMediaCache(doc)
         documents.remove(doc.tabId)
         if (doc.pendingReveal != null) doc.pendingReveal = null
         publishUiState()
@@ -1544,6 +1606,7 @@ internal class EditorSessionStateHolder(
         draftJobs.clear()
         dirtyCheckJobs.values.forEach { it.cancel() }
         dirtyCheckJobs.clear()
+        documents.values.forEach { releaseMediaCache(it) }
         documents.clear()
         navigationHistory.clear()
     }

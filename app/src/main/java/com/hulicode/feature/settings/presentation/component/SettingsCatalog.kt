@@ -730,6 +730,7 @@ internal fun settingsSearchItems(
     entry(R.string.proxy_username, null, SettingsSection.Proxy, "账号 用户名 username account", focus = false)
     entry(R.string.proxy_password, null, SettingsSection.Proxy, "密码 password", focus = false)
     entry(R.string.proxy_no_proxy, R.string.proxy_no_proxy_hint, SettingsSection.Proxy, "不走代理 直连 no proxy bypass", focus = false)
+    entry(R.string.proxy_git_oauth_direct_fallback, R.string.proxy_git_oauth_direct_fallback_desc, SettingsSection.Proxy, "git 一键授权 直连重试 绕代理 真实ip oauth direct fallback gitee gitlab", focus = false)
     entry(R.string.proxy_test_url_label, null, SettingsSection.Proxy, "测试地址 test url", focus = false)
     entry(R.string.proxy_test, null, SettingsSection.Proxy, "测试代理 test proxy", focus = false)
     entry(R.string.github_mirror_retest, null, SettingsSection.Proxy, "重新测速 github镜像 retest speed", focus = false)

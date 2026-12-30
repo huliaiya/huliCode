@@ -151,6 +151,23 @@ class LocalFileAccess @Inject constructor(
         return file.inputStream().use { it.readBytesBounded(maxBytes) }
     }
 
+    override fun readHead(path: String, maxBytes: Int): ByteArray {
+        require(maxBytes >= 0)
+        val file = resolve(path)
+        if (!file.exists()) throw NoSuchFileException(file)
+        val buffer = ByteArray(maxBytes)
+        var total = 0
+        file.inputStream().use { input ->
+            while (total < maxBytes) {
+                val read = input.read(buffer, total, maxBytes - total)
+                if (read < 0) break
+                if (read == 0) continue
+                total += read
+            }
+        }
+        return if (total == maxBytes) buffer else buffer.copyOf(total)
+    }
+
     override fun resolvePath(path: String, followFinalLink: Boolean): String =
         resolve(path, followFinalLink).absolutePath
 

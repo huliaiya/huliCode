@@ -35,6 +35,8 @@ class ProxySettingsStateHolder @Inject constructor(
     fun setProxyUsername(username: String) = proxySettingsRepository.setUsername(username)
     fun setProxyPassword(password: String) = proxySettingsRepository.setPassword(password)
     fun setProxyNoProxy(noProxy: String) = proxySettingsRepository.setNoProxy(noProxy)
+    fun setProxyGitOAuthDirectFallback(allowed: Boolean) =
+        proxySettingsRepository.setGitOAuthDirectFallback(allowed)
 
     fun testProxy(probeUrl: String) = testProxy(proxySettingsRepository.config.value, probeUrl)
 

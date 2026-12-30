@@ -38,7 +38,9 @@ private const val REMOTE_STATS_COMMAND = "cat /proc/loadavg /proc/meminfo /proc/
 data class RemoteSystemStats(
     val load1: Float,
     val memoryUsedPercent: Int,
-    val cpuUsedPercent: Int
+    val cpuUsedPercent: Int,
+    /** 本轮采样时刻：消费者据此去重，统计停更时不重复追加假采样点。 */
+    val sampledAtMs: Long = System.currentTimeMillis()
 )
 
 /**

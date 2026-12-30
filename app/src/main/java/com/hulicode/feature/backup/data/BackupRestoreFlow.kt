@@ -1757,6 +1757,9 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             }
             proxySettingsRepository.setPassword(password)
             proxySettingsRepository.setNoProxy(dto.noProxy)
+            dto.gitOAuthDirectFallback?.let {
+                proxySettingsRepository.setGitOAuthDirectFallback(it)
+            }
             proxySettingsRepository.setEnabled(dto.enabled)
         }
         meta.executionMode?.let { mode ->

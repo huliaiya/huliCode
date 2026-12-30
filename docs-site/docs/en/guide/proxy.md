@@ -15,6 +15,7 @@ Network proxy is available since 1.11.0.
 - **Server address / port**: the proxy address.
 - **Authentication** (optional): fill when the proxy needs a username/password. Local unauthenticated proxies (e.g. Clash) need none.
 - **Bypass addresses**: comma-separated; matches connect directly. Supports hostnames, wildcard `*`, subdomains `*.example.com`, `host:port`, and CIDR ranges. Defaults already include localhost and common private ranges.
+- **Allow direct retry for Git one-tap sign-in** (on by default): when GitLab/Gitee one-tap sign-in token exchange, refresh, or user-info requests fail over the proxy and are retried, retries may alternate to a direct connection to the official and token-exchange domains so a dead proxy does not fail the whole sign-in; a direct connection may expose your real IP to those services. If you use the proxy for privacy, turn this off: sign-in will then only use the proxy and fail if the proxy is unreachable, never silently connecting directly.
 
 Once filled in, a **connectivity test** card appears below:
 

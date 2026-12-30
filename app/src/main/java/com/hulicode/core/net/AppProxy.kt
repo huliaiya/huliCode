@@ -61,6 +61,12 @@ object AppProxy {
 
     private fun config(): ProxyConfig = appContext?.let { readConfig(it) } ?: ProxyConfig()
 
+    /**
+     * Git 一键授权重试是否允许绕代理直连（设置「网络代理」页开关，默认开）。
+     * 关时 GitOAuth 只走代理路由，不向官方/代换域名暴露真实 IP。
+     */
+    fun gitOAuthDirectFallbackAllowed(): Boolean = config().gitOAuthDirectFallback
+
     /** 某次 select 选中的代理（provider 级优先于全局）与对应凭据。 */
     private data class SelectedProxy(
         val type: ProxyType, val host: String, val port: Int,

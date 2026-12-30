@@ -59,8 +59,6 @@ import com.hulicode.core.plugin.PluginEntryContext
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.ContentWidth
-import com.hulicode.core.ui.ImageSource
-import com.hulicode.core.ui.ImageViewerRequest
 import com.hulicode.core.ui.ImageViewerState
 import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.core.util.ApkInstaller
@@ -358,9 +356,8 @@ internal fun FilesScreen(
         val name = path.trimEnd('/').substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").lowercase()
         when {
-            ext in setOf("png", "jpg", "jpeg", "gif", "webp", "bmp") -> imageViewerState.show(
-                ImageViewerRequest(listOf(ImageSource.ContainerPath(path)), name)
-            )
+            // 图片与视频/音频/PDF 统一进编辑器媒体预览（含外部打开/分享），
+            // 不再走旧全屏 ImageViewer；ImageViewer 仅保留聊天附件/ Markdown 图片。
             ext in setOf("apk", "apks", "xapk") -> scope.launch {
                 openSentAttachment(
                     context,

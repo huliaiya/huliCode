@@ -173,6 +173,8 @@ class SettingsViewModel @Inject constructor(
     fun setProxyUsername(username: String) = proxyHolder.setProxyUsername(username)
     fun setProxyPassword(password: String) = proxyHolder.setProxyPassword(password)
     fun setProxyNoProxy(noProxy: String) = proxyHolder.setProxyNoProxy(noProxy)
+    fun setProxyGitOAuthDirectFallback(allowed: Boolean) =
+        proxyHolder.setProxyGitOAuthDirectFallback(allowed)
     fun testProxy(probeUrl: String) = proxyHolder.testProxy(probeUrl)
     fun testProxy(cfg: ProxyConfig, probeUrl: String) = proxyHolder.testProxy(cfg, probeUrl)
 

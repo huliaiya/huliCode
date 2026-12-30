@@ -81,7 +81,9 @@ internal fun ProxySection(
     onSetUsername: (String) -> Unit,
     onSetPassword: (String) -> Unit,
     onSetNoProxy: (String) -> Unit,
+    onSetGitOAuthDirectFallback: (Boolean) -> Unit = {},
     showNoProxy: Boolean = true,
+    showGitOAuthDirectFallback: Boolean = false,
     showGitHubMirror: Boolean = false,
     githubMirror: String = "",
     githubMirrorMode: GitHubMirrorMode = GitHubMirrorMode.AUTO,
@@ -182,6 +184,21 @@ internal fun ProxySection(
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (showGitOAuthDirectFallback) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.proxy_git_oauth_direct_fallback),
+                    subtitle = stringResource(R.string.proxy_git_oauth_direct_fallback_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = config.gitOAuthDirectFallback,
+                            onCheckedChange = onSetGitOAuthDirectFallback
+                        )
+                    }
                 )
             }
 

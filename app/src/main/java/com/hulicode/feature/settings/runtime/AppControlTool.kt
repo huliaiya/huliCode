@@ -1636,6 +1636,7 @@ class AppControlTool @Inject constructor(
         put("proxy.username", maskAccountName(proxy.username))
         put("proxy.password", if (proxy.password.isBlank()) "" else "******")
         put("proxy.noProxy", proxy.noProxy)
+        put("proxy.gitOAuthDirectFallback", proxy.gitOAuthDirectFallback)
         put("safety.disableSafetyInterception", toolSafetySettings.isSafetyInterceptionDisabled())
         val sync = syncSettings.snapshot()
         put("sync.ignoredPatterns", sync.ignoredPatterns)
@@ -2014,6 +2015,7 @@ class AppControlTool @Inject constructor(
             "proxy.username" -> proxySettings.setUsername(value)
             "proxy.password" -> proxySettings.setPassword(value)
             "proxy.noproxy" -> proxySettings.setNoProxy(value)
+            "proxy.gitoauthdirectfallback" -> proxySettings.setGitOAuthDirectFallback(bool())
             "safety.disablesafetyinterception" -> {
                 // AI 不得自行关闭灾难性操作拦截，只能恢复开启拦截（false）。
                 if (bool()) throw IllegalArgumentException("关闭安全拦截只能由用户在设置中手动操作")

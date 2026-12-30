@@ -549,13 +549,15 @@ fun CodeEditorScreen(
                         )
                     )
                 }
-                is EditorUiState.Media -> MediaPreview(
-                    kind = current.kind,
-                    fileName = current.fileName,
-                    localPath = current.localPath,
-                    sizeBytes = current.sizeBytes,
-                    modifier = contentModifier
-                )
+                is EditorUiState.Media -> key(current.path, current.localPath) {
+                    MediaPreview(
+                        kind = current.kind,
+                        fileName = current.fileName,
+                        localPath = current.localPath,
+                        sizeBytes = current.sizeBytes,
+                        modifier = contentModifier
+                    )
+                }
                 EditorUiState.Binary -> CenterBox(contentModifier) {
                     HintText(stringResource(R.string.editor_binary_unsupported))
                 }

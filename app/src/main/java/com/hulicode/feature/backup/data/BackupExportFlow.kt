@@ -863,7 +863,8 @@ internal fun BackupManagerImpl.collectProxyConfig(includeSecrets: Boolean): Prox
         port = cfg.port,
         username = cfg.username,
         password = if (includeSecrets) cfg.password else null,
-        noProxy = cfg.noProxy
+        noProxy = cfg.noProxy,
+        gitOAuthDirectFallback = cfg.gitOAuthDirectFallback
     )
 }
 

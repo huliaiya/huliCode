@@ -108,6 +108,8 @@ class DelegatingFileAccess private constructor(
 
     override fun readBytes(path: String, maxBytes: Long): ByteArray = delegate(path).readBytes(path, maxBytes)
 
+    override fun readHead(path: String, maxBytes: Int): ByteArray = delegate(path).readHead(path, maxBytes)
+
     override fun resolvePath(path: String, followFinalLink: Boolean): String =
         delegate(path).resolvePath(path, followFinalLink)
 

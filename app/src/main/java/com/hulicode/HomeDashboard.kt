@@ -175,11 +175,13 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
                 UsageHistoryStore.append(
                     key = usageHistoryKey,
                     cpu = stats.cpuUsedPercent.toFloat(),
-                    memory = stats.memoryUsedPercent.toFloat()
+                    memory = stats.memoryUsedPercent.toFloat(),
+                    sampledAtMs = stats.sampledAtMs
                 )
             }
-            // 远端统计每 10 秒采样一轮；曲线每 5 秒追加一点（两次采样间
-            // 沿用最近值），冷启动后曲线长得快一倍，不再长时间只有两点。
+            // 远端统计每 10 秒采样一轮；曲线循环每 5 秒检查一次，但只在
+            // 采样时间戳推进时才追加新点。统计停更（轮询失败/暂停）时
+            // 不再把旧值重复点成假采样，曲线停在最后真实点。
             delay(5_000L)
         }
     }
@@ -191,7 +193,8 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
                 UsageHistoryStore.append(
                     key = usageHistoryKey,
                     cpu = stats.cpuUsedPercent?.toFloat(),
-                    memory = stats.memoryPercent?.toFloat()
+                    memory = stats.memoryPercent?.toFloat(),
+                    sampledAtMs = stats.sampledAtMs
                 )
             }
             // 本地容器每 5 秒采样一轮，曲线同频追加。
@@ -287,7 +290,9 @@ private object UsageHistoryStore {
     data class Snapshot(
         val cpu: List<Float> = emptyList(),
         val memory: List<Float> = emptyList(),
-        val lastAppendAtMs: Long = 0L
+        val lastAppendAtMs: Long = 0L,
+        /** 已追加的最近采样时刻；同一时刻/更旧的采样不再重复追加。 */
+        val lastSampledAtMs: Long = 0L
     )
 
     private const val MAX_KEYS = 8
@@ -310,16 +315,27 @@ private object UsageHistoryStore {
     }
 
     @Synchronized
-    fun append(key: String, cpu: Float?, memory: Float?) {
+    fun append(key: String, cpu: Float?, memory: Float?, sampledAtMs: Long = 0L) {
         if (cpu == null && memory == null) return
         val flow = flows[key] as? MutableStateFlow<Snapshot> ?: return
         val now = System.currentTimeMillis()
         val current = flow.value
+        // 统计停更不造假点：采样时间戳未推进（同一轮采样被循环重复读到）
+        // 直接跳过；无时间戳时值与上一点完全相同也跳过。
+        if (sampledAtMs > 0L && sampledAtMs <= current.lastSampledAtMs) return
+        if (sampledAtMs <= 0L &&
+            cpu != null && memory != null &&
+            current.cpu.lastOrNull() == cpu.coerceIn(0f, 100f) &&
+            current.memory.lastOrNull() == memory.coerceIn(0f, 100f)
+        ) {
+            return
+        }
         if (now - current.lastAppendAtMs < MIN_APPEND_INTERVAL_MS) return
         flow.value = Snapshot(
             cpu = cpu?.let { appendHistory(current.cpu, it) } ?: current.cpu,
             memory = memory?.let { appendHistory(current.memory, it) } ?: current.memory,
-            lastAppendAtMs = now
+            lastAppendAtMs = now,
+            lastSampledAtMs = maxOf(current.lastSampledAtMs, sampledAtMs)
         )
     }
 }
@@ -453,7 +469,9 @@ private fun StatsLines(stats: RemoteSystemStats) {
 private data class ContainerStats(
     val memoryBytes: Long? = null,
     val memoryPercent: Int? = null,
-    val cpuUsedPercent: Int? = null
+    val cpuUsedPercent: Int? = null,
+    /** 本轮采样时刻（墙钟）：曲线据此去重，采样停更不重复追加。 */
+    val sampledAtMs: Long = 0L
 ) {
     val isEmpty: Boolean get() = memoryBytes == null && cpuUsedPercent == null
 }
@@ -585,7 +603,8 @@ private fun rememberContainerStats(enabled: Boolean, rootfsPath: String?): Conta
                     memoryPercent = totalMemBytes?.takeIf { it > 0 }?.let { total ->
                         (snapshot.rssBytes * 100.0 / total).toInt().coerceIn(0, 100)
                     },
-                    cpuUsedPercent = cpuPercent
+                    cpuUsedPercent = cpuPercent,
+                    sampledAtMs = System.currentTimeMillis()
                 )
             }
             // 首轮 CPU 还没有差值：先把内存显示出来，短等一轮补 CPU，

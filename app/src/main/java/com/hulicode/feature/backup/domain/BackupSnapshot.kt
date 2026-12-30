@@ -141,7 +141,9 @@ data class ProxyConfigDto(
     val port: Int = 0,
     val username: String = "",
     val password: String? = null,
-    val noProxy: String = ""
+    val noProxy: String = "",
+    /** null = 旧备份无此项，还原时保留本机现值。 */
+    val gitOAuthDirectFallback: Boolean? = null
 )
 
 /** 单个文件条目（配置目录里的一个文件：相对路径 + 文本内容）。 */

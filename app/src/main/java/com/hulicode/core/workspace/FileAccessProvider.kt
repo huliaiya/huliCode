@@ -125,6 +125,17 @@ interface FileAccessProvider {
     fun readBytes(path: String, maxBytes: Long): ByteArray
 
     /**
+     * 只读文件头最多 [maxBytes] 字节（魔数嗅探用），文件本身多大都不因此抛错。
+     * 默认实现退化为有界全读（大文件抛 [FileReadTooLargeException]），
+     * 本地/远程/插件实现各自覆盖为真·只读头。
+     */
+    fun readHead(path: String, maxBytes: Int): ByteArray {
+        require(maxBytes >= 0)
+        val bytes = readBytes(path, maxBytes.toLong())
+        return if (bytes.size <= maxBytes) bytes else bytes.copyOf(maxBytes)
+    }
+
+    /**
      * 按后端文件系统语义逐段解析路径，返回可用于相等/祖先比较的绝对身份路径。
      * 允许不存在的末级路径；不得先词法消除 `..`，以免改变 `link/..` 的含义。
      * [followFinalLink] 为 false 时保留末级符号链接本身，父路径仍解析链接。

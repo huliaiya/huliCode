@@ -19,8 +19,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavHostController
-import com.hulicode.core.ui.ImageSource
-import com.hulicode.core.ui.ImageViewerRequest
 import com.hulicode.core.ui.ImageViewerState
 import com.hulicode.core.util.ApkInstaller
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
@@ -40,9 +38,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-/** 文件树里点击即在内置查看器预览的图片格式（与 sendFile 的图片判定一致）。 */
-private val PREVIEWABLE_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
 
 /** 文件树里点击即调系统安装器的安装包格式。 */
 private val INSTALLABLE_APK_EXTS = setOf("apk", "apks", "xapk")
@@ -146,14 +141,12 @@ internal fun ChatDrawerBody(
     val chatSearchQuery by agentViewModel.chatSearchQuery.collectAsStateWithLifecycle()
     val chatSearchState by agentViewModel.chatSearchState.collectAsStateWithLifecycle()
 
-    // 文件树里点文件：图片进内置全屏查看器、APK 走系统安装器，其余仍进编辑器。
+    // 文件树里点文件：图片/视频/音频/PDF 统一进编辑器媒体预览（不再走旧
+    // 全屏 ImageViewer，该查看器仅保留聊天附件/Markdown 图片），APK 走系统安装器。
     val openTreeEntry: (String) -> Unit = { path ->
         val name = path.trimEnd('/').substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").lowercase()
         when {
-            ext in PREVIEWABLE_IMAGE_EXTS -> imageViewerState.show(
-                ImageViewerRequest(listOf(ImageSource.ContainerPath(path)), name)
-            )
             ext in INSTALLABLE_APK_EXTS -> scope.launch {
                 openSentAttachment(
                     context,

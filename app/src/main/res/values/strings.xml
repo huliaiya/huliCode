@@ -1496,6 +1496,10 @@
     <string name="editor_media_prev_page">上一页</string>
     <string name="editor_media_next_page">下一页</string>
     <string name="editor_media_page_of">第 %1$d / %2$d 页</string>
+    <string name="editor_media_open_external">外部打开</string>
+    <string name="editor_media_share">分享</string>
+    <string name="editor_media_external_failed">无法打开该文件，文件可能已不存在或过大</string>
+    <string name="editor_media_external_no_app">没有可打开该文件的应用</string>
     <string name="chat_rename_session">重命名会话</string>
     <string name="chat_session_name">会话名</string>
     <string name="chat_export_session">导出会话</string>
@@ -2773,6 +2777,8 @@
     <string name="proxy_password">密码（可选）</string>
     <string name="proxy_no_proxy">不走代理的地址</string>
     <string name="proxy_no_proxy_hint">逗号分隔；支持通配符 *、host:port、CIDR 网段</string>
+    <string name="proxy_git_oauth_direct_fallback">Git 一键授权允许直连重试</string>
+    <string name="proxy_git_oauth_direct_fallback_desc">开启时 GitLab/Gitee 一键授权重试会交替绕开代理直连，可能向对方暴露真实 IP；为隐私走代理请关闭，关闭后授权只走代理</string>
 
     <!-- 供应商编辑：代理（可选） -->
 

@@ -33,7 +33,14 @@ data class ProxyConfig(
     val username: String = "",
     val password: String = "",
     /** 不走代理的主机列表（逗号分隔，精确匹配 host）。 */
-    val noProxy: String = DEFAULT_NO_PROXY
+    val noProxy: String = DEFAULT_NO_PROXY,
+    /**
+     * Git 一键授权（GitLab/Gitee OAuth）重试时是否允许绕开全局代理直连。
+     * 默认开（代理不通时交替直连重试，授权不易整单失败），但直连会向
+     * GitLab/Gitee/代换域名暴露真实 IP；为隐私走代理的用户应关掉，
+     * 关后授权请求只走代理（代理不通即失败，不静默直连）。
+     */
+    val gitOAuthDirectFallback: Boolean = true
 ) {
     /** 配置是否完整可用：仅当开启且 host 非空、port 合法时才会真正走代理。 */
     val valid: Boolean

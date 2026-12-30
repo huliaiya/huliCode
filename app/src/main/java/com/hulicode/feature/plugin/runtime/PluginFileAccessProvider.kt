@@ -25,6 +25,13 @@ import kotlinx.serialization.json.put
  */
 private const val FILE_STREAM_TIMEOUT_MS = 30 * 60_000L
 
+/**
+ * 插件后端流式落盘上限 256MiB，与远程 copyToLocal / 编辑器媒体预览同一口径。
+ * 插件自报的 fileSize 不可信（可报小实际灌大），一律按实际收到的字节计数，
+ * 超限立即中止流并删临时文件，防灌满磁盘。
+ */
+private const val MAX_PLUGIN_STREAM_BYTES = 256L * 1024 * 1024
+
 internal class PluginFileAccessProvider(
     private val support: PluginBackendSupport
 ) : FileAccessProvider {
@@ -76,6 +83,7 @@ internal class PluginFileAccessProvider(
 
     override fun readLines(path: String): Sequence<String> = sequence {
         val temporary = File.createTempFile("hulicode_plugin_lines_", ".tmp").apply { deleteOnExit() }
+        var streamedBytes = 0L
         try {
             runBlocking(Dispatchers.IO) {
                 support.runtimeManager.openBinaryStream(
@@ -91,7 +99,13 @@ internal class PluginFileAccessProvider(
                     method = BACKEND_INVOKE_METHOD,
                     timeoutMs = FILE_STREAM_TIMEOUT_MS
                 ).collect { chunk ->
-                    if (chunk.payload.isNotEmpty()) temporary.appendBytes(chunk.payload)
+                    if (chunk.payload.isNotEmpty()) {
+                        streamedBytes += chunk.payload.size
+                        if (streamedBytes > MAX_PLUGIN_STREAM_BYTES) {
+                            throw IOException("插件后端文件超过 256MiB")
+                        }
+                        temporary.appendBytes(chunk.payload)
+                    }
                 }
             }
             temporary.bufferedReader().use { reader ->
@@ -283,9 +297,49 @@ internal class PluginFileAccessProvider(
         return meta["bytesWritten"]?.longVal() ?: result.payload.size.toLong()
     }
 
+    override fun readHead(path: String, maxBytes: Int): ByteArray {
+        require(maxBytes >= 0)
+        if (maxBytes == 0) return ByteArray(0)
+        val head = ByteArray(maxBytes)
+        var headBytes = 0
+        var streamedBytes = 0L
+        // 只留头 maxBytes，其余字节只计数不落盘；总量超 256MiB 仍中止，
+        // 不让插件借嗅探无限灌流。拿到头后继续收完是为了不半路取消流
+        // 把插件通道留在未知状态；超限中止走同一条取消路径。
+        runBlocking(Dispatchers.IO) {
+            support.runtimeManager.openBinaryStream(
+                pluginId = support.definition.pluginId,
+                version = support.definition.pluginVersion,
+                runtime = support.definition.runtime,
+                handler = fsHandler(),
+                args = buildJsonObject {
+                    put("backendId", support.id)
+                    put("op", "readStream")
+                    put("path", path)
+                },
+                method = BACKEND_INVOKE_METHOD,
+                timeoutMs = FILE_STREAM_TIMEOUT_MS
+            ).collect { chunk ->
+                if (chunk.payload.isNotEmpty()) {
+                    streamedBytes += chunk.payload.size
+                    if (streamedBytes > MAX_PLUGIN_STREAM_BYTES) {
+                        throw FileReadTooLargeException(MAX_PLUGIN_STREAM_BYTES)
+                    }
+                    if (headBytes < maxBytes) {
+                        val take = minOf(maxBytes - headBytes, chunk.payload.size)
+                        chunk.payload.copyInto(head, headBytes, 0, take)
+                        headBytes += take
+                    }
+                }
+            }
+        }
+        return if (headBytes == maxBytes) head else head.copyOf(headBytes)
+    }
+
     override fun copyToLocal(path: String): File {
         val temporary = File.createTempFile("hulicode_plugin_", ".copy").apply { deleteOnExit() }
         try {
+            var streamedBytes = 0L
             runBlocking(Dispatchers.IO) {
                 support.runtimeManager.openBinaryStream(
                     pluginId = support.definition.pluginId,
@@ -300,7 +354,14 @@ internal class PluginFileAccessProvider(
                     method = BACKEND_INVOKE_METHOD,
                     timeoutMs = FILE_STREAM_TIMEOUT_MS
                 ).collect { chunk ->
-                    if (chunk.payload.isNotEmpty()) temporary.appendBytes(chunk.payload)
+                    if (chunk.payload.isNotEmpty()) {
+                        // 不信自报 fileSize，按实际字节计数封顶。
+                        streamedBytes += chunk.payload.size
+                        if (streamedBytes > MAX_PLUGIN_STREAM_BYTES) {
+                            throw IOException("插件后端文件超过 256MiB")
+                        }
+                        temporary.appendBytes(chunk.payload)
+                    }
                 }
             }
         } catch (e: Exception) {

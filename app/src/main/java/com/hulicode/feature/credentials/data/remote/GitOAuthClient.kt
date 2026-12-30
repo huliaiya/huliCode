@@ -118,8 +118,9 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         // 直连客户端（绕开全局代理）：全局代理节点连不上代换域名/Gitee 时，
         // 同一路由重试多少次都救不回来（代理 selector 只给一条路由，
         // OkHttp 不会自动回退直连），授权整单判网络失败。重试时与代理
-        // 路由交替，任一路由通即可；目标都是写死的官方/自有域名，
-        // 直连不扩大暴露面。系统级 VPN 不受此影响（仍走 VPN 隧道）。
+        // 路由交替，任一路由通即可；但直连会向官方/代换域名暴露真实 IP，
+        // 故受设置开关控制（AppProxy.gitOAuthDirectFallbackAllowed，
+        // 默认开并在设置页明示风险，关时只走代理）。系统级 VPN 不受此影响。
         val DIRECT_SELECTOR: ProxySelector = object : ProxySelector() {
             override fun select(uri: URI): List<Proxy> = listOf(Proxy.NO_PROXY)
             override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
@@ -180,8 +181,9 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         val obj = try {
             postForm("https://gitlab.com/oauth/token", form)
         } catch (e: IOException) {
-            // 代理路由不通时直连再试一次：轮询间隔由上层控制，
-            // 这里多一次直连尝试不打乱 slow_down 节奏。
+            // 代理路由不通时直连再试一次（开关关时只走代理，原样抛错）：
+            // 轮询间隔由上层控制，这里多一次尝试不打乱 slow_down 节奏。
+            if (!AppProxy.gitOAuthDirectFallbackAllowed()) throw e
             postForm("https://gitlab.com/oauth/token", form, DIRECT_FAST_CLIENT)
         }
         obj.tokensOrNull()?.let { return@withContext OAuthPollResult.Success(it) }
@@ -625,8 +627,11 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             currentCoroutineContext().ensureActive()
             try {
                 // 代理与直连交替：全局代理不通时第二次尝试就换直连，
-                // 不在同一条死路由上把重试次数耗光。
-                return block(if (attempt % 2 == 0) proxied else direct)
+                // 不在同一条死路由上把重试次数耗光。直连重试开关关时
+                // 全部走代理，绝不静默绕代理暴露真实 IP。
+                val useDirect = attempt % 2 == 1 &&
+                    AppProxy.gitOAuthDirectFallbackAllowed()
+                return block(if (useDirect) direct else proxied)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -660,7 +665,9 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                 // 入口与路由两个维度都轮换，单入口被重置或代理不通
                 // 都不会把 6 次重试耗在同一条死路上。意图登记与代换
                 // 同入口同路由（整步一起重试）。
-                val client = if ((attempt / bases.size) % 2 == 0) {
+                val client = if ((attempt / bases.size) % 2 == 0 ||
+                    !AppProxy.gitOAuthDirectFallbackAllowed()
+                ) {
                     FAST_CLIENT
                 } else {
                     DIRECT_FAST_CLIENT

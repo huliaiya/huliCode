@@ -48,6 +48,15 @@ private const val IO_CHUNK = 32 * 1024
 /** `readFile` / `readBytes` 的远程文件大小上限（字节）：超过即抛 [RemoteOutputTooLargeException]，避免整篇读进内存。 */
 private const val MAX_REMOTE_READ_BYTES = 8L * 1024 * 1024
 
+/** copyToLocal 单文件上限 256MiB，与编辑器媒体预览上限同一口径。 */
+private const val MAX_COPY_TO_LOCAL_BYTES = 256L * 1024 * 1024
+
+/** 远程下载缓存（hulicode_remote_* 临时目录）总量上限，超出按最久未修改淘汰。 */
+private const val MAX_REMOTE_CACHE_BYTES = 512L * 1024 * 1024
+
+private const val REMOTE_CACHE_DIR_PREFIX = "hulicode_remote_"
+private const val REMOTE_CACHE_DIR_SUFFIX = ".dir"
+
 /** 远程文件超过上限时抛出：调用方据此给出「内容过大」提示，而不是误判为文件不存在。 */
 class RemoteOutputTooLargeException(message: String) : IOException(message)
 
@@ -273,6 +282,27 @@ class RemoteSftpFileAccess @Inject constructor(
         RemoteFileInputStream(sftp.open(remote)).use { it.readBytesBounded(maxBytes) }
     }
 
+    override fun readHead(path: String, maxBytes: Int): ByteArray {
+        require(maxBytes >= 0)
+        return withSftp { sftp ->
+            val remote = toRemotePath(path)
+            val attrs = sftp.statExistence(remote) ?: throw NoSuchFileException(File(remote))
+            if (attrs.type == FileMode.Type.DIRECTORY) throw IOException("not a file: $remote")
+            // 只读头：不按 attrs.size 判超限，魔数嗅探对大文件同样可用。
+            val buffer = ByteArray(maxBytes)
+            var total = 0
+            RemoteFileInputStream(sftp.open(remote)).use { input ->
+                while (total < maxBytes) {
+                    val read = input.read(buffer, total, maxBytes - total)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    total += read
+                }
+            }
+            if (total == maxBytes) buffer else buffer.copyOf(total)
+        }
+    }
+
     override fun resolvePath(path: String, followFinalLink: Boolean): String =
         withSftp { resolveRemotePath(it, toRemotePath(path), followFinalLink) }
 
@@ -394,7 +424,7 @@ class RemoteSftpFileAccess @Inject constructor(
 
     override fun copyToLocal(path: String): File {
         val remote = toRemotePath(path)
-        val tempDir = File.createTempFile("hulicode_remote_", ".dir").apply {
+        val tempDir = File.createTempFile(REMOTE_CACHE_DIR_PREFIX, REMOTE_CACHE_DIR_SUFFIX).apply {
             if (!delete() || !mkdirs()) throw IOException("无法创建远程文件缓存目录")
             // 先注册目录，再注册文件；JVM 退出时按逆序删除，确保文件先于目录清理。
             deleteOnExit()
@@ -405,10 +435,29 @@ class RemoteSftpFileAccess @Inject constructor(
         return try {
             withSftp { sftp ->
                 val attrs = sftp.statExistence(remote) ?: throw NoSuchFileException(File(remote))
-                if (attrs.size > 200L * 1024 * 1024) throw IOException("远程文件超过 200MB")
-                sftp.get(remote, tempFile.absolutePath)
-                if (tempFile.length() > 200L * 1024 * 1024) throw IOException("远程文件超过 200MB")
+                if (attrs.size > MAX_COPY_TO_LOCAL_BYTES) {
+                    throw IOException("远程文件超过 256MiB")
+                }
+                // 流式落盘并按实际字节计数：attrs.size 是服务端自报，文件在
+                // 下载途中长大/自报偏小时也不能把磁盘灌过 256MiB 上限。
+                RemoteFileInputStream(sftp.open(remote)).use { input ->
+                    tempFile.outputStream().use { output ->
+                        val buffer = ByteArray(IO_CHUNK)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            total += read
+                            if (total > MAX_COPY_TO_LOCAL_BYTES) {
+                                throw IOException("远程文件超过 256MiB")
+                            }
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
             }
+            pruneRemoteCache(keep = tempDir)
             tempFile
         } catch (e: Exception) {
             // 用完即删：临时文件不依赖 deleteOnExit（只在进程退出清），失败路径也回收，避免长会话累积。
@@ -417,6 +466,33 @@ class RemoteSftpFileAccess @Inject constructor(
             FileLogger.e(TAG, "copyToLocal 失败: $remote", e)
             throw NoSuchFileException(File(remote))
         }
+    }
+
+    /**
+     * 远程缓存总量封顶 [MAX_REMOTE_CACHE_BYTES]：扫描同目录下全部
+     * hulicode_remote_*.dir，按最后修改时间从旧到新淘汰（刚下载的 [keep]
+     * 不淘汰）。编辑器关标签会主动删自己的缓存，这里兜住其它调用方
+     * （sendFile/附件等）只下载不清理的孤儿副本。
+     */
+    private fun pruneRemoteCache(keep: File) {
+        runCatching {
+            val parent = keep.parentFile ?: return
+            val dirs = parent.listFiles { file ->
+                file.isDirectory &&
+                    file.name.startsWith(REMOTE_CACHE_DIR_PREFIX) &&
+                    file.name.endsWith(REMOTE_CACHE_DIR_SUFFIX)
+            }?.toList().orEmpty()
+            fun dirSize(dir: File): Long =
+                dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            var total = dirs.sumOf { dirSize(it) }
+            if (total <= MAX_REMOTE_CACHE_BYTES) return
+            for (dir in dirs.sortedBy { it.lastModified() }) {
+                if (total <= MAX_REMOTE_CACHE_BYTES) break
+                if (dir.absolutePath == keep.absolutePath) continue
+                val size = dirSize(dir)
+                if (dir.deleteRecursively()) total -= size
+            }
+        }.onFailure { FileLogger.w(TAG, "远程缓存淘汰失败", it) }
     }
 
     override fun delete(path: String) {

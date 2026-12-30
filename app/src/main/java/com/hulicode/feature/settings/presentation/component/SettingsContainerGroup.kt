@@ -118,6 +118,8 @@ internal fun SettingsContainerGroupBody(
                     onSetUsername = viewModel::setProxyUsername,
                     onSetPassword = viewModel::setProxyPassword,
                     onSetNoProxy = viewModel::setProxyNoProxy,
+                    onSetGitOAuthDirectFallback = viewModel::setProxyGitOAuthDirectFallback,
+                    showGitOAuthDirectFallback = true,
                     showGitHubMirror = true,
                     githubMirror = githubMirror,
                     githubMirrorMode = githubMirrorMode,
