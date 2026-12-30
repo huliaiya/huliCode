@@ -21,12 +21,12 @@ dependencyResolutionManagement {
             url = uri("https://jitpack.io")
             content {
                 includeGroup("com.github.MuntashirAkon")
+                includeGroup("com.github.MuntashirAkon.spake2-java")
             }
         }
     }
 }
 rootProject.name = "app"
-
 include(":app")
 include(":terminal-emulator")
 include(":terminal-view")
