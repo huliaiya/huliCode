@@ -1,5 +1,7 @@
 package com.hulicode.feature.settings.data.repository
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.net.ProviderProxyEntry
 import com.hulicode.core.net.ProviderProxyLookup
 import com.hulicode.core.util.FileLogger
@@ -25,7 +27,7 @@ class ProviderProxyRegistry @Inject constructor(
     aiProviderRepository: AIProviderRepository
 ) : ProviderProxyLookup {
     // 应用级作用域：单例生命周期与 App 进程一致（随进程退出而消亡），无需外部取消。
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /** host(lowercase) → 该主机下的代理条目列表；无配置时为空 map。 */
     @Volatile

@@ -1,5 +1,7 @@
 package com.hulicode.feature.editor.data.lsp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
@@ -58,7 +60,7 @@ class LanguageServerInstaller @Inject constructor(
     @param:ApplicationContext private val appContext: Context
 ) {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val _states = MutableStateFlow<Map<String, LanguageServerInstallState>>(emptyMap())
     val states: StateFlow<Map<String, LanguageServerInstallState>> = _states.asStateFlow()
 

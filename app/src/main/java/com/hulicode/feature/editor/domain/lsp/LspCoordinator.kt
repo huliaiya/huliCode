@@ -1,5 +1,7 @@
 package com.hulicode.feature.editor.domain.lsp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.execution.domain.BackendExecutionBinding
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
@@ -40,7 +42,7 @@ class LspCoordinator @Inject constructor(
     private val containerSettings: ContainerSettings,
     private val foreground: AppForegroundMonitor
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val processHost = LspProcessHost(scope)
     private val activeLock = Any()
     private val nextOwnerId = AtomicLong(1L)

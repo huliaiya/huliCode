@@ -1,5 +1,7 @@
 package com.hulicode.feature.terminal.service
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.PendingIntent
@@ -56,7 +58,7 @@ class TerminalKeepaliveService : Service() {
     @Inject
     lateinit var keepaliveSettings: KeepalivePreferences
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + AppCoroutineExceptionHandler())
 
     /** 有 owner 时持有的单把 Wi-Fi 锁（模式按 API 版本选有效档，见 acquireWifiLocks）。 */
     private var wifiLock: WifiManager.WifiLock? = null

@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.selfadb
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -34,7 +36,7 @@ class WirelessAdbPairingService : Service() {
     @Inject
     lateinit var selfAdbManager: SelfAdbManager
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     @Volatile
     private var pairingPort: Int? = null

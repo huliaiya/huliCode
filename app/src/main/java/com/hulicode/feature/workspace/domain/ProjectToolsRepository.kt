@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginContent
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -54,7 +56,7 @@ class ProjectToolsRepository @Inject constructor(
     private val workspaceRepository: WorkspaceRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     private val _tools = MutableStateFlow<List<ProjectToolItem>>(emptyList())
     val tools: StateFlow<List<ProjectToolItem>> = _tools.asStateFlow()

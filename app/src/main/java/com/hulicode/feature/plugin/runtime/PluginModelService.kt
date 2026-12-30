@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.ProviderFactory
 import com.hulicode.feature.agent.domain.tool.ToolRegistry
@@ -68,7 +70,7 @@ class PluginModelService internal constructor(
         homeResolver = homeResolver,
         workspaceRepository = workspaceRepository,
         executionModeHolder = executionModeHolder,
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     )
 
     private val providers = PluginModelProviderGateway(

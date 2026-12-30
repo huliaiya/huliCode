@@ -1,5 +1,7 @@
 package com.hulicode.feature.execution.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +51,7 @@ class InstaBoxKeepaliveController @Inject constructor(
     private val api: InstaBoxApiClient,
     private val credentials: InstaBoxCredentialStore
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
     private var job: Job? = null
     private var execActivity: (suspend () -> Boolean)? = null
     /**

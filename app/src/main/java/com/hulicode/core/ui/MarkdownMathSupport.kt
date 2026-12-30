@@ -1,5 +1,7 @@
 package com.hulicode.core.ui
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.compose.foundation.horizontalScroll
@@ -87,7 +89,7 @@ private object LatexBitmapCache {
     // 限到 2 并发：公式逐步出现，不抢光所有 CPU。
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val renderDispatcher = Dispatchers.Default.limitedParallelism(2)
-    private val scope = CoroutineScope(SupervisorJob() + renderDispatcher)
+    private val scope = CoroutineScope(SupervisorJob() + renderDispatcher + AppCoroutineExceptionHandler())
     private const val MAX = 64
     private val bitmaps = object : LinkedHashMap<Key, Deferred<Bitmap?>>(MAX, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, Deferred<Bitmap?>>?): Boolean = size > MAX

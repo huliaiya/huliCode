@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.BackendExecutionContext
@@ -88,7 +90,7 @@ class PluginRuntimeManager @Inject constructor(
     )
 
     private val processes = ConcurrentHashMap<String, Entry>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     init {
         overlayManager.setEventSink { pluginId, overlayId, payload ->

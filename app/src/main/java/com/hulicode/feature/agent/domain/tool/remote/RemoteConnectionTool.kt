@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.tool.remote
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.ExecutionMode
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
@@ -59,7 +61,7 @@ class RemoteConnectionTool @Inject constructor(
         java.util.concurrent.ConcurrentHashMap<String, RemoteApprovalSnapshot>()
 
     init {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
         scope.launch {
             runCatching { containerSettings.customProfilesFlow.collect { cachedProfiles = it } }
         }

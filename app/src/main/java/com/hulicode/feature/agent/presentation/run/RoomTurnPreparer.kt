@@ -14,6 +14,7 @@ import com.hulicode.feature.agent.domain.workflow.AgentWorkflowRegistry
 import com.hulicode.feature.agent.domain.model.AgentAttachment
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.execution.domain.BackendExecutionContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -114,7 +115,11 @@ class RoomTurnPreparer @Inject constructor(
             if (isFirst && !skipTitleUpdate) {
                 sessionUseCase.updateTitle(sessionId, sessionUseCase.deriveTitle(request))
                 pendingTitleRequest = {
+                    // 游离 launch：首轮未出字就点停止时由运行 finally 启动，
+                    // finally 的 runCatching 只罩 launch 调用、罩不住 launch 体，
+                    // 标题生成/落库抛错此前直接闪退。
                     scope.launch(BackendExecutionContext.bind(runContext.backend, runContext.workspace)) {
+                      try {
                         workflowRegistry.resolve(currentSession?.workflowId)
                             .generateTitle(
                                 turnContextFactory.forTitle(
@@ -127,6 +132,11 @@ class RoomTurnPreparer @Inject constructor(
                             )?.let {
                                 sessionUseCase.updateTitle(sessionId, it)
                             }
+                      } catch (e: CancellationException) {
+                        throw e
+                      } catch (e: Exception) {
+                        FileLogger.w(TAG, "标题生成失败: sid=$sessionId", e)
+                      }
                     }
                 }
             }

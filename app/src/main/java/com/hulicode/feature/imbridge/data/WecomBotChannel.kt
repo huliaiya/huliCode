@@ -1,5 +1,7 @@
 package com.hulicode.feature.imbridge.data
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.imbridge.domain.ChannelKind
 import com.hulicode.feature.imbridge.domain.IncomingMessage
 import java.io.IOException
@@ -106,7 +108,7 @@ class WecomBotChannel(
             running = true
             generation += 1
             gen = generation
-            newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
             scope = newScope
         }
         val job = newScope.launch { connectLoop(gen, newScope) }

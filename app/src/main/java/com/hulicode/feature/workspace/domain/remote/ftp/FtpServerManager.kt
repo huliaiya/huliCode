@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.domain.remote.ftp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -60,7 +62,7 @@ class FtpServerManager @Inject constructor(
         val AUTO_START_KEY = booleanPreferencesKey("auto_start")
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private var ftpServer: FtpServer? = null
 
     private val _isRunning = MutableStateFlow(false)

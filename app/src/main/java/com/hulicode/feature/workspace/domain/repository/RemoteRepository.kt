@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.domain.repository
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import androidx.room.withTransaction
 import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.security.KeystoreCipher
@@ -118,7 +120,7 @@ class RemoteRepository @Inject constructor(
     private val mountStates = MutableStateFlow<Map<String, SyncConnectionState>>(emptyMap())
     private val stateJobs = ConcurrentHashMap<String, Job>()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     /** 每个挂载的自动连接重试协程，切换工作区/手动断开时取消。 */
     private val autoConnectJobs = ConcurrentHashMap<String, Job>()
 

@@ -1,5 +1,7 @@
 package com.hulicode.feature.groupchat.presentation
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.run.RunKeepalive
@@ -51,7 +53,7 @@ class GroupChatRunManager @Inject constructor(
     private val runKeepalive: RunKeepalive,
     @param:ApplicationContext private val context: Context
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
 
     /**
      * 群聊轮次与普通会话共用运行保活（前台服务 + 唤醒锁，引用计数）：

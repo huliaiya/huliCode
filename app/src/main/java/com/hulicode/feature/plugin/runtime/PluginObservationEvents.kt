@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.execution.domain.BackendExecutionContext
 import com.hulicode.feature.agent.domain.session.ChatObservationEvents
 import com.hulicode.feature.plugin.domain.PluginHookEvents
@@ -29,7 +31,7 @@ class PluginObservationEvents internal constructor(private val currentWorkspaceR
 
     internal data class PageEvent(val name: String, val payload: JsonObject, val workspaceRef: WorkspaceRef?)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val events = MutableSharedFlow<Event>(extraBufferCapacity = BUFFER_SIZE, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val pageEvents = MutableSharedFlow<PageEvent>(extraBufferCapacity = BUFFER_SIZE, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val dirtySessions = LinkedHashSet<Pair<String, WorkspaceRef>>()

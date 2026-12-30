@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.subagent
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.workspace.watch.FileChange
 import com.hulicode.feature.workspace.watch.FileChangeHub
@@ -50,7 +52,7 @@ class AgentDefinitionConfigRepository @Inject constructor(
 
     // ── 外部变更监听：容器内/手工直接增删改子代理目录或 agents.json 后，数秒内通知 UI 刷新 ──
 
-    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /**
      * 子代理目录或配置文件被外部修改时广播一次。订阅驱动：只在有订阅者（设置页）期间才由

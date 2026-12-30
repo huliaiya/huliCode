@@ -1,5 +1,7 @@
 package com.hulicode.feature.editor.domain.lsp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.InputStream
@@ -57,7 +59,7 @@ class LspClient private constructor(
     private val ioDispatcher: CoroutineDispatcher
 ) {
 
-    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher + AppCoroutineExceptionHandler())
     private val input: InputStream = BufferedInputStream(process.inputStream)
     private val output: OutputStream = BufferedOutputStream(process.outputStream)
     private val frameReader = LspFrameReader(input)

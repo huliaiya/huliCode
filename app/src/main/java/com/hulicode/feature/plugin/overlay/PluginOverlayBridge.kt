@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.overlay
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
@@ -40,7 +42,7 @@ internal class PluginOverlayBridge(
     private val onPageMessage: (JsonElement) -> Unit,
     private val onClose: () -> Unit
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + AppCoroutineExceptionHandler())
     private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile

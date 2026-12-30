@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import com.hulicode.core.util.FileLogger
@@ -157,7 +159,7 @@ class PluginBinaryChannel(
         var expiry: Job? = null
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val connectMutex = Mutex()
     private val streamIdCounter = AtomicInteger(1)
     private val closed = AtomicBoolean(false)

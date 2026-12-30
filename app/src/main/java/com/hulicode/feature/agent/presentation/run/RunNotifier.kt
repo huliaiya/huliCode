@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.presentation.run
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -64,7 +66,7 @@ class RunNotifier @Inject constructor(
     private val agentPushNotifier: AgentPushNotifier,
     private val visibleSessionTracker: VisibleSessionTracker
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
 
     private data class ApprovalEntry(
         val sessionId: String,

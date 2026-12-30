@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.plugin.domain.PluginHostPaths
 import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.execution.domain.ContainerNotInitializedException
@@ -157,7 +159,7 @@ class PluginTerminalRunner @Inject constructor(
     private val startLock = Any()
     private var pendingStarts = 0
     private val pendingByPlugin = mutableMapOf<String, Int>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /** 新建插件命令标签；命令结束后标签保留为已结束，由插件调用 [close]。 */
     suspend fun start(pluginId: String, command: String, title: String?): String {

@@ -1,5 +1,7 @@
 package com.hulicode.feature.credentials.presentation.notification
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.app.ActivityManager
 import android.app.PendingIntent
 import android.content.Context
@@ -120,7 +122,7 @@ class CredentialApprovalNotificationManager @Inject constructor(
         val canAllow: Boolean
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
     private val renderMutex = Mutex()
     /** 已发出的通知：key -> 通知 ID，请求消失时逐条撤销。 */
     private val posted = mutableMapOf<String, Int>()

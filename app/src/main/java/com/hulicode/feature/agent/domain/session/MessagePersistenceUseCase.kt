@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.session
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER
@@ -382,7 +384,7 @@ class MessagePersistenceUseCase @Inject constructor(
         val messages: List<AgentMessage>
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + AppCoroutineExceptionHandler())
 
     /**
      * 已分配但可能尚未落库的工具消息 ID（防止同进程内快速重复分配撞号）。

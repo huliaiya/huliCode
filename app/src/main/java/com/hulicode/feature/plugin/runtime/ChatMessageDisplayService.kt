@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.agent.domain.model.ChatDisplayText
 import com.hulicode.feature.agent.domain.session.ChatDisplayPort
 import com.hulicode.feature.plugin.data.PluginChatDisplayGrant
@@ -49,7 +51,7 @@ class ChatMessageDisplayService internal constructor(
         dispatcher = dispatcher,
         permissionRepository = permissionRepository,
         pluginManager = pluginManager,
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     )
 
     private val lock = Any()

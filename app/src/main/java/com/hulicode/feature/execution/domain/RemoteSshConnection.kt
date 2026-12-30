@@ -1,4 +1,6 @@
 package com.hulicode.feature.execution.domain
+
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.net.applyTcpKeepAlive
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.shellQuote
@@ -272,7 +274,7 @@ class RemoteSshConnection @Inject constructor(
     private val sftpAll = mutableSetOf<SftpChannel>()
     private val sftpWaiters = ArrayDeque<CompletableDeferred<SftpChannel?>>()
     private var sftpCreating = 0
-    private val sftpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sftpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private var sftpSweeper: Job? = null
 
     /** 通道上限，来自 [SshTuning]；启动时订阅一次。 */

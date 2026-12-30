@@ -1,5 +1,7 @@
 package com.hulicode.feature.credentials.di
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.tool.credential.CredentialToolPort
@@ -49,7 +51,7 @@ class RepositoryCredentialToolPort @Inject constructor(
         // 凭据被重命名/删除/备份还原后，按最新值刷新已批准注入的环境文件；
         // secret 被修改则注入自动撤销（新明文不自动进绑定目录），需重新 use 批准；
         // env 文件已被 source 自删时 refresh 不复活明文。use 时始终读仓储最新值。
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler()).launch {
             repository.getAll().collect { all ->
                 latestCredentials = all
                 runCatching { envManager.refresh(all) }

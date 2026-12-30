@@ -1,4 +1,6 @@
 package com.hulicode.feature.execution.domain
+
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,7 +29,7 @@ class ExecutionModeHolder private constructor(
     /** 兼容纯单元测试无参构造。 */
     constructor() : this(null, MutableStateFlow(ExecutionMode.LOCAL_PROOT))
 
-    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined + AppCoroutineExceptionHandler())
 
     val mode: StateFlow<ExecutionMode> = _mode.asStateFlow()
 

@@ -1,5 +1,7 @@
 package com.hulicode.feature.terminal.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.execution.domain.BackendExecutionContext
 import com.hulicode.feature.execution.domain.BackendExecutionBinding
 import com.hulicode.feature.execution.domain.ExecutionBackend
@@ -40,7 +42,7 @@ class DelegatingTerminalSessionProvider internal constructor(
         @Suppress("UNUSED_PARAMETER") local: TerminalSessionManager
     ) : this(
         executionBackendRegistry::currentBackend,
-        CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler()),
         executionBackendRegistry::find,
         executionBackendRegistry::isWorkspaceCurrent
     )

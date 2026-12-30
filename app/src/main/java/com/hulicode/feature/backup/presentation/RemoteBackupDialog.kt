@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,7 +54,7 @@ fun RemoteBackupDialog(
                 )
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
-                    items(items, key = { it.name }) { item ->
+                    itemsIndexed(items, key = { index, item -> "${item.name}-${item.size}-${item.lastModified}-$index" }) { _, item ->
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.sm),
                             verticalAlignment = Alignment.CenterVertically

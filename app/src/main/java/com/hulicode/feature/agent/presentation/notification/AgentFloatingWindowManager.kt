@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.presentation.notification
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
@@ -63,7 +65,7 @@ class AgentFloatingWindowManager @Inject constructor(
         val runningCount: Int = 1
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + AppCoroutineExceptionHandler())
     private val content = MutableStateFlow<FloatingContent?>(null)
     private val foreground = MutableStateFlow(true)
     private var settings = FloatingWindowSettings()

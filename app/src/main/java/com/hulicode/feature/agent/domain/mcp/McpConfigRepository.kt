@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.security.TrustFileHmac
@@ -105,7 +107,7 @@ class McpConfigRepository @Inject constructor(
 
     // ── 外部修改监听：容器内/手工直接编辑配置文件后，刷新缓存并广播给 McpManager 重连 ──
 
-    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /**
      * 配置被外部修改（内容与缓存不一致）时广播一次。订阅驱动：只在有订阅者（McpManager）期间

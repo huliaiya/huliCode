@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.tool.file
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
@@ -43,7 +45,7 @@ class SendFileTool @Inject constructor(
      * 读取、且为非挂起属性，故用 [cachedMaxFileSizeMb] 缓存最近一次设置值；实际校验以 [execute] 内挂起
      * 读取的权威值为准。
      */
-    private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
 
     @Volatile
     private var cachedMaxFileSizeMb = DEFAULT_MAX_FILE_SIZE_MB

@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.presentation.input
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.feature.agent.domain.model.AgentAttachment
@@ -105,7 +107,7 @@ class ChatDraftStore @Inject constructor(
     // 落盘防抖 + 后台加密：以前每敲一字就在主线程同步 Keystore 加密并写 prefs，
     // 语音输入连续上屏时主线程被反复占用，IME composing 更新被拖住甚至打断。
     // 内存流立即更新（界面不受影响），磁盘只写停顿后的最新一份。
-    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private var persistJob: Job? = null
 
     // 防抖落盘竞态：旧任务过了 delay、正在加密时用户清空草稿，

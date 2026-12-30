@@ -99,7 +99,7 @@ internal fun computeTurnChangedFiles(
             if (message.role != MessageRole.TOOL || message.isError) continue
             val toolName = message.toolName?.trim().orEmpty()
             val keys = WRITE_TOOL_PATH_KEYS[toolName.lowercase()] ?: continue
-            val path = extractToolPathArg(message.toolArgs, keys) ?: continue
+            val path = extractToolPathArgCached(message.id, message.toolArgs, keys) ?: continue
             byPath.remove(path)
             byPath[path] = TurnChangedFile(path = path, toolName = toolName)
         }
@@ -120,6 +120,26 @@ internal fun computeTurnChangedFiles(
  * 可能被截断成残缺 JSON；解析失败时用正则兜底捞 `"path": "..."`，
  * 路径通常在参数前部，捞不到就放弃这一行（不猜）。
  */
+/**
+ * toolArgs 路径解析缓存：停止时 isBusy 翻转与结算落库会连触发两遍全量
+ * meta 重算，此前每遍对全部历史 write 工具的 toolArgs（单条上限 4 万字符）
+ * 在主线程完整 JSON 解析、失败再正则兜底，长会话停止即 ANR/OOM。
+ * toolArgs 落库后基本不变，按 messageId + 长度缓存；同 id 改写时长度
+ * 变化自然失效。进程级有界，超限整表清空（重算一遍即可，不做 LRU 复杂度）。
+ */
+// ConcurrentHashMap 不允许 null 值：解析失败以空串哨兵缓存（合法路径非空）。
+private val toolPathArgCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+private fun extractToolPathArgCached(messageId: String, argsJson: String?, keys: List<String>): String? {
+    if (argsJson.isNullOrBlank()) return null
+    val cacheKey = messageId + "#" + argsJson.length + "#" + keys.firstOrNull().orEmpty()
+    toolPathArgCache[cacheKey]?.let { return it.takeIf { path -> path.isNotEmpty() } }
+    val parsed = extractToolPathArg(argsJson, keys)
+    if (toolPathArgCache.size > 512) toolPathArgCache.clear()
+    toolPathArgCache[cacheKey] = parsed.orEmpty()
+    return parsed
+}
+
 private fun extractToolPathArg(argsJson: String?, keys: List<String>): String? {
     if (argsJson.isNullOrBlank()) return null
     val parsed = runCatching {

@@ -1,5 +1,7 @@
 package com.hulicode.feature.editor.data.lsp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import android.os.Build
 import com.hulicode.R
@@ -83,7 +85,7 @@ class LspLocalRuntime @Inject constructor(
         const val KILL_GRACE_MS = 1_500L
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val lifecycleMutex = Mutex()
     private val activeProcesses: MutableSet<Process> = ConcurrentHashMap.newKeySet<Process>()
 

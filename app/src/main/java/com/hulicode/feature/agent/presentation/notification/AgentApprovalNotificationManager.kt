@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.presentation.notification
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -205,7 +207,7 @@ class AgentApprovalNotificationManager @Inject constructor(
         private const val DISMISS_REPOST_DELAY_MS = 90_000L
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
     private val approvals = MutableStateFlow<List<PendingApproval>>(emptyList())
     private val renderMutex = Mutex()
     /** 已成功弹窗提醒过的审批键；对应通知撤销后移除，重新出现时再次提醒。 */

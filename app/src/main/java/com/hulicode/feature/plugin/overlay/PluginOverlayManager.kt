@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.overlay
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
@@ -64,7 +66,7 @@ class PluginOverlayManager @Inject constructor(
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val windows = ConcurrentHashMap<String, PluginOverlayWindow>()
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + AppCoroutineExceptionHandler())
     private val createMutex = Mutex()
 
     /** 禁止截屏录屏（默认开启）：新浮层按当前值建窗，已开浮层开关变化时即时增删 FLAG_SECURE。 */

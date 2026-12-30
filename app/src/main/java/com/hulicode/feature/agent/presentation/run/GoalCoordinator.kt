@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.presentation.run
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.GoalStatus
@@ -11,6 +12,7 @@ import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.execution.domain.BackendExecutionContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -49,13 +51,29 @@ internal class GoalCoordinator(
     private val goalProRetryLock = Any()
     private val goalBudgetWarned = ConcurrentHashMap.newKeySet<String>()
 
+    /**
+     * 目标入口的游离 launch 兜底：暂停按钮走这里，查库/落库抛错此前无人接，
+     * 直接变未捕获异常闪退。取消原样上抛，其余记日志。
+     */
+    private fun launchGuarded(name: String, sessionId: String, block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w("AgentRunManager", "目标$name 失败: sid=$sessionId", e)
+            }
+        }
+    }
+
     /** /goal：管理指定会话的持续目标。 */
     fun setSessionGoal(sessionId: String, rawArgs: String) {
-        scope.launch {
+        launchGuarded("设置", sessionId) {
             val runContext = resolveRunContext(sessionId)
             if (runContext == null) {
                 rejectRun(sessionId)
-                return@launch
+                return@launchGuarded
             }
             var followUp: (() -> Unit)? = null
             withContext(BackendExecutionContext.bind(runContext.backend, runContext.workspace)) {
@@ -68,11 +86,11 @@ internal class GoalCoordinator(
     }
 
     fun setGoalPaused(sessionId: String, paused: Boolean) {
-        scope.launch {
+        launchGuarded(if (paused) "暂停" else "恢复", sessionId) {
             val runContext = resolveRunContext(sessionId)
             if (runContext == null) {
                 rejectRun(sessionId)
-                return@launch
+                return@launchGuarded
             }
             withContext(BackendExecutionContext.bind(runContext.backend, runContext.workspace)) {
                 if (paused) {
@@ -89,11 +107,11 @@ internal class GoalCoordinator(
     }
 
     fun clearGoal(sessionId: String) {
-        scope.launch {
+        launchGuarded("清除", sessionId) {
             val runContext = resolveRunContext(sessionId)
             if (runContext == null) {
                 rejectRun(sessionId)
-                return@launch
+                return@launchGuarded
             }
             withContext(BackendExecutionContext.bind(runContext.backend, runContext.workspace)) {
                 clearGoalInternal(sessionId)

@@ -1,5 +1,7 @@
 package com.hulicode.feature.terminal.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -118,7 +120,7 @@ class RemoteTerminalSessionManager @Inject constructor(
     private val outputChannels = ConcurrentHashMap<String, Channel<ByteArray>>()
 
     // 后台命令退出兜底监控（见 monitorBackgroundExit），随单例生命周期常驻。
-    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     fun activeTab(ref: WorkspaceRef?): TerminalTab? {
         val key = ref?.stableKey ?: return null

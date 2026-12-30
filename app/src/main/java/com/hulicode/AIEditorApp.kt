@@ -1,5 +1,7 @@
 package com.hulicode
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -413,7 +415,7 @@ class AIEditorApp : Application(), Configuration.Provider {
     lateinit var imBridgeManager: com.hulicode.feature.imbridge.runtime.ImBridgeManager
 
     /** 长驻作用域：持续把持久化的日志等级同步到 FileLogger。 */
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val sshKeepaliveLock = Any()
     @Volatile
     private var sshKeepaliveHeld = false

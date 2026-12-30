@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.domain.remote
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.GitIgnoreMatcher
 import com.hulicode.feature.workspace.domain.model.SyncConnectionState
@@ -149,7 +151,7 @@ class SyncEngine(
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val retryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     /** 相对挂载根路径 → 上次成功同步的指纹；用于跳过未变文件。 */

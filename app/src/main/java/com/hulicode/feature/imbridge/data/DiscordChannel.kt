@@ -1,5 +1,7 @@
 package com.hulicode.feature.imbridge.data
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.imbridge.domain.AttachmentKind
 import com.hulicode.feature.imbridge.domain.InboundAttachment
 import com.hulicode.feature.imbridge.domain.IncomingMessage
@@ -50,7 +52,7 @@ class DiscordChannel(
     fun start() {
         if (running) return
         running = true
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
         scope?.launch {
             var backoff = 1_000L
             while (running && scope?.isActive == true) {

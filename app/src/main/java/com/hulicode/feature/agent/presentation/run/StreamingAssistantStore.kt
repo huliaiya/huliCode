@@ -51,8 +51,11 @@ internal class StreamingAssistantStore(
         messageId: String,
         transform: (StreamingAssistantMessage) -> StreamingAssistantMessage
     ) = synchronized(lock) {
-        val current = _messages.value[sessionId]?.takeIf { it.messageId == messageId }
-            ?: StreamingAssistantMessage(sessionId, messageId)
+        // settled（停止结算/定稿）后迟到 delta 不得覆盖：覆盖后 markPersisted
+        // 全等校验永远失败、ack 永久卡死，大文本尾巴长期驻留。
+        val existing = _messages.value[sessionId]?.takeIf { it.messageId == messageId }
+        if (existing?.settled == true) return@synchronized
+        val current = existing ?: StreamingAssistantMessage(sessionId, messageId)
         val updated = transform(current)
         if (updated == current) return@synchronized
         _messages.value = trimLocked(_messages.value + (sessionId to updated))
@@ -65,6 +68,7 @@ internal class StreamingAssistantStore(
     ) = synchronized(lock) {
         val current = _messages.value[sessionId]?.takeIf { it.messageId == messageId }
             ?: return@synchronized
+        if (current.settled) return@synchronized
         val updated = transform(current)
         if (updated == current) return@synchronized
         _messages.value = trimLocked(_messages.value + (sessionId to updated))
@@ -76,6 +80,9 @@ internal class StreamingAssistantStore(
         content: String,
         reasoning: String
     ) = synchronized(lock) {
+        // 内容全等校验保留：收集器落库的原文不能把同 id 的停止结算版误标
+        // persisted（尾巴会先于结算版落库被撤）。settled 后 update 已被
+        // 守卫冻结，结算版内容不会再被迟到 delta 改掉，全等校验可达。
         val current = _messages.value[sessionId]?.takeIf {
             it.messageId == messageId && it.content == content && it.reasoning == reasoning && !it.persisted
         } ?: return@synchronized
@@ -97,7 +104,9 @@ internal class StreamingAssistantStore(
         hasRunningTools: Boolean
     ): StreamingAssistantMessage? = synchronized(lock) {
         val current = _messages.value[sessionId] ?: return@synchronized null
-        if (current.settled) return@synchronized null
+        // 已定稿但未落库时点停止：返回快照供停止路径落库，不能返回 null
+        // 让收集器被取消后尾巴永久卡死；已落库则无需再结算。
+        if (current.settled) return@synchronized current.takeIf { !it.persisted }
         if (hasRunningTools || (current.content.isEmpty() && current.reasoning.isEmpty())) {
             _messages.value = _messages.value - sessionId
             return@synchronized null

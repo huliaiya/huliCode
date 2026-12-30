@@ -1,4 +1,6 @@
 package com.hulicode.feature.execution.domain
+
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.util.FileLogger
 import java.net.BindException
 import java.net.InetAddress
@@ -63,7 +65,7 @@ class PortForwardManager @Inject constructor(
 
     private val mutex = Mutex()
     private val tunnels = LinkedHashMap<String, Tunnel>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     @Volatile
     private var tunnelClient: SSHClient? = null

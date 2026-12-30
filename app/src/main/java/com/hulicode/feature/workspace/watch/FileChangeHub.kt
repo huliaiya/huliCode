@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.watch
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.os.FileObserver
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.BackendExecutionBinding
@@ -143,7 +145,7 @@ class FileChangeHub internal constructor(
     }
 
     /** FileObserver 必须绑定有 Looper 的线程创建与 startWatching，故观察器起停统一走主线程。 */
-    private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher + AppCoroutineExceptionHandler())
 
     /** 宿主目录路径 → 该目录的观察器（多个订阅共享同一个）。 */
     private val dirWatches = ConcurrentHashMap<String, DirWatch>()

@@ -1,5 +1,7 @@
 package com.hulicode.feature.execution.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.overlay.AppForegroundMonitor
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +62,7 @@ class RemoteSystemStatsMonitor @Inject constructor(
     private val sshTuning: SshTuning,
     private val foreground: AppForegroundMonitor
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     private val _stats = MutableStateFlow<RemoteSystemStats?>(null)
 

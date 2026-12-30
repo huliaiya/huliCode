@@ -1,5 +1,7 @@
 package com.hulicode.feature.editor.domain.lsp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.editor.data.lsp.LspRuntimeException
@@ -51,7 +53,7 @@ internal class LspDocumentSessionImpl(
 
     private data class Snapshot(val text: String, val revision: Long, val textRevision: Long)
 
-    private val scope = CoroutineScope(SupervisorJob() + context.dispatcher)
+    private val scope = CoroutineScope(SupervisorJob() + context.dispatcher + AppCoroutineExceptionHandler())
     private val lifecycle = Mutex()
     private val syncMutex = Mutex()
     private val snapshotLock = Any()

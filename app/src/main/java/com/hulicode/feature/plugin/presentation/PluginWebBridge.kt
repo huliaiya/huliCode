@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.presentation
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -92,7 +94,7 @@ class PluginWebBridge(
     @Volatile private var pageContext: () -> PluginEntryContext = { PluginEntryContext() },
     @Volatile private var lastPageContext: PluginEntryContext? = null
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val mainHandler = Handler(Looper.getMainLooper())
     private val installation = pluginManager.plugins.value.firstOrNull { it.id == page.pluginId }?.record
     internal val isActive: Boolean get() = isAuthorized()

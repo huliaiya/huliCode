@@ -50,6 +50,8 @@ internal class CompactionRunner(
                     is AgentEvent.CompactionFailed -> {
                         failed = true
                         stream.onCompactionFailed(sessionId, event.reason)
+                        // 落库再抛错会逃逸到只认取消的压缩 job 闪退，隔离之。
+                        runCatching {
                         messagePersistenceUseCase.persist(
                             sessionId = sessionId,
                             role = MessageRole.TOOL,
@@ -57,6 +59,10 @@ internal class CompactionRunner(
                             toolName = COMPACTION_FAILURE_TOOL_NAME,
                             isError = true
                         )
+                        }.onFailure {
+                            if (it is CancellationException) throw it
+                            FileLogger.w(TAG, "压缩失败提示落库失败: session=$sessionId", it)
+                        }
                     }
                     else -> {}
                 }
@@ -72,13 +78,20 @@ internal class CompactionRunner(
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "手动压缩失败: session=$sessionId", e)
-            messagePersistenceUseCase.persist(
-                sessionId = sessionId,
-                role = MessageRole.ASSISTANT,
-                content = context.getString(R.string.agent_compaction_failed, e.message)
-            )
+            // catch 体内落库未隔离时二次抛错直接逃逸 launch 闪退。
+            runCatching {
+                messagePersistenceUseCase.persist(
+                    sessionId = sessionId,
+                    role = MessageRole.ASSISTANT,
+                    content = context.getString(R.string.agent_compaction_failed, e.message)
+                )
+            }.onFailure {
+                if (it is CancellationException) throw it
+                FileLogger.w(TAG, "压缩失败提示落库失败: session=$sessionId", it)
+            }
         } finally {
-            stream.setCompacting(sessionId, false)
+            runCatching { stream.setCompacting(sessionId, false) }
+                .onFailure { FileLogger.w(TAG, "压缩状态重置失败: session=$sessionId", it) }
         }
     }
 

@@ -1,5 +1,7 @@
 package com.hulicode.feature.terminal.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.BackendExecutionContext
@@ -105,7 +107,7 @@ class TerminalSessionManager @Inject constructor(
     /** 每个标签的原始输出有界队列，由 [tabOutput] 暴露给日志消费端。 */
     private val outputChannels = ConcurrentHashMap<String, Channel<ByteArray>>()
 
-    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /**
      * 后台命令仍在运行的标签 id 集合，与 runState 分开跟踪：

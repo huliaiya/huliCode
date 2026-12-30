@@ -182,7 +182,13 @@ data class PreparedThemePack(val pluginId: String, val themeId: String, val revi
 }
 
 internal val themePackColorPattern = Regex("^#[0-9a-fA-F]{6}$")
-internal fun themePackArgb(value: String): Int = (0xFF000000L or value.substring(1).toLong(16)).toInt()
+internal fun themePackArgb(value: String): Int {
+    // 存量/导入的非法色值（非 #RRGGBB）回落不透明黑，绝不在 Flow 收集时抛
+    // NumberFormatException 把整个界面带崩；格式硬校验仍在导入路径拒绝。
+    val hex = value.removePrefix("#")
+    val rgb = hex.takeIf { it.length == 6 }?.toLongOrNull(16) ?: return 0xFF000000.toInt()
+    return (0xFF000000L or rgb).toInt()
+}
 internal fun themePackColor(value: String): Color = Color(themePackArgb(value))
 
 object ThemePackAssetReader {

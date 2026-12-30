@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.tool.browser
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -163,7 +165,7 @@ class BrowserManager @Inject constructor(
             )
         }
         workspace.registerTabCleanup { withContext(Dispatchers.Main.immediate) { clearWorkspaceTabs() } }
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + AppCoroutineExceptionHandler()).launch {
             workspace.token.collect {
                 renderedToken = workspace.token.value
                 if (tabs.isEmpty() && (containerView != null || (needsBlankTab && hiddenHost != null))) {

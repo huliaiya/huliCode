@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.permission
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.core.security.HostPrivateDir
 import com.hulicode.core.security.TrustFileHmac
@@ -123,7 +125,7 @@ class PermissionRulesRepository @Inject constructor(
 
     // ── 外部修改监听：容器内/手工直接编辑 permissions.json 后刷新缓存，UI 与评估即时生效 ──
 
-    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val watchStarted = AtomicBoolean(false)
 
     /**

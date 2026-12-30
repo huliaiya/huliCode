@@ -5,6 +5,7 @@ import android.os.PowerManager
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +27,11 @@ import javax.inject.Singleton
 class RunKeepalive @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
+            FileLogger.e(TAG, "保活看门狗异常（已隔离，不闪退）", e)
+        }
+    )
 
     private val wakeLock by lazy {
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
@@ -50,7 +55,10 @@ class RunKeepalive @Inject constructor(
             // 把新一轮的 owner 摘掉（服务停了而计数为 1）；同锁串行化后
             // start/stop 顺序与计数变化一致，generation 再兜底 intent 乱序，
             // 服务侧忽略过期 generation 的启停。
-            TerminalKeepaliveService.startSession(context, OWNER, gen)
+            // startSession 抛错（后台启动前台服务被拒等）不能逃逸到调用方
+            // （含停止收尾的 invokeOnCompletion）变未捕获异常闪退。
+            runCatching { TerminalKeepaliveService.startSession(context, OWNER, gen) }
+                .onFailure { FileLogger.e(TAG, "保活登记失败", it) }
             startWatchdogLocked(gen)
         }
     }
@@ -67,7 +75,8 @@ class RunKeepalive @Inject constructor(
                 runCatching { wakeLock.release() }
                     .onFailure { FileLogger.e(TAG, "release wakeLock failed", it) }
             }
-            TerminalKeepaliveService.stopSession(context, OWNER, gen)
+            runCatching { TerminalKeepaliveService.stopSession(context, OWNER, gen) }
+                .onFailure { FileLogger.e(TAG, "保活摘除失败", it) }
         }
     }
 
@@ -100,7 +109,9 @@ class RunKeepalive @Inject constructor(
                     // agent-run owner 已不在登记表，只查 isRunning 补不回来，
                     // 等其它 owner 结束服务停掉，运行出现保活空档被冻结。
                     // 重登记同时让服务 ensureForeground 续期其 WakeLock/WiFiLock。
-                    val delivered = TerminalKeepaliveService.startSession(context, OWNER, gen)
+                    val delivered = runCatching {
+                        TerminalKeepaliveService.startSession(context, OWNER, gen)
+                    }.onFailure { FileLogger.e(TAG, "保活重登记失败", it) }.getOrDefault(false)
                     if (!delivered) {
                         FileLogger.w(TAG, "保活登记投递失败（后台启动被拒/划掉抑制），下周期重试")
                     }

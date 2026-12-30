@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.plugin.domain.PluginCapability
 import com.hulicode.feature.plugin.domain.hasCapability
 import com.hulicode.core.util.FileLogger
@@ -50,7 +52,7 @@ internal class HookDispatchEngine(
     private val pluginManager: PluginManager,
     private val runtime: PluginRuntimeManager
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /** 热路径共享的 hook 并发额度：观察型事件再多，同时执行的运行时 RPC 也不超过这个数。 */
     private val invokeSlots = Semaphore(MAX_CONCURRENT_HOOKS)

@@ -356,7 +356,8 @@ class PluginIndexClient @Inject constructor(
                 ?.let { it.first }
         } ?: throw NoMatchingReleaseException("未找到插件资产: ${expectedName ?: "${plugin.id}_*.zip"}")
         val asset = matched.second
-        val version = expectedName?.let { plugin.version!! } ?: assetVersion(plugin.id, asset.name)!!
+        val version = (if (expectedName != null) plugin.version else assetVersion(plugin.id, asset.name))
+            ?: throw PluginIndexException("插件索引缺少版本号，拒绝安装: ${plugin.id}")
         // 索引钉扎与 GitHub 资产 digest 先互校：不一致说明索引或仓库有一方被改，直接拒绝，
         // 不必等下载完才发现。两者都缺失时 download 仍会 fail-closed。
         val assetDigest = normalizeSha256Digest(asset.digest)

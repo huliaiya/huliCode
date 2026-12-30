@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
@@ -71,7 +73,7 @@ class StdioTransport(
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val startMutex = Mutex()
     private val idCounter = AtomicLong(0)
 

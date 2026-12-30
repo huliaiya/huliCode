@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.mcp
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.net.GitHubTokenLookup
 import com.hulicode.core.net.isPrivateOrLoopbackHost
 import com.hulicode.core.util.FileLogger
@@ -76,7 +78,7 @@ class McpManager @Inject constructor(
         const val TAG = "McpManager"
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val reloadMutex = Mutex()
 
     /**

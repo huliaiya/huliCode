@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.presentation.notification
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -76,7 +78,7 @@ class AgentLiveNotificationManager @Inject constructor(
         const val ENDING_CANCEL_DELAY_MS = 2_000L
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
     private val sessions = MutableStateFlow<List<RunningSession>>(emptyList())
     private val renderMutex = Mutex()
     /** 上一次是否已上岛（决定 vivo extras 用创建还是更新、结束时要不要发结束操作）。息屏广播线程也要读，故 volatile。 */

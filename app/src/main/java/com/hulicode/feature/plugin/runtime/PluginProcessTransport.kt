@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.execution.domain.LinuxContainerEngine
@@ -67,7 +69,7 @@ class PluginProcessTransport(
     private val onBinaryRequest: (suspend (BinaryIncomingRequest) -> BinaryResult)? = null,
     private val onBinaryEvent: ((method: String, meta: JsonObject, payload: ByteArray) -> Unit)? = null
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val startMutex = Mutex()
     private val writeMutex = Mutex()
     private val ipcMutex = Mutex()

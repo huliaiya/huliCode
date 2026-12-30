@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.watch
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.workspace.FileAccessProvider
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
@@ -44,7 +46,7 @@ class RemoteFileWatchHub internal constructor(
     @Inject
     constructor(fileAccess: FileAccessProvider) : this(fileAccess, Dispatchers.IO, POLL_INTERVAL_MS)
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher + AppCoroutineExceptionHandler())
     private val watches = ConcurrentHashMap<Key, Watch>()
 
     /** 订阅一个远端根；首次订阅触发一次扫描，返回的流只包含变化与截断信号。 */

@@ -1,4 +1,6 @@
 package com.hulicode.feature.execution.domain
+
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.BoundedLineReader
 import com.hulicode.core.util.FileLogger
@@ -120,7 +122,7 @@ class LinuxContainerEngine @Inject constructor(
      * 容器初始化的独立协程作用域：不随任何页面/调用方取消而中断，
      * 保证退出终端页后初始化仍在后台继续，下次进入可复用或等待其完成。
      */
-    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /** 当前在途的初始化 job 及其所属 profile id（受 [initMutex] 保护）；仅同一 profile 才复用。 */
     private val initJobs = mutableMapOf<String, Job>()

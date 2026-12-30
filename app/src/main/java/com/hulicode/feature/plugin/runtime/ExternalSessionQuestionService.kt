@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.agent.domain.tool.question.QuestionItem
 import com.hulicode.feature.agent.domain.tool.question.QuestionOption
 import com.hulicode.feature.agent.domain.tool.question.SingleAnswer
@@ -113,7 +115,7 @@ class ExternalSessionQuestionService @Inject constructor(
     private val _pendingQuestions = MutableStateFlow<List<PendingExternalQuestion>>(emptyList())
     val pendingQuestions: StateFlow<List<PendingExternalQuestion>> = _pendingQuestions.asStateFlow()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler())
 
     init {
         // 会话集合或插件代际变化时主动撤销，不依赖上层每个删除/停用路径都记得回调。

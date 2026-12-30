@@ -1,5 +1,7 @@
 package com.hulicode.feature.workspace.data.repository
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import android.net.Uri
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -114,7 +116,7 @@ class WorkspaceRepositoryImpl internal constructor(
         chatSessionRepository = chatSessionRepository,
         generalSettingsRepository = generalSettingsRepository,
         credentialInjectSettings = credentialInjectSettings,
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     )
 
     private val localAccess = LocalWorkspaceAccess(context) { readExternalWorkspaces() }

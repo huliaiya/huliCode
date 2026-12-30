@@ -1,5 +1,7 @@
 package com.hulicode.feature.credentials.data
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
@@ -111,7 +113,7 @@ class CredentialRequestBridge @Inject constructor(
 
     private val seen = LinkedHashSetWithCap(SEEN_CAP)
     private val seenMutex = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /** 待弹窗队列与各自的超时任务；只在 [queueMutex] 内访问。 */
     private val queueMutex = Mutex()

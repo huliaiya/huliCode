@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -77,7 +79,7 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
     private val mutex = Mutex()
     private val handles = HashMap<String, Handle>()
     private val runs = HashMap<String, RunState>()
-    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /**
      * 把本轮选中的内容复制到私有暂存目录并登记句柄。

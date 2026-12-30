@@ -1,5 +1,7 @@
 package com.hulicode.feature.imbridge.data
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.feature.imbridge.domain.AttachmentKind
 import com.hulicode.feature.imbridge.domain.ChannelKind
 import com.hulicode.feature.imbridge.domain.InboundAttachment
@@ -177,7 +179,7 @@ class WeixinChannel(
         if (running) return
         running = true
         onStatus("connecting", null)
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
         scope?.launch { runLoop() }
     }
 

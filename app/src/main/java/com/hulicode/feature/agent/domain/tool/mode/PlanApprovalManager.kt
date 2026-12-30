@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.domain.tool.mode
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
@@ -44,7 +46,7 @@ class PlanApprovalManager @Inject constructor(
 
     // 回滚协程所在 Scope 必须带 SupervisorJob：否则某个回滚失败会让整个 Scope 永久取消，
     // 之后所有「拒绝计划后回滚到 PLAN」静默失效。
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
 
     /** 挂起等待用户在计划审查面板中的决策。 */
     suspend fun awaitApproval(

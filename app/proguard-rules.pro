@@ -153,3 +153,8 @@
 -keep,allowshrinking class io.github.muntashirakon.adb.** { *; }
 -keep,allowshrinking class org.conscrypt.** { *; }
 -dontwarn org.conscrypt.**
+
+# ---- 全局协程异常处理器（ServiceLoader 按类名装载，类名与无参构造不可混淆）----
+-keep class com.hulicode.core.util.AppCoroutineExceptionHandler {
+    public <init>();
+}

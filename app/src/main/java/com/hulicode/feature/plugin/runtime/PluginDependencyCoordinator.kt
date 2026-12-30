@@ -1,5 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -34,7 +36,7 @@ class PluginDependencyCoordinator @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val manager: PluginManager
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
     private val _states = MutableStateFlow<Map<String, PluginDependencyUiState>>(emptyMap())
     val states: StateFlow<Map<String, PluginDependencyUiState>> = _states.asStateFlow()
 

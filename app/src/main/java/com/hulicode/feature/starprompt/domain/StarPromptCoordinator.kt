@@ -1,5 +1,7 @@
 package com.hulicode.feature.starprompt.domain
 
+import com.hulicode.core.util.AppCoroutineExceptionHandler
+
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -112,7 +114,7 @@ class StarPromptCoordinator internal constructor(
             planApprovalManager = planApprovalManager
         ),
         isForegroundFlow = observeProcessForeground(),
-        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler()),
         elapsedRealtimeMs = { SystemClock.elapsedRealtime() },
         wallClockMs = { System.currentTimeMillis() }
     )
