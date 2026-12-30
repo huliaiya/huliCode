@@ -20,6 +20,12 @@ class DataMigrationInitStep(private val appScope: CoroutineScope) : AppInitStep 
             app.fileCredentialRepository.purgeDerivedFile()
         }
         // 启动即把旧的两处 GitHub 镜像设置合并为偏好设置里的唯一配置，并在自动模式下测速选最快节点。
+        // 启动即清理账号体系删除后的孤儿存储（旧账号 PII/头像/排程的
+        // SharedPreferences/DataStore 文件与 general_prefs 孤儿键，幂等）。
+        appScope.launch {
+            LegacyAccountOrphanCleanup.purge(app)
+            app.generalSettingsRepository.purgeLegacyAccountKeys()
+        }
         appScope.launch {
             app.githubMirrorSettingsRepository.migrateLegacyIfNeeded()
             app.githubMirrorSettingsRepository.refreshAutoMirrorOnStartup()

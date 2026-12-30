@@ -211,7 +211,14 @@ fun AIProviderConfig.sanitized(): AIProviderConfig {
                 apiKeys = emptyList(),
                 customHeaders = stripAuthHeaders(cleaned.customHeaders),
                 scriptParams = emptyMap(),
-                dashboardScriptPath = ""
+                dashboardScriptPath = "",
+                // 免费/legacy 条目清代理整组：代理账号密码可能就是旧账号凭据，
+                // 主机/端口残留也会让免费请求绕道旧代理。
+                proxyEnabled = false,
+                proxyHost = "",
+                proxyPort = 0,
+                proxyUsername = "",
+                proxyPassword = ""
             )
         } else {
             cleaned
@@ -232,6 +239,11 @@ fun AIProviderConfig.sanitized(): AIProviderConfig {
         dashboardScriptPath = "",
         customHeaders = stripAuthHeaders(cleaned.customHeaders),
         scriptParams = emptyMap(),
+        proxyEnabled = false,
+        proxyHost = "",
+        proxyPort = 0,
+        proxyUsername = "",
+        proxyPassword = "",
         vendorProfileId = FREE_PROVIDER_PROFILE_ID,
         maxConcurrentRequests = freeConcurrencyLimit(cleaned.maxConcurrentRequests)
     )
@@ -520,8 +532,9 @@ fun isLegacyHuliGatewayHost(baseUrl: String): Boolean =
 /**
  * 存量账号供应商识别（清洗/备份/迁移共用同一判定，避免各处口径漂移）：
  * 带令牌且满足任一——主地址或任一多 Key 覆盖地址指向旧网关主机、
- * 或 id 是旧登录落库 id。令牌形态包括 API Key / 多 Key 值 / 鉴权类自定义头 /
- * 主地址与覆盖地址的 userinfo、查询令牌（[hasToken] 由调用方汇总，
+ * 或 id 是旧登录落库 id。令牌形态包括 API Key / 多 Key 值 / 鉴权类自定义头 / 脚本参数
+ * （scriptParams 非空即按带旧令牌算，面板脚本参数里可能驻留账号令牌）/
+ * 代理密码 / 主地址与覆盖地址的 userinfo、查询令牌（[hasToken] 由调用方汇总，
  * URL 内嵌凭据在本函数内补算）。无令牌的同名条目不强制改写。
  *
  * 旧 id 不再因「档案已改 hulicode + 地址已改免费网关」而豁免：部分迁移/
@@ -550,7 +563,9 @@ private fun AIProviderConfig.isLegacyHuliGatewayProvider(): Boolean =
         baseUrl = baseUrl,
         hasToken = apiKey.isNotBlank() ||
             apiKeys.any { it.value.isNotBlank() } ||
-            hasAuthHeader(customHeaders),
+            hasAuthHeader(customHeaders) ||
+            scriptParams.isNotEmpty() ||
+            proxyPassword.isNotBlank(),
         vendorProfileId = vendorProfileId,
         keyBaseUrls = apiKeys.map { it.baseUrl }
     )

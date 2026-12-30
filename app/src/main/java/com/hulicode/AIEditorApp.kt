@@ -245,6 +245,10 @@ class AIEditorApp : Application(), Configuration.Provider {
     @Inject
     lateinit var githubMirrorSettingsRepository: com.hulicode.feature.settings.data.repository.GitHubMirrorSettingsRepository
 
+    /** 通用偏好仓库：启动即清理账号体系删除后 general_prefs 里的孤儿键。 */
+    @Inject
+    lateinit var generalSettingsRepository: com.hulicode.feature.settings.data.repository.GeneralSettingsRepository
+
     /** 三端 git 缺凭据的统一弹窗桥：监听容器内 credential helper 经文件 IPC 发来的未登录请求，
      *  暴露 StateFlow 供全局弹窗回填后回喂 git。必须在主线程启动（FileObserver 绑定主 Looper）。 */
     @Inject

@@ -12,7 +12,9 @@ import com.hulicode.feature.agent.domain.provider.model.KeyRotationStrategy
 import com.hulicode.feature.agent.domain.provider.model.ProviderType
 import com.hulicode.feature.agent.data.provider.FreeModelDailyQuota
 import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.hulicode.feature.agent.domain.provider.model.FREE_PROVIDER_PROFILE_ID
 import com.hulicode.feature.agent.domain.provider.model.LEGACY_HULI_GATEWAY_PROVIDER_ID
+import com.hulicode.feature.agent.domain.provider.model.isFreeGatewayHost
 import com.hulicode.feature.agent.domain.provider.model.concurrencyGateId
 import com.hulicode.feature.agent.domain.provider.model.effectiveMaxConcurrentRequests
 import com.hulicode.feature.agent.domain.provider.model.suppressesBuiltinFreeProvider
@@ -391,8 +393,14 @@ class AIProviderRepositoryImpl @Inject constructor(
         // 清洗后为空的秘密列不得被「不可读密文保留」写回复活：免费/存量条目
         // 的 apiKey/apiKeys/请求头/脚本参数已被 sanitized 清掉，库里残留的
         // 不可读密文（旧令牌）若保留，下次密钥恢复/导出又会冒出来。
-        // 只有真免费条目（空 Key 钉扎）才清秘密列；aiapi 填 Key 的付费条目照常落库。
-        val cleanedFree = isPinnedFreeProvider
+        // 真免费条目（空 Key 钉扎）与 sanitized 已清洗的免费端点条目
+        // （档案 hulicode + 免费主机 + 空 Key，模型偏离钉扎时走端点清洗分支）
+        // 都清秘密列：后者若只认钉扎，库里不可读的旧密文会被
+        // keepUnreadable* 原样回写复活。aiapi 填 Key 的付费条目照常落库。
+        val cleanedFree = isPinnedFreeProvider ||
+            (vendorProfileId?.trim() == FREE_PROVIDER_PROFILE_ID &&
+                isFreeGatewayHost(baseUrl) &&
+                apiKey.isBlank() && apiKeys.none { it.value.isNotBlank() })
         val legacyId = id.trim() == LEGACY_HULI_GATEWAY_PROVIDER_ID
         return AIProviderEntity(
             id = id,
@@ -426,12 +434,14 @@ class AIProviderRepositoryImpl @Inject constructor(
             dashboardScriptPath = dashboardScriptPath,
             dashboardRefreshInterval = dashboardRefreshInterval,
             sortOrder = sortOrder,
-            proxyEnabled = proxyEnabled,
+            // 免费/legacy 条目清代理整组落库，不靠 sanitized 单侧清洗：
+            // 库里残留代理主机/凭据不得在整行回写时原样带回。
+            proxyEnabled = if (cleanedFree || legacyId) false else proxyEnabled,
             proxyType = proxyType.name,
-            proxyHost = proxyHost,
-            proxyPort = proxyPort,
-            proxyUsername = proxyUsername,
-            proxyPassword = if (legacyId) ""
+            proxyHost = if (cleanedFree || legacyId) "" else proxyHost,
+            proxyPort = if (cleanedFree || legacyId) 0 else proxyPort,
+            proxyUsername = if (cleanedFree || legacyId) "" else proxyUsername,
+            proxyPassword = if (cleanedFree || legacyId) ""
                 else keepUnreadableSecret(current?.proxyPassword, proxyPassword)
                     ?: KeystoreCipher.encryptString(proxyPassword),
             customHeaders = if (cleanedFree || legacyId) {

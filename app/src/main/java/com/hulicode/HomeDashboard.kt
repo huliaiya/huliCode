@@ -59,7 +59,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
-/** 首页免费模型次数卡的计数来源：订阅每日硬限制计数的已发送次数流，调用后实时刷新。 */
+/** 首页免费模型次数卡的计数来源：订阅每日本地计数的已发送次数流，调用后实时刷新。 */
 @HiltViewModel
 internal class HomeFreeModelViewModel @Inject constructor(
     private val quota: FreeModelDailyQuota
@@ -72,7 +72,7 @@ internal class HomeFreeModelViewModel @Inject constructor(
 
 /**
  * 首页免费模型卡（替代原登录账号卡）：免费模型开箱预置、不用添加不用填 Key，
- * 这里显示今日已发送/剩余次数（每天最多 1000 次为软件硬限制，用满拦截不发送，上海时间凌晨 0 点重置）。
+ * 这里显示今日已发送/剩余次数（每天最多 1000 次以服务端限流为准，本地计数仅作参考，上海时间凌晨 0 点重置）。
  */
 @Composable
 internal fun HomeFreeModelCard() {

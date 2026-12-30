@@ -167,7 +167,8 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
         id = id,
         baseUrl = baseUrl,
         hasToken = apiKey.isNotBlank() || apiKeys.isNotBlank() ||
-            entityHasAuthHeader(customHeaders) || proxyPassword.isNotBlank(),
+            entityHasAuthHeader(customHeaders) || proxyPassword.isNotBlank() ||
+            scriptParams.isNotBlank(),
         vendorProfileId = vendorProfileId,
         // 多 Key 覆盖地址纳入判定：主地址已改、覆盖仍指旧网关也算存量。
         keyBaseUrls = providerKeyBaseUrlsFromStorage(
@@ -259,12 +260,14 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
         val plain = KeystoreCipher.decryptStringStrict(customHeaders)
         if (freeEndpoint || freeChannel) stripAuthHeadersJson(plain) else plain
     },
-    proxyEnabled = proxyEnabled,
+    // 免费条目清代理整组导出：代理凭据不随备份扩散，主机/端口也不残留。
+    proxyEnabled = if (freeEndpoint || freeChannel) false else proxyEnabled,
     proxyType = proxyType,
-    proxyHost = proxyHost,
-    proxyPort = proxyPort,
-    proxyUsername = proxyUsername,
-    proxyPassword = if (withSecrets) KeystoreCipher.decryptStringStrict(proxyPassword) else null,
+    proxyHost = if (freeEndpoint || freeChannel) "" else proxyHost,
+    proxyPort = if (freeEndpoint || freeChannel) 0 else proxyPort,
+    proxyUsername = if (freeEndpoint || freeChannel) "" else proxyUsername,
+    proxyPassword = if (freeEndpoint || freeChannel) null
+        else if (withSecrets) KeystoreCipher.decryptStringStrict(proxyPassword) else null,
     keySwitchStatusCodes = keySwitchStatusCodes,
     maxConcurrentRequests = if (freeChannel) {
         freeConcurrency(maxConcurrentRequests)
@@ -286,7 +289,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         baseUrl = baseUrl,
         hasToken = apiKey.isNotBlank() || !apiKeys.isNullOrBlank() ||
             (dtoHeaders?.let { hasAuthHeader(it) } ?: !customHeaders.isNullOrBlank()) ||
-            !proxyPassword.isNullOrBlank(),
+            !proxyPassword.isNullOrBlank() || !scriptParams.isNullOrBlank(),
         vendorProfileId = vendorProfileId,
         keyBaseUrls = providerKeyBaseUrlsFromStorage(apiKeys.orEmpty())
     )
@@ -329,6 +332,16 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
     val keepExistingKey = !freeEndpoint && secretsStripped && apiKey.isBlank() && sameEndpoint
     val keepExistingKeys = !freeEndpoint && secretsStripped && apiKeys.isNullOrBlank() && sameEndpoint
     val keepExistingScriptParams = !freeEndpoint && secretsStripped && scriptParams == null && sameEndpoint &&
+        // 免费通道不保留本地脚本参数（可能驻留旧令牌），与导出侧口径一致。
+        !isFreeConcurrencyChannelFields(
+            vendorProfileId = vendorProfileId,
+            type = runCatching { ProviderType.valueOf(type) }.getOrDefault(ProviderType.OPENAI),
+            baseUrl = baseUrl,
+            defaultModel = defaultModel,
+            selectedModel = selectedModel,
+            models = parseModelsColumn(models),
+            hasUsableKey = apiKey.isNotBlank() || !apiKeys.isNullOrBlank()
+        ) &&
         (existing?.dashboardScriptPath.orEmpty() == dashboardScriptPath.orEmpty())
     // 自定义头/代理密码被剥离（null）时保留本地已有值，不因还原被清掉；
     // 前提仍是端点同源，改 baseUrl 的备份不得带走本地头/密码外发。
@@ -340,7 +353,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         existing.proxyHost.equals(proxyHost.orEmpty(), ignoreCase = true) &&
         existing.proxyPort == (proxyPort ?: 0) &&
         existing.proxyUsername == proxyUsername.orEmpty()
-    val keepExistingProxyPassword = proxyPassword == null && sameEndpoint &&
+    val keepExistingProxyPassword = !freeEndpoint && proxyPassword == null && sameEndpoint &&
         (!hasProxyFields || sameProxyIdentity)
     // 恢复侧同样清洗免费通道：备份里的原始并发（0/256）、Responses/
     // WebSocket 开关、完整 URL 都不能原样落库绕过并发 2 与协议钉扎。
@@ -410,12 +423,18 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
             keepExistingHeaders -> existing!!.customHeaders
             else -> KeystoreCipher.encryptStringStrict(customHeaders ?: "")
         },
-        proxyEnabled = if (hasProxyFields) proxyEnabled ?: false else existing?.proxyEnabled ?: false,
+        // 免费条目清代理整组：备份带来的与本地保留的代理配置都不复活。
+        proxyEnabled = if (freeEndpoint || freeChannel) false
+            else if (hasProxyFields) proxyEnabled ?: false else existing?.proxyEnabled ?: false,
         proxyType = if (hasProxyFields) proxyType ?: "HTTP" else existing?.proxyType ?: "HTTP",
-        proxyHost = if (hasProxyFields) proxyHost.orEmpty() else existing?.proxyHost.orEmpty(),
-        proxyPort = if (hasProxyFields) proxyPort ?: 0 else existing?.proxyPort ?: 0,
-        proxyUsername = if (hasProxyFields) proxyUsername.orEmpty() else existing?.proxyUsername.orEmpty(),
-        proxyPassword = if (keepExistingProxyPassword) existing?.proxyPassword.orEmpty()
+        proxyHost = if (freeEndpoint || freeChannel) ""
+            else if (hasProxyFields) proxyHost.orEmpty() else existing?.proxyHost.orEmpty(),
+        proxyPort = if (freeEndpoint || freeChannel) 0
+            else if (hasProxyFields) proxyPort ?: 0 else existing?.proxyPort ?: 0,
+        proxyUsername = if (freeEndpoint || freeChannel) ""
+            else if (hasProxyFields) proxyUsername.orEmpty() else existing?.proxyUsername.orEmpty(),
+        proxyPassword = if (freeEndpoint || freeChannel) ""
+            else if (keepExistingProxyPassword && !freeChannel) existing?.proxyPassword.orEmpty()
             else KeystoreCipher.encryptStringStrict(proxyPassword ?: "")
     )
 }

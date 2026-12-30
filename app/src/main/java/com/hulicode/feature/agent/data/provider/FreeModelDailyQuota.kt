@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * 内置「免费模型」每日次数的软件硬限制：每天最多 [DAILY_LIMIT] 次
+ * 内置「免费模型」每日次数的本地计数：每天最多 [DAILY_LIMIT] 次以服务端限流为准（服务端判定优先、可能更早限流），本地计数仅作参考与本地拦截
  * （按实际发送的生成请求计，不按 token），上海时间（Asia/Shanghai）
  * 凌晨 0 点重置。今日已用满时 [recordSend] 直接抛
  * [FreeModelDailyLimitExceededException] 拦截，请求不发出；服务端
@@ -102,7 +102,7 @@ class FreeModelDailyQuota @Inject constructor(
     /** 今日已发送次数（上海时间口径），供 UI/诊断展示。 */
     fun usedToday(): Int = synchronized(lock) { readUsedToday() }
 
-    /** 今日剩余次数（硬限制口径，用满为 0），供首页次数卡展示。 */
+    /** 今日剩余次数（本地计数口径，用满为 0；实际以服务端限流为准），供首页次数卡展示。 */
     fun remainingToday(): Int = (DAILY_LIMIT - usedToday()).coerceAtLeast(0)
 
     companion object {
@@ -135,9 +135,9 @@ class FreeModelDailyQuota @Inject constructor(
     }
 }
 
-/** 免费模型今日次数用满（软件硬限制）的拦截文案。 */
+/** 免费模型今日次数用满（本地计数达上限，以服务端限流为准）的拦截文案。 */
 const val FREE_MODEL_DAILY_LIMIT_MESSAGE: String =
-    "免费模型今日次数已用完（每天最多 1000 次，软件硬限制），上海时间凌晨 0 点重置；" +
+    "免费模型今日次数已用完（每天最多 1000 次，以服务端限流为准），上海时间凌晨 0 点重置；" +
         "请明天再试，或改用自备供应商 API Key。"
 
 /**
@@ -150,7 +150,7 @@ class FreeModelDailyLimitExceededException :
 /** 免费网关限流（HTTP 429）的专属文案：说明是服务端限流而非 Key/配置问题。 */
 const val FREE_MODEL_RATE_LIMIT_MESSAGE: String =
     "免费模型当前请求较多，已被服务端限流（HTTP 429）。免费模型每天最多 1000 次" +
-        "（软件硬限制，上海时间凌晨 0 点重置），服务端也可能更早限流；" +
+        "以服务端限流为准（上海时间凌晨 0 点重置），服务端可能更早限流、判定优先；" +
         "请稍后再试、降低并发，或改用自备供应商 API Key。"
 
 /** 免费网关限流错误：保留 HTTP 429 字样，上层限流分类与退避口径不变。 */

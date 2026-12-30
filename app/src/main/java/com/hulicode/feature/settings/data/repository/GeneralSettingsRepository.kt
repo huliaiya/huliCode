@@ -612,4 +612,22 @@ class GeneralSettingsRepository @Inject constructor(
     suspend fun deleteExternalWorkspaceSessionsSnapshot(): Boolean = deleteExternalWorkspaceSessionsFlow.first()
 
     suspend fun restoreDeleteExternalWorkspaceSessions(enabled: Boolean) = setDeleteExternalWorkspaceSessions(enabled)
+
+    /**
+     * 账号体系删除后 general_prefs 孤儿键清理（启动时一次性、幂等）：
+     * 保守白名单只删旧账号/头像/排程专属键名，现有偏好键一律不动。
+     */
+    suspend fun purgeLegacyAccountKeys() {
+        val orphanKeys = setOf(
+            "huli_account_id", "huli_account_email", "huli_account_name",
+            "huli_account_avatar", "huli_avatar_url", "huli_gateway_token",
+            "huli_schedule", "account_id", "account_email", "account_name",
+            "account_avatar", "account_token", "account_schedule",
+            "avatar_url", "user_avatar"
+        )
+        context.generalDataStore.edit { prefs ->
+            val stale = prefs.asMap().keys.filter { it.name in orphanKeys }
+            stale.forEach { prefs -= it }
+        }
+    }
 }

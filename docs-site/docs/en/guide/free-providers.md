@@ -7,7 +7,7 @@
 It is **preinstalled out of the box — nothing to add**: the "免费模型" (Free Model) vendor is already in the list, so just pick it in the chat model switcher; no API key to fill in. The free-model card at the top of Home shows today's sent/remaining calls. The free model does not depend on an account, and Settings home has no sign-in card.
 
 ::: tip
-Up to **1000 calls per day** is a **hard limit enforced by the app** (counted by generation requests actually sent, not tokens; each chat retry, connectivity test, and image request sent counts once), resetting at **midnight Asia/Shanghai time**. Once today's allowance is used up, the app blocks further requests without sending them — try again tomorrow or use your own vendor API key. Server rate limits may still trigger earlier. Model availability and reply quality are not guaranteed, and the gateway may be temporarily unavailable during maintenance.
+Up to **1000 calls per day, subject to server-side rate limiting** (the server may limit earlier and its decision prevails; the in-app count — by generation requests actually sent, not tokens, with each chat retry, connectivity test, and image request sent counting once — is a local reference only), resetting at **midnight Asia/Shanghai time**. Once the local count is used up, the app blocks further requests without sending them — try again tomorrow or use your own vendor API key. Model availability and reply quality are not guaranteed, and the gateway may be temporarily unavailable during maintenance.
 :::
 
 The free entry defaults to a concurrency of 2, with excess requests queued; when the gateway rate-limits, the app will suggest waiting or using your own key.
@@ -16,7 +16,7 @@ The free entry defaults to a concurrency of 2, with excess requests queued; when
 
 Entering a paid API key (e.g. SVIP) on the same gateway address (`aiapi.huliaiya.icu`) switches that entry to the **paid channel** with more models:
 
-- **Empty key = free**: pinned free model, 1000/day hard limit, concurrency 2 — unchanged.
+- **Empty key = free**: pinned free model, up to 1000/day subject to server-side rate limiting (in-app count is a local reference only), concurrency 2.
 - **Key entered = paid**: the key, multiple keys, multiple models and auth headers are all kept; the editor shows a plain note ("Key entered: paid channel, more models available") instead of a red warning; model fetching, connectivity tests and chat all send the key as-is so paid models can be selected and called; no free quota counting, no free concurrency slot, no 1000/day limit.
 - **Paid and free coexist**: a paid entry never suppresses the built-in free entry — both stay in the list; clearing the paid entry's key still leaves the free model usable. Paid keys travel only in encrypted backups that include secrets.
 

@@ -7,3 +7,27 @@ compatibility_date = "2026-12-29"
 routes = [
   { pattern = "aiapi.huliaiya.icu/v1/*", zone_name = "huliaiya.icu" },
 ]
+
+# 免费防刷限额（0 = 关闭该项；不写则用代码默认值，见 README）。
+[vars]
+FREE_PER_MINUTE_LIMIT = "20"
+FREE_DAILY_LIMIT = "1000"
+FREE_GLOBAL_DAILY_LIMIT = "20000"
+
+# 生产应绑 D1 做精确限流计数（原子自增、多 isolate 共享）。
+# 先 wrangler d1 create hulicode-free-rate-limit，再取消下面注释
+# 并填入输出的 database_id。表 free_rate_limit 首次请求自动建。
+# [[d1_databases]]
+# binding = "FREE_RATE_LIMIT_DB"
+# database_name = "hulicode-free-rate-limit"
+# database_id = "<wrangler d1 create 输出的 id>"
+
+# 没有 D1 时可退而绑 KV（读-改-写非原子，只作尽力而为；
+# 两个都绑时优先 D1）。先 wrangler kv namespace create
+# FREE_RATE_LIMIT_KV，再取消注释填 id。
+# [[kv_namespaces]]
+# binding = "FREE_RATE_LIMIT_KV"
+# id = "<wrangler kv namespace create 输出的 id>"
+
+# 什么都不绑时计数只在单 isolate 内存里，多 isolate 不精确、
+# 重启即重置，只能兜底，不能当生产限流。

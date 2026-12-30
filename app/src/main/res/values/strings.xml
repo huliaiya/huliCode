@@ -661,7 +661,7 @@
     <string name="home_free_model_title">免费模型</string>
     <string name="home_free_model_remaining">今日剩余 %1$d / %2$d 次</string>
     <string name="home_free_model_used">已发送 %1$d 次</string>
-    <string name="home_free_model_desc">开箱可用，不用添加供应商、不用填 Key，在对话里切换模型即可选；每天最多 1000 次为软件硬限制，用满拦截不发送，上海时间凌晨 0 点重置；服务端限流仍可能更早触发</string>
+    <string name="home_free_model_desc">开箱可用，不用添加供应商、不用填 Key，在对话里切换模型即可选；每天最多 1000 次以服务端限流为准（服务端可能更早限流，实际可用次数以服务端判定为准），软件内计数仅作本地参考、用满本地拦截不发送，上海时间凌晨 0 点重置</string>
     <string name="home_container_title">容器状态</string>
     <string name="home_container_ready">已就绪</string>
     <string name="home_container_not_installed">未安装</string>
@@ -689,8 +689,6 @@
     <string name="settings_keepalive_subtitle">显示前台通知，防止后台被杀</string>
     <string name="settings_screen_on_title">屏幕常亮</string>
     <string name="settings_screen_on_subtitle">App 在前台时不自动息屏</string>
-    <string name="settings_screen_capture_block_title">禁止截屏录屏</string>
-    <string name="settings_screen_capture_block_subtitle">默认开启，截屏 / 录屏拍不到 App 内容；手动关闭后才允许</string>
     <string name="settings_network_guide_title">后台断网排查</string>
     <string name="settings_network_guide_subtitle">切到后台后断网？按这里逐项检查</string>
     <string name="settings_network_guide_intro">若切到后台后出现「网络连接断开」，请按以下顺序设置：</string>
@@ -2286,7 +2284,7 @@
     <string name="provider_section_options">选项</string>    <string name="provider_show_api_key">显示密钥</string>
     <string name="provider_hide_api_key">隐藏密钥</string>
     <string name="provider_api_key">API Key</string>
-    <string name="provider_free_no_key_needed">免费模型免注册、免填 Key，直接保存即可使用（每天最多 1000 次为软件硬限制，用满拦截不发送，上海时间凌晨 0 点重置；服务端限流仍可能更早触发；并发上限 2，超出排队）。也可以填入 SVIP 等付费 Key 走付费通道调用更多模型。</string>
+    <string name="provider_free_no_key_needed">免费模型免注册、免填 Key，直接保存即可使用（每天最多 1000 次以服务端限流为准，服务端可能更早限流、实际可用次数以服务端判定为准；软件内计数仅作本地参考，上海时间凌晨 0 点重置；并发上限 2，超出排队）。也可以填入 SVIP 等付费 Key 走付费通道调用更多模型。</string>
     <string name="provider_free_paid_key_warning">已填 Key：将走付费通道调用更多模型；清空 Key 则走免费模型。</string>
     <string name="provider_paid_key_gateway_hint">已填 Key：将走付费通道，可调用更多模型，不受免费模型每天 1000 次与并发上限限制；清空 Key 则走免费模型。</string>
     <string name="provider_base_url">Base URL</string>

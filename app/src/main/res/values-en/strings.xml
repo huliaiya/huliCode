@@ -662,7 +662,7 @@
     <string name="home_free_model_title">Free model</string>
     <string name="home_free_model_remaining">%1$d / %2$d calls left today</string>
     <string name="home_free_model_used">%1$d sent</string>
-    <string name="home_free_model_desc">Ready out of the box: no vendor to add, no API key to fill in — pick it in the chat model switcher. up to 1000 calls per day is a hard limit enforced by the app — once used up, requests are blocked and not sent — resetting at midnight Asia/Shanghai time; server rate limits may still trigger earlier</string>
+    <string name="home_free_model_desc">Ready out of the box: no vendor to add, no API key to fill in — pick it in the chat model switcher. up to 1000 calls per day, subject to server-side rate limiting (the server may limit earlier and its decision prevails); the in-app count is a local reference only, resetting at midnight Asia/Shanghai time</string>
     <string name="home_container_title">Container status</string>
     <string name="home_container_ready">Ready</string>
     <string name="home_container_not_installed">Not installed</string>
@@ -690,8 +690,6 @@
     <string name="settings_keepalive_subtitle">Foreground notification prevents background kill</string>
     <string name="settings_screen_on_title">Keep screen on</string>
     <string name="settings_screen_on_subtitle">Screen stays awake while the app is in the foreground</string>
-    <string name="settings_screen_capture_block_title">Block screenshots &amp; recording</string>
-    <string name="settings_screen_capture_block_subtitle">On by default; screenshots and screen recording cannot capture the app until you turn this off</string>
     <string name="settings_network_guide_title">Background network troubleshooting</string>
     <string name="settings_network_guide_subtitle">Connection dropping in background? Check these</string>
     <string name="settings_network_guide_intro">If you see \"Network connection lost\" after switching to the background, set up in this order:</string>
@@ -2287,7 +2285,7 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_section_options">Options</string>    <string name="provider_show_api_key">Show API Key</string>
     <string name="provider_hide_api_key">Hide API Key</string>
     <string name="provider_api_key">API Key</string>
-    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (up to 1,000 requests per day is a hard limit enforced by the app, resetting at midnight Asia/Shanghai; server rate limits may trigger earlier; concurrency is capped at 2). You can also enter a paid key (e.g. SVIP) to use the paid channel with more models.</string>
+    <string name="provider_free_no_key_needed">The free model needs no sign-up and no API key — just save to use it (up to 1,000 requests per day, subject to server-side rate limiting — the server may limit earlier and its decision prevails; the in-app count is a local reference only, resetting at midnight Asia/Shanghai; concurrency is capped at 2). You can also enter a paid key (e.g. SVIP) to use the paid channel with more models.</string>
     <string name="provider_free_paid_key_warning">Key entered: the paid channel will be used for more models; clear the key to use the free model.</string>
     <string name="provider_paid_key_gateway_hint">Key entered: the paid channel will be used, with more models and without the free model daily limit or concurrency cap; clear the key to use the free model.</string>
     <string name="provider_base_url">Base URL</string>
