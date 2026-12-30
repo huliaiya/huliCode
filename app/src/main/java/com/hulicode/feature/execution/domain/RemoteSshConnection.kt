@@ -71,14 +71,103 @@ private const val KEEPALIVE_INTERVAL_MS = 4L * 60_000L
  * 真实活跃命令：官方按最近 30 分钟「使用分钟数」决定是否延长免费档
  * 运行时长（>=5 分钟才延长，CPU 负载 >=0.25 vCPU 算使用）。瞬时命令
  * （uptime、几十 MB 哈希一秒跑完）测不到分钟级使用，沙盒照样被判
- * 「几乎没有活动」暂停进冷却。改持续负载：每 4 分钟跑满 75 秒
- * urandom 哈希（nice 降优先级不抢用户任务），30 分钟窗口内累计
- * 约 9 分钟使用；调用方等它跑完再关通道。
+ * 「几乎没有活动」暂停进冷却。
+ *
+ * 免费档是 4 核 8GB：此前单进程 urandom|md5 恒定吃满 1 核（整机约
+ * 25% 一条直线）、内存几乎不动，平台曲线上 CPU 基本不波动。改成
+ * 75 秒内每 5 秒换一档的双路波动负载，更接近真实任务的起伏：
+ * - CPU：2 个 nice 降优先级 worker，占空比在 35%~95% 间跳变，
+ *   合计约 0.7~1.9 vCPU（整机约 17%~47%），不吃满 4 核、不抢用户任务；
+ * - 内存：主进程按档位在上限的 25%~100% 间分配/释放并逐页触摸，
+ *   上限取 MemAvailable 的 18%（128MB~1.5GB 封顶），8GB 机器空闲时
+ *   约 0.3~1.3GB 起伏，用户任务占内存时自动缩小，不挤爆内存。
+ * 每 4 分钟跑一轮，30 分钟窗口内累计约 9 分钟使用；调用方等它跑完
+ * 再关通道。无 python3 时回退旧的单核哈希循环，至少保住 CPU 活跃。
  */
-private const val KEEPALIVE_COMMAND =
-    "timeout 85 nice -n 10 sh -c 'end=\$(( \$(date +%s) + 75 )); " +
-        "while [ \$(date +%s) -lt \$end ]; do head -c 33554432 /dev/urandom | md5sum >/dev/null; done' " +
-        "&& echo hulicode-keepalive-ok"
+private val KEEPALIVE_COMMAND = """
+    if command -v python3 >/dev/null 2>&1; then
+    timeout 85 nice -n 10 python3 - <<'HULI_KEEPALIVE_PY'
+    import hashlib, os, time
+    DURATION = 75.0
+    PHASE_SECONDS = 5.0
+    CPU_DUTY = [0.35, 0.65, 0.90, 0.50, 0.80, 0.40, 0.95, 0.55, 0.75, 0.45, 0.85, 0.60, 0.90, 0.50, 0.70]
+    MEM_FRACTION = [0.25, 0.60, 1.00, 0.45, 0.80, 0.30, 0.95, 0.55, 0.85, 0.40, 1.00, 0.65, 0.35, 0.90, 0.50]
+    CHUNK = 32 * 1024 * 1024
+    def mem_available_mb():
+        try:
+            with open("/proc/meminfo") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) // 1024
+        except Exception:
+            pass
+        return 4096
+    def cpu_worker(start, deadline):
+        data = os.urandom(65536)
+        while True:
+            now = time.monotonic()
+            if now >= deadline:
+                return
+            phase = int((now - start) // PHASE_SECONDS) % len(CPU_DUTY)
+            slice_end = min(deadline, now + 0.1)
+            busy_until = now + 0.1 * CPU_DUTY[phase]
+            while time.monotonic() < busy_until:
+                for _ in range(20):
+                    data = hashlib.sha256(data).digest() * 2048
+            rest = slice_end - time.monotonic()
+            if rest > 0:
+                time.sleep(rest)
+    def main():
+        start = time.monotonic()
+        deadline = start + DURATION
+        cap_mb = int(min(1536, max(128, mem_available_mb() * 0.18)))
+        workers = 2 if (os.cpu_count() or 1) >= 4 else 1
+        children = []
+        if hasattr(os, "fork"):
+            for _ in range(workers):
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        cpu_worker(start, deadline)
+                    finally:
+                        os._exit(0)
+                children.append(pid)
+        chunks = []
+        try:
+            phase = -1
+            while time.monotonic() < deadline:
+                current = int((time.monotonic() - start) // PHASE_SECONDS)
+                if current != phase:
+                    phase = current
+                    target_mb = int(cap_mb * MEM_FRACTION[phase % len(MEM_FRACTION)])
+                    target_chunks = max(1, target_mb // 32)
+                    while len(chunks) < target_chunks:
+                        buf = bytearray(CHUNK)
+                        for i in range(0, CHUNK, 4096):
+                            buf[i] = 1
+                        chunks.append(buf)
+                    while len(chunks) > target_chunks:
+                        chunks.pop()
+                    for buf in chunks:
+                        for i in range(0, CHUNK, 65536):
+                            buf[i] = (buf[i] + 1) & 0xFF
+                if not children:
+                    cpu_worker(start, min(deadline, time.monotonic() + PHASE_SECONDS))
+                else:
+                    time.sleep(0.2)
+        finally:
+            chunks.clear()
+            for pid in children:
+                try:
+                    os.waitpid(pid, 0)
+                except Exception:
+                    pass
+    main()
+    HULI_KEEPALIVE_PY
+    else
+    timeout 85 nice -n 10 sh -c 'end=${'$'}(( ${'$'}(date +%s) + 75 )); while [ ${'$'}(date +%s) -lt ${'$'}end ]; do head -c 33554432 /dev/urandom | md5sum >/dev/null; done'
+    fi && echo hulicode-keepalive-ok
+    """.trimIndent()
 
 /** 保活 channel 操作的本地有界等待：远端命令自带 85 秒 timeout，本地留少量余量防网络挂起。 */
 private const val KEEPALIVE_CHANNEL_TIMEOUT_MS = 95_000L

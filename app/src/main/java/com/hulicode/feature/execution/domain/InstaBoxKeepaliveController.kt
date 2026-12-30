@@ -34,8 +34,9 @@ data class InstaBoxKeepaliveStatus(
  * InstaBox 双通道保活（依据官方 auto-pause 文档）：
  * 1. 活动租约：PUT /v1/machines/{id}/activity-leases/{taskID}，ttlSeconds=3600，每 20 分钟续租，关闭时 DELETE 释放；
  *    租约只防闲置暂停，不算「使用」，不能延长免费档运行时长。
- * 2. 真实活跃：每 10 分钟通过 exec 执行一条轻量命令（如 uptime），制造平台认可的活跃以延长运行时长；
- *    不使用烧 CPU 的死循环。
+ * 2. 真实活跃：每 4 分钟通过 exec 执行 75 秒 CPU+内存双路波动负载
+ *    （命令见 RemoteSshConnection 的 KEEPALIVE_COMMAND），制造平台认可的
+ *    活跃以延长运行时长；nice 降优先级、内存按可用量封顶，不抢用户任务。
  *
  * 冷却 409 machine_cooldown 按 retryAfterSeconds/cooldownUntil 等待；operation_conflict 等操作完成再试；
  * 唤醒最长等 45 秒，状态置为「正在唤醒」而非报错。
