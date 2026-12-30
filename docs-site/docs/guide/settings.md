@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | 工具授权 | 授权规则、禁用安全拦截、逐个开关自带工具（工具管理） | [工具授权](/guide/permissions)、[工具清单](/guide/tools) |
 | 软件权限 | 安装未知应用、存储、电池优化、自启动、悬浮窗、Shizuku、无障碍（含自动恢复）、无线调试自连、Root | [软件权限](/guide/app-permissions) |
-| 后台运行 | 保活、屏幕常亮、完成 / 实时 / 审批通知 | [后台运行](/guide/background-run) |
+| 后台运行 | 保活、屏幕常亮、禁止截屏录屏（默认开启）、完成 / 实时 / 审批通知 | [后台运行](/guide/background-run) |
 | 消息推送 | 企业微信、钉钉、飞书、Webhook、SMTP 邮箱推送 | [消息推送](/guide/push-notifications) |
 
 ## 数据与诊断

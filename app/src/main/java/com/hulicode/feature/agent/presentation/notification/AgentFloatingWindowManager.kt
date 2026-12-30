@@ -26,6 +26,7 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,8 @@ import kotlin.math.abs
 @Singleton
 class AgentFloatingWindowManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
-    private val preferences: AgentNotificationPreferences
+    private val preferences: AgentNotificationPreferences,
+    private val screenCaptureSettings: ScreenCaptureSettingsRepository
 ) {
     data class FloatingContent(
         val sessionId: String?,
@@ -67,6 +69,11 @@ class AgentFloatingWindowManager @Inject constructor(
     private var settings = FloatingWindowSettings()
     private var view: FoxFloatingView? = null
     private var params: WindowManager.LayoutParams? = null
+
+    /** 禁止截屏录屏（默认开启）：与主窗口、插件浮层同口径，开关变化即时改已挂载悬浮窗标志。 */
+    @Volatile
+    private var screenCaptureBlocked: Boolean =
+        ScreenCaptureSettingsRepository.isBlockedSync(context)
     private var transientJob: Job? = null
     private var collapseJob: Job? = null
     private var retryJob: Job? = null
@@ -121,6 +128,20 @@ class AgentFloatingWindowManager @Inject constructor(
 
             override fun onLowMemory() = Unit
         })
+        scope.launch {
+            screenCaptureSettings.blockedFlow.collect { blocked ->
+                screenCaptureBlocked = blocked
+                val fox = view
+                val lp = params
+                if (fox != null && lp != null && applyScreenCaptureFlag(lp)) {
+                    val wm = context.getSystemService(WindowManager::class.java)
+                    if (wm != null) {
+                        runCatching { wm.updateViewLayout(fox, lp) }
+                            .onFailure { FileLogger.w(TAG, "悬浮窗截屏标志更新失败", it) }
+                    }
+                }
+            }
+        }
         scope.launch {
             combine(preferences.floatingWindowSettings, content, foreground) { s, c, fg ->
                 Triple(s, c, fg)
@@ -288,7 +309,8 @@ class AgentFloatingWindowManager @Inject constructor(
                     @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
                 },
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    if (screenCaptureBlocked) WindowManager.LayoutParams.FLAG_SECURE else 0,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -338,6 +360,18 @@ class AgentFloatingWindowManager @Inject constructor(
                 scheduleCollapse(s)
             }
         }
+    }
+
+    /** 把当前禁止截屏录屏状态同步进窗口标志；返回标志是否真的变了。 */
+    private fun applyScreenCaptureFlag(lp: WindowManager.LayoutParams): Boolean {
+        val next = if (screenCaptureBlocked) {
+            lp.flags or WindowManager.LayoutParams.FLAG_SECURE
+        } else {
+            lp.flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+        }
+        if (next == lp.flags) return false
+        lp.flags = next
+        return true
     }
 
     private fun scheduleRetry() {

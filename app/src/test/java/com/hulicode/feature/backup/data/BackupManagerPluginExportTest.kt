@@ -29,6 +29,7 @@ class BackupManagerPluginExportTest {
         liveNotificationSettingsRepository = mockk(),
         approvalNotificationSettingsRepository = mockk(),
         screenOnSettingsRepository = mockk(),
+        screenCaptureSettingsRepository = mockk(),
         agentSoundSettingsRepository = mockk(),
         generalSettingsRepository = mockk(),
         logSettingsRepository = mockk(),

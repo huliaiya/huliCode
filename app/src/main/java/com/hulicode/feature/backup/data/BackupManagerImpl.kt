@@ -52,6 +52,7 @@ import com.hulicode.feature.settings.data.repository.GeneralSettingsRepository
 import com.hulicode.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.ApprovalNotificationSettingsRepository
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.LogSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
@@ -92,6 +93,7 @@ class BackupManagerImpl @Inject constructor(
     internal val liveNotificationSettingsRepository: LiveNotificationSettingsRepository,
     internal val approvalNotificationSettingsRepository: ApprovalNotificationSettingsRepository,
     internal val screenOnSettingsRepository: ScreenOnSettingsRepository,
+    internal val screenCaptureSettingsRepository: ScreenCaptureSettingsRepository,
     internal val agentSoundSettingsRepository: AgentSoundSettingsRepository,
     internal val generalSettingsRepository: GeneralSettingsRepository,
     internal val logSettingsRepository: LogSettingsRepository,

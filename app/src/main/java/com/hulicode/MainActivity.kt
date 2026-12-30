@@ -67,6 +67,7 @@ import com.hulicode.feature.plugin.presentation.PluginWebViewCache
 import com.hulicode.feature.plugin.presentation.PluginOverlayController
 import com.hulicode.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.hulicode.feature.settings.data.repository.AppearanceConfiguration
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.FontSettingsRepository
 import com.hulicode.feature.settings.data.repository.ThemePackRepository
@@ -110,6 +111,10 @@ class MainActivity : ComponentActivity() {
     /** 屏幕常亮开关：只在 App 前台约束屏幕，切后台由系统自动失效。 */
     @Inject
     lateinit var screenOnSettings: ScreenOnSettingsRepository
+
+    /** 禁止截屏录屏开关：默认开启，手动关闭才允许截屏 / 录屏。 */
+    @Inject
+    lateinit var screenCaptureSettings: ScreenCaptureSettingsRepository
 
     /** 语言偏好：attachBaseContext 时同步读取以应用 locale，变化时 recreate。 */
     @Inject
@@ -224,6 +229,20 @@ class MainActivity : ComponentActivity() {
                     app.resources.updateConfiguration(config, app.resources.displayMetrics)
                 }
                 recreate()
+            }
+        }
+        // 禁止截屏录屏（默认开启）：先按同步镜像在首帧前落标志，避免冷启动先露一帧；
+        // 之后监听开关流，手动关闭立即清除、重新开启立即恢复，不用重启。
+        if (ScreenCaptureSettingsRepository.isBlockedSync(this)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        lifecycleScope.launch {
+            screenCaptureSettings.blockedFlow.distinctUntilChanged().collect { blocked ->
+                if (blocked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
         }
         // 屏幕常亮：窗口标志只在 Activity 可见时约束屏幕，退到后台系统自动放开，无需手动释放；

@@ -265,7 +265,10 @@ class PluginOverlayManagerTest {
             hostApiDispatcher = dispatcherLazy,
             permissionRepository = permissions,
             positionRepository = positions,
-            appForegroundMonitor = foreground
+            appForegroundMonitor = foreground,
+            screenCaptureSettings = mockk<com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository> {
+                every { blockedFlow } returns MutableStateFlow(true)
+            }
         )
     }
 

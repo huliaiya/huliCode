@@ -196,6 +196,7 @@ object BackupSecurity {
             meta.themeMode != null || meta.themePresetId != null || meta.dynamicColorEnabled ||
             meta.fontMode != null || meta.fontScale != 1f || meta.fontLineHeightScale != 1f ||
             meta.keepaliveEnabled || meta.liveNotificationEnabled || meta.screenOnEnabled ||
+            !meta.screenCaptureBlocked ||
             meta.agentSoundEnabled || meta.approvalNotificationEnabled ||
             !meta.autoRemoveStaleModels ||
             meta.startupSessionMode != null || meta.defaultSessionMode != null ||

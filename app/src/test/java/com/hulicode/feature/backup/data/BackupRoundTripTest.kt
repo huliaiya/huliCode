@@ -226,6 +226,7 @@ class BackupRoundTripTest {
             liveNotificationSettingsRepository = mockk<LiveNotificationSettingsRepository>(relaxed = true),
             approvalNotificationSettingsRepository = mockk<ApprovalNotificationSettingsRepository>(relaxed = true),
             screenOnSettingsRepository = mockk<ScreenOnSettingsRepository>(relaxed = true),
+            screenCaptureSettingsRepository = mockk<com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository>(relaxed = true),
             agentSoundSettingsRepository = mockk<AgentSoundSettingsRepository>(relaxed = true),
             generalSettingsRepository = mockk<GeneralSettingsRepository>(relaxed = true),
             logSettingsRepository = mockk<LogSettingsRepository>(relaxed = true),

@@ -18,6 +18,7 @@ import com.hulicode.feature.plugin.domain.PluginOverlaySurface
 import com.hulicode.core.plugin.PluginPage
 import com.hulicode.feature.plugin.presentation.PluginWebBridgeInstaller
 import com.hulicode.feature.plugin.presentation.PluginWebViewFactory
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -57,7 +58,8 @@ class PluginOverlayManager @Inject constructor(
     private val hostApiDispatcher: dagger.Lazy<com.hulicode.feature.plugin.runtime.PluginHostApiDispatcher>,
     private val permissionRepository: PluginOverlayPermissionRepository,
     private val positionRepository: PluginOverlayPositionRepository,
-    private val appForegroundMonitor: AppForegroundMonitor
+    private val appForegroundMonitor: AppForegroundMonitor,
+    private val screenCaptureSettings: ScreenCaptureSettingsRepository
 ) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private val windows = ConcurrentHashMap<String, PluginOverlayWindow>()
@@ -65,7 +67,18 @@ class PluginOverlayManager @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val createMutex = Mutex()
 
+    /** 禁止截屏录屏（默认开启）：新浮层按当前值建窗，已开浮层开关变化时即时增删 FLAG_SECURE。 */
+    @Volatile
+    private var screenCaptureBlocked: Boolean =
+        ScreenCaptureSettingsRepository.isBlockedSync(context)
+
     init {
+        scope.launch {
+            screenCaptureSettings.blockedFlow.collect { blocked ->
+                screenCaptureBlocked = blocked
+                windows.values.forEach { window -> window.setScreenCaptureBlocked(blocked) }
+            }
+        }
         scope.launch {
             appForegroundMonitor.isForeground.collect { foreground ->
                 windows.values.forEach { window ->
@@ -354,8 +367,8 @@ class PluginOverlayManager @Inject constructor(
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                // 浮层内容可能含敏感信息：禁止截屏/录屏拍到浮层。
-                WindowManager.LayoutParams.FLAG_SECURE,
+                // 禁止截屏录屏默认开启：浮层与主窗口同口径，用户手动关闭后才不加 FLAG_SECURE。
+                if (screenCaptureBlocked) WindowManager.LayoutParams.FLAG_SECURE else 0,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START

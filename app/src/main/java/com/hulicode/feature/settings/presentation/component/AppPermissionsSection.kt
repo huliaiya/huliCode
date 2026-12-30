@@ -50,6 +50,7 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.Activity
 import compose.icons.feathericons.Bell
 import compose.icons.feathericons.Download
+import compose.icons.feathericons.EyeOff
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Monitor
 import compose.icons.feathericons.Power
@@ -442,7 +443,7 @@ internal fun AppPermissionsSection(
 }
 
 /**
- * 「后台运行」二级页：保活、屏幕常亮、Agent 完成通知、实时通知四个开关。
+ * 「后台运行」二级页：保活、屏幕常亮、禁止截屏录屏、Agent 完成通知、实时通知等开关。
  * 需要通知权限的开关（保活、提示音、实时通知）开启前先检测并申请通知权限（Android 13+），
  * 系统不再弹授权框时弹窗引导去系统设置手动开启。
  */
@@ -452,6 +453,8 @@ internal fun BackgroundRunSection(
     onToggleKeepalive: (Boolean) -> Unit,
     screenOnEnabled: Boolean,
     onToggleScreenOn: (Boolean) -> Unit,
+    screenCaptureBlocked: Boolean,
+    onToggleScreenCaptureBlocked: (Boolean) -> Unit,
     agentSoundEnabled: Boolean,
     onToggleAgentSound: (Boolean) -> Unit,
     liveNotificationEnabled: Boolean,
@@ -565,6 +568,18 @@ internal fun BackgroundRunSection(
                     AppSwitch(
                         checked = screenOnEnabled,
                         onCheckedChange = onToggleScreenOn
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.EyeOff,
+                title = stringResource(R.string.settings_screen_capture_block_title),
+                subtitle = stringResource(R.string.settings_screen_capture_block_subtitle),
+                trailing = {
+                    AppSwitch(
+                        checked = screenCaptureBlocked,
+                        onCheckedChange = onToggleScreenCaptureBlocked
                     )
                 }
             )

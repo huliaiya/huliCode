@@ -18,6 +18,10 @@ When on, the screen does not auto-sleep while the app stays foreground, suiting 
 
 Long use drains more battery; better plugged in.
 
+## Block Screenshots & Recording
+
+On by default. While on, screenshots and screen recording cannot capture the app (main window, plugin overlays and the fox floating window alike; captures come out black or are refused by the system), keeping conversations, credentials and other sensitive content from being captured. To take a screenshot yourself for feedback, turn it off on this page; it takes effect immediately without restarting the app. Turning it back on afterwards is recommended.
+
 ## Agent Completion Notifications
 
 On by default. With the app in background, AI completing a round or interrupting abnormally (errors, loop-judging interrupts, retry exhaustion, being interrupted by the system or network while backgrounded, etc.) pops a system notification naming the session and result; tap to go straight to that session. Multiple sessions each get their own notification, never overwriting. Cancelling on purpose yourself (tapping stop, deleting the session) does not post an interruption notification.

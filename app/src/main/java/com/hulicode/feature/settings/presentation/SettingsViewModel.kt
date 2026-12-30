@@ -247,6 +247,7 @@ class SettingsViewModel @Inject constructor(
 
     val keepaliveEnabled: StateFlow<Boolean> get() = generalHolder.keepaliveEnabled
     val screenOnEnabled: StateFlow<Boolean> get() = generalHolder.screenOnEnabled
+    val screenCaptureBlocked: StateFlow<Boolean> get() = generalHolder.screenCaptureBlocked
     val agentSoundEnabled: StateFlow<Boolean> get() = generalHolder.agentSoundEnabled
     val liveNotificationEnabled: StateFlow<Boolean> get() = generalHolder.liveNotificationEnabled
     val approvalNotificationEnabled: StateFlow<Boolean> get() = generalHolder.approvalNotificationEnabled
@@ -288,6 +289,7 @@ class SettingsViewModel @Inject constructor(
     val promptsAnnouncementOutdated: StateFlow<Boolean> get() = generalHolder.promptsAnnouncementOutdated
     fun setKeepaliveEnabled(enabled: Boolean) = generalHolder.setKeepaliveEnabled(enabled)
     fun setScreenOnEnabled(enabled: Boolean) = generalHolder.setScreenOnEnabled(enabled)
+    fun setScreenCaptureBlocked(blocked: Boolean) = generalHolder.setScreenCaptureBlocked(blocked)
     fun setAgentSoundEnabled(enabled: Boolean) = generalHolder.setAgentSoundEnabled(enabled)
     fun setLiveNotificationEnabled(enabled: Boolean) = generalHolder.setLiveNotificationEnabled(enabled)
     fun setApprovalNotificationEnabled(enabled: Boolean) = generalHolder.setApprovalNotificationEnabled(enabled)

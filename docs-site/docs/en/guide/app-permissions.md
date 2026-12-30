@@ -2,7 +2,7 @@
 
 "Settings → Permissions & background → App permissions" centrally manages system-level permissions the app needs. Permission status auto-refreshes when the page resumes (including returning from system settings); tapping already-granted items does nothing.
 
-Background keepalive, screen-on, AI completion notifications, live notifications and authorization-approval notification switches are on the [Background Running](/en/guide/background-run) page.
+Background keepalive, screen-on, block screenshots & recording (on by default), AI completion notifications, live notifications and authorization-approval notification switches are on the [Background Running](/en/guide/background-run) page.
 
 ## Install Unknown Apps
 

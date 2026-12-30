@@ -96,6 +96,23 @@ internal class PluginOverlayWindow(
         applyVisibility()
     }
 
+    /**
+     * 禁止截屏录屏开关即时生效：已挂载的浮层直接改窗口标志并 updateViewLayout，
+     * 不用关掉重开浮层；未挂载时只改 layoutParams，挂载时自然带上。
+     */
+    fun setScreenCaptureBlocked(blocked: Boolean) {
+        val next = if (blocked) {
+            layoutParams.flags or WindowManager.LayoutParams.FLAG_SECURE
+        } else {
+            layoutParams.flags and WindowManager.LayoutParams.FLAG_SECURE.inv()
+        }
+        if (next == layoutParams.flags) return
+        layoutParams.flags = next
+        if (isAttachedToWindow) {
+            runCatching { windowManager.updateViewLayout(this, layoutParams) }
+        }
+    }
+
     fun bindBridge(value: PluginOverlayBridge) {
         bridge = value
     }

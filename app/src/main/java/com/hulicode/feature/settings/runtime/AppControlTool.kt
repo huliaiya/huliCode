@@ -98,6 +98,7 @@ import com.hulicode.feature.agent.domain.preferences.LoopDetectionMode
 import com.hulicode.feature.settings.data.repository.PushEmailSecurity
 import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.PushWebhookType
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.data.repository.SyncSettingsRepository
 import com.hulicode.feature.settings.data.repository.FontSettingsRepository
@@ -158,6 +159,7 @@ class AppControlTool @Inject constructor(
     private val terminalSettings: TerminalSettingsRepository,
     private val keepaliveSettings: KeepaliveSettingsRepository,
     private val screenOnSettings: ScreenOnSettingsRepository,
+    private val screenCaptureSettings: ScreenCaptureSettingsRepository,
     private val agentSoundSettings: AgentSoundSettingsRepository,
     private val liveNotificationSettings: LiveNotificationSettingsRepository,
     private val approvalNotificationSettings: ApprovalNotificationSettingsRepository,
@@ -1578,6 +1580,7 @@ class AppControlTool @Inject constructor(
 
         put("keepalive.enabled", keepaliveSettings.snapshot())
         put("screenOn.enabled", screenOnSettings.snapshot())
+        put("screenCapture.blocked", screenCaptureSettings.snapshot())
         put("notifications.agentSound", agentSoundSettings.snapshot())
         put("notifications.live", liveNotificationSettings.snapshot())
         put("notifications.approval", approvalNotificationSettings.snapshot())
@@ -1878,6 +1881,7 @@ class AppControlTool @Inject constructor(
 
             "keepalive.enabled" -> keepaliveSettings.setEnabled(bool())
             "screenon.enabled" -> screenOnSettings.setEnabled(bool())
+            "screencapture.blocked" -> screenCaptureSettings.setBlocked(bool())
             "notifications.agentsound" -> agentSoundSettings.setEnabled(bool())
             "notifications.live" -> liveNotificationSettings.setEnabled(bool())
             "notifications.approval" -> approvalNotificationSettings.setEnabled(bool())

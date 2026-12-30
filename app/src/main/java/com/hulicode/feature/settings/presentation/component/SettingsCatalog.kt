@@ -356,6 +356,7 @@ internal fun settingsSearchItems(
     entry(R.string.settings_permission_apk_install, R.string.settings_permission_apk_install_desc, SettingsSection.AppPermissions, "")
     entry(R.string.settings_live_notification_title, R.string.settings_live_notification_subtitle, SettingsSection.BackgroundRun, "")
     entry(R.string.settings_screen_on_title, R.string.settings_screen_on_subtitle, SettingsSection.BackgroundRun, "")
+    entry(R.string.settings_screen_capture_block_title, R.string.settings_screen_capture_block_subtitle, SettingsSection.BackgroundRun, "截屏 截图 录屏 屏幕录制 禁止 防截屏 screenshot screen recording capture FLAG_SECURE privacy 隐私")
     entry(R.string.settings_permission_battery, R.string.settings_permission_battery_desc, SettingsSection.AppPermissions, "")
     entry(R.string.settings_approval_notification_title, R.string.settings_approval_notification_subtitle, SettingsSection.BackgroundRun, "")
     entry(R.string.settings_permission_accessibility, R.string.settings_permission_accessibility_desc, SettingsSection.AppPermissions, "")

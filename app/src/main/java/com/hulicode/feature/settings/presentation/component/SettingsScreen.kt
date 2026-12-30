@@ -117,6 +117,7 @@ fun SettingsScreen(
     val toggleableTools = remember { viewModel.toggleableTools() }
     val keepaliveEnabled by viewModel.keepaliveEnabled.collectAsStateWithLifecycle()
     val screenOnEnabled by viewModel.screenOnEnabled.collectAsStateWithLifecycle()
+    val screenCaptureBlocked by viewModel.screenCaptureBlocked.collectAsStateWithLifecycle()
     val agentSoundEnabled by viewModel.agentSoundEnabled.collectAsStateWithLifecycle()
     val liveNotificationEnabled by viewModel.liveNotificationEnabled.collectAsStateWithLifecycle()
     val approvalNotificationEnabled by viewModel.approvalNotificationEnabled.collectAsStateWithLifecycle()
@@ -570,6 +571,7 @@ fun SettingsScreen(
             deleteExternalWorkspaceSessions = deleteExternalWorkspaceSessions,
             keepaliveEnabled = keepaliveEnabled,
             screenOnEnabled = screenOnEnabled,
+            screenCaptureBlocked = screenCaptureBlocked,
             agentSoundEnabled = agentSoundEnabled,
             liveNotificationEnabled = liveNotificationEnabled,
             approvalNotificationEnabled = approvalNotificationEnabled,

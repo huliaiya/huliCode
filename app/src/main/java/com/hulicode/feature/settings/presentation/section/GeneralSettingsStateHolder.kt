@@ -13,6 +13,7 @@ import com.hulicode.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.hulicode.feature.settings.data.repository.LanguageSettingsRepository
 import com.hulicode.feature.settings.data.repository.LiveNotificationSettingsRepository
 import com.hulicode.feature.settings.data.repository.ReasoningLoopSettingsRepository
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import com.hulicode.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.hulicode.feature.settings.domain.model.DefaultSessionMode
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
@@ -38,6 +39,7 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val generalSettingsRepository: GeneralSettingsRepository,
     private val keepaliveSettingsRepository: KeepaliveSettingsRepository,
     private val screenOnSettingsRepository: ScreenOnSettingsRepository,
+    private val screenCaptureSettingsRepository: ScreenCaptureSettingsRepository,
     private val agentSoundSettingsRepository: AgentSoundSettingsRepository,
     private val liveNotificationSettingsRepository: LiveNotificationSettingsRepository,
     private val approvalNotificationSettingsRepository: ApprovalNotificationSettingsRepository,
@@ -49,6 +51,10 @@ class GeneralSettingsStateHolder @Inject constructor(
 
     private val _screenOnEnabled = MutableStateFlow(false)
     val screenOnEnabled: StateFlow<Boolean> = _screenOnEnabled.asStateFlow()
+
+    // 禁止截屏录屏默认开启：初值 true，避免设置页先闪一下关闭态。
+    private val _screenCaptureBlocked = MutableStateFlow(true)
+    val screenCaptureBlocked: StateFlow<Boolean> = _screenCaptureBlocked.asStateFlow()
 
     private val _agentSoundEnabled = MutableStateFlow(false)
     val agentSoundEnabled: StateFlow<Boolean> = _agentSoundEnabled.asStateFlow()
@@ -187,6 +193,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             screenOnSettingsRepository.enabledFlow.collectLatest {
                 _screenOnEnabled.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            screenCaptureSettingsRepository.blockedFlow.collectLatest {
+                _screenCaptureBlocked.value = it
             }
         }
 
@@ -418,6 +430,13 @@ class GeneralSettingsStateHolder @Inject constructor(
     fun setScreenOnEnabled(enabled: Boolean) {
         viewModelScope.launch {
             screenOnSettingsRepository.setEnabled(enabled)
+        }
+    }
+
+    // 仅持久化标志位——各窗口 FLAG_SECURE 的增删由窗口持有者监听 blockedFlow 即时完成。
+    fun setScreenCaptureBlocked(blocked: Boolean) {
+        viewModelScope.launch {
+            screenCaptureSettingsRepository.setBlocked(blocked)
         }
     }
 

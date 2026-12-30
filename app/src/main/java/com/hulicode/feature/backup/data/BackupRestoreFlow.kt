@@ -1570,6 +1570,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             approvalNotificationSettingsRepository.restore(meta.approvalNotificationEnabled)
         }
         if (full || meta.screenOnEnabled) screenOnSettingsRepository.restore(meta.screenOnEnabled)
+        if (full || !meta.screenCaptureBlocked) screenCaptureSettingsRepository.restore(meta.screenCaptureBlocked)
         if (full || meta.agentSoundEnabled) agentSoundSettingsRepository.restore(meta.agentSoundEnabled)
         if (full || !meta.autoRemoveStaleModels) {
             generalSettingsRepository.restoreAutoRemoveStaleModels(meta.autoRemoveStaleModels)

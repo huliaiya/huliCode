@@ -44,7 +44,7 @@ Can't find a switch? Start here: the Settings home is arranged in six groups, an
 | --- | --- | --- |
 | Tool Authorization | Authorization rules, disabling safety interception, per-tool switches (tool management) | [Tool Authorization](/en/guide/permissions), [Tool Catalog](/en/guide/tools) |
 | App Permissions | Install unknown apps, storage, battery optimization, autostart, overlay, Shizuku, accessibility (with auto-recovery), wireless-debug self-connect, Root | [App Permissions](/en/guide/app-permissions) |
-| Background Running | Keepalive, keep screen on, completion / live / approval notifications | [Background Running](/en/guide/background-run) |
+| Background Running | Keepalive, keep screen on, block screenshots & recording (on by default), completion / live / approval notifications | [Background Running](/en/guide/background-run) |
 | Push Notifications | WeCom, DingTalk, Feishu, Webhook and SMTP email push | [Push Notifications](/en/guide/push-notifications) |
 
 ## Data & Diagnostics

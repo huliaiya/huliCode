@@ -548,6 +548,7 @@ internal suspend fun BackupManagerImpl.buildMetadata(options: BackupOptions): Ba
         liveNotificationEnabled = if (options.appSettings) liveNotificationSettingsRepository.snapshot() else false,
         approvalNotificationEnabled = if (options.appSettings) approvalNotificationSettingsRepository.snapshot() else false,
         screenOnEnabled = if (options.appSettings) screenOnSettingsRepository.snapshot() else false,
+        screenCaptureBlocked = if (options.appSettings) screenCaptureSettingsRepository.snapshot() else true,
         agentSoundEnabled = if (options.appSettings) agentSoundSettingsRepository.snapshot() else false,
         autoRemoveStaleModels = if (options.appSettings) generalSettingsRepository.autoRemoveStaleModelsSnapshot() else true,
         startupSessionMode = if (options.appSettings) generalSettingsRepository.startupSessionModeSnapshot() else null,

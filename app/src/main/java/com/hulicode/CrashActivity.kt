@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hulicode.core.theme.AIEditorTheme
+import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.semanticColors
 import compose.icons.FeatherIcons
@@ -70,6 +71,10 @@ import java.util.Locale
 class CrashActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 禁止截屏录屏默认开启：独立子进程读同步镜像，手动关过才不加标志。
+        if (ScreenCaptureSettingsRepository.isBlockedSync(this)) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val threadName = intent.getStringExtra(EXTRA_THREAD_NAME) ?: "unknown"
