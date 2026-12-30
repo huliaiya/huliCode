@@ -35,7 +35,8 @@ class RunCompactor @Inject constructor(
             ?: modelResolver.effectiveProvider(sessionId)
         // 摘要仍用专用压缩模型（尊重用户选择），但保留最近消息的窗口预算按主聊天模型算，
         // 与自动压缩一致——否则小窗口的压缩模型会让手动压缩保留的最近上下文偏少。
-        val result = contextCompactor.compactIfNeeded(history, compactionProvider, sessionId, force = true, windowProvider = provider, onEvent = onEvent)
+        // 手动压缩不受可压缩量门槛与失败退避限制：用户明确要求就压，成功后退避清零。
+        val result = contextCompactor.compactIfNeeded(history, compactionProvider, sessionId, force = true, windowProvider = provider, onEvent = onEvent, manual = true)
         return result.compacted
     }
 

@@ -50,7 +50,16 @@ class ChatHistoryCoordinator @Inject constructor(
     private val agentRunManager: AgentRunManager
 ) {
     private val _messageLimit = MutableStateFlow<Map<String, Int>>(emptyMap())
-    private val defaultLimit = 30
+
+    // 默认一页 100 条：长工具任务一轮就几十条，30 条会让刚回答完的上文立刻被
+    // 挤出页面、看起来像历史消失。补载上限按会话保留、发新消息不重置。
+    private val defaultLimit = DEFAULT_MESSAGE_LIMIT
+
+    /** 每会话最近一次成功读到的消息帧：读库失败时保留它，不拿空列表覆盖。 */
+    private val lastGoodStates = object : LinkedHashMap<String, ChatMessagesState>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ChatMessagesState>): Boolean =
+            size > MAX_TRACKED_SESSIONS
+    }
 
     /**
      * 分页上限的天花板：整页消息（含正文 / 思考 / 工具参数）会常驻内存，每次表变更还要整页重查，
@@ -100,7 +109,7 @@ class ChatHistoryCoordinator @Inject constructor(
                 flowOf(ChatMessagesState(null, emptyList(), loaded = false))
             } else {
                 messageRepository.getMessagesBySessionPaged(id, limit).map { list ->
-                    ChatMessagesState(
+                    val state = ChatMessagesState(
                         sessionId = id,
                         messages = list.asSequence()
                             .filterNot {
@@ -115,11 +124,15 @@ class ChatHistoryCoordinator @Inject constructor(
                         isLoadingMore = false,
                         limit = limit
                     )
+                    synchronized(lastGoodStates) { lastGoodStates[id] = state }
+                    state
                 }.catch { e ->
-                    // 单行过大（旧数据/备份导入绕过写入上限）等读库异常不能崩进程：
-                    // 降级为空列表并停止补载，至少能进会话页看其它内容/删会话。
-                    FileLogger.e(TAG, "读取会话消息失败，已降级为空列表", e)
-                    emit(ChatMessagesState(sessionId = id, messages = emptyList(), loaded = true, hasMore = false, limit = limit))
+                    // 单行过大（旧数据/备份导入绕过写入上限）等读库异常不能崩进程，
+                    // 也不能降级为空列表装作历史没了：保留上一帧消息，hasMore 置真
+                    // 让上滑补载/retryLoad 能重新查询重试；首读就失败时同样可重试。
+                    FileLogger.e(TAG, "读取会话消息失败，保留上一帧并等待重试", e)
+                    val lastGood = synchronized(lastGoodStates) { lastGoodStates[id] }
+                    emit(retainedStateOnReadFailure(lastGood, id, limit))
                 }.flowOn(Dispatchers.Default)
                     .onEach {
                         loadedMessageLimits[id] = limit
@@ -221,10 +234,37 @@ class ChatHistoryCoordinator @Inject constructor(
     private fun raiseLimitByPage(sessionId: String) {
         val currentLimit = _messageLimit.value[sessionId] ?: defaultLimit
         if (currentLimit >= maxMessageLimit) return
-        // 按当前上限的一定比例递增：一轮长过程折叠后可见项很少，定步长 30 条要连续补载很多次才能翻过它。
+        // 按当前上限的一定比例递增：一轮长过程折叠后可见项很少，定步长要连续补载很多次才能翻过它。
         // 单次步长封顶 90：每次补载都要重查、重转换并重建列表，步长随上限无界增长会让单次卡顿越来越长。
-        _messageLimit.value = _messageLimit.value +
-            (sessionId to (currentLimit + (currentLimit / 2).coerceIn(30, 90)).coerceAtMost(maxMessageLimit))
+        setMessageLimit(
+            sessionId,
+            (currentLimit + (currentLimit / 2).coerceIn(30, 90)).coerceAtMost(maxMessageLimit)
+        )
+    }
+
+    /**
+     * 读库失败后的重试入口：抬高一页上限触发重新查询（失败帧 hasMore 为真，
+     * 上滑补载走同一路径）。已在上限时回落一条再查，避免上限不变查不重跑。
+     */
+    fun retryLoad(sessionId: String) {
+        val currentLimit = _messageLimit.value[sessionId] ?: defaultLimit
+        if (currentLimit >= maxMessageLimit) {
+            setMessageLimit(sessionId, maxMessageLimit - 1)
+        } else {
+            raiseLimitByPage(sessionId)
+        }
+    }
+
+    /** 写入分页上限并修剪旧会话条目；当前会话的补载进度永不因发新消息被重置。 */
+    private fun setMessageLimit(sessionId: String, limit: Int) {
+        var next = _messageLimit.value + (sessionId to limit)
+        if (next.size > MAX_TRACKED_SESSIONS) {
+            next = next.entries
+                .filter { it.key == sessionId }
+                .plus(next.entries.filter { it.key != sessionId }.takeLast(MAX_TRACKED_SESSIONS - 1))
+                .associate { it.key to it.value }
+        }
+        _messageLimit.value = next
     }
 
     /** 搜索命中跳转：先把分页上限抬到足以包含目标消息，再登记待定位消息。 */
@@ -254,7 +294,7 @@ class ChatHistoryCoordinator @Inject constructor(
     private fun raiseLimitTo(sessionId: String, needed: Int) {
         val current = _messageLimit.value[sessionId] ?: defaultLimit
         if (needed > current) {
-            _messageLimit.value = _messageLimit.value + (sessionId to needed.coerceAtMost(maxMessageLimit))
+            setMessageLimit(sessionId, needed.coerceAtMost(maxMessageLimit))
         }
     }
 
@@ -354,10 +394,26 @@ class ChatHistoryCoordinator @Inject constructor(
         }
     }
 
-    private companion object {
-        const val TAG = "AIAgentViewModel"
+    companion object {
+        const val DEFAULT_MESSAGE_LIMIT = 100
+        const val MAX_TRACKED_SESSIONS = 16
+        private const val TAG = "AIAgentViewModel"
 
         /** 空 legacy 列表的占位路径，避免 Room 生成空 IN 列表。 */
         const val LEGACY_NONE_PATH = "\u0000"
     }
 }
+
+/**
+ * 读库失败时要展示的帧：有上一帧就原样保留消息（只把 hasMore 置真、limit 对齐
+ * 本次查询，让补载/重试能重新查询）；首读失败返回空帧但 hasMore 为真可重试，
+ * 不再 hasMore=false 把整段历史装成不存在且无法补载。
+ */
+internal fun retainedStateOnReadFailure(
+    lastGood: ChatMessagesState?,
+    sessionId: String,
+    limit: Int
+): ChatMessagesState =
+    lastGood?.takeIf { it.sessionId == sessionId }
+        ?.copy(loaded = true, hasMore = true, isLoadingMore = false, limit = limit)
+        ?: ChatMessagesState(sessionId = sessionId, messages = emptyList(), loaded = true, hasMore = true, limit = limit)

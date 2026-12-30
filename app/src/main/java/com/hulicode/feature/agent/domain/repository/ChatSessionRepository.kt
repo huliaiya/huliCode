@@ -75,6 +75,17 @@ interface ChatSessionRepository {
 
     suspend fun claimLegacySessions(sessionIds: List<String>, backendInstanceId: String, workspaceId: String): Int
 
+    /**
+     * 实例身份变化时把同工作区、同内置后端类型的旧身份会话改挂当前实例，
+     * 返回迁移条数。默认不迁移（测试替身），Room 实现覆写。
+     */
+    suspend fun migrateBackendInstanceId(
+        workspaceId: String,
+        workspacePath: String,
+        instancePrefix: String,
+        newInstanceId: String
+    ): Int = 0
+
     /** 同路径是否存在已绑定到其他 workspace/后端实例的会话，供 legacy 准入 fail-closed。 */
     suspend fun hasConflictingWorkspaceOnPath(path: String, instanceId: String, id: String): Boolean
 

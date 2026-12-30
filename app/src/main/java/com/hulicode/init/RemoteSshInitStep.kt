@@ -49,9 +49,11 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
                         withContext(Dispatchers.IO) { app.remoteSshConnection.disconnect() }
                         return@collectLatest
                     }
-                    val remoteIdentity = config?.let {
-                        listOf(profileId, it.host, it.port.toString(), it.username, it.remoteWorkspacePath).joinToString("\u0000")
-                    } ?: "unconfigured:$profileId"
+                    // 实例身份只用持久配置 id（容器 profile id）：此前拼 host/port/
+                    // 账号/远程路径，改任一连接参数身份就变，旧会话被列表过滤看似
+                    // 消失。配置未就绪时也用同一 id，就绪后不换身份、不孤立会话；
+                    // 旧身份会话由 SessionCoordinator 进入工作区时批量迁移。
+                    val remoteIdentity = profileId
                     // 仅配置真变化才刷新实例并断开旧连接。实例 ID 不一致可能只是
                     // 激活后端切换滞后/同步中，此时断开 SSH 会把正在跑的任务打断；
                     // 下面的 updateBuiltinInstance 会把实例对齐，无需断连。

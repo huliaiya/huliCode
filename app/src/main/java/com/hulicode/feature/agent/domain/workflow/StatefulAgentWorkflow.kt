@@ -75,6 +75,15 @@ class StatefulAgentWorkflow @Inject constructor(
         const val MAX_ITERATIONS_PER_RUN = com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings.DEFAULT_MAX_ITERATIONS_PER_RUN
     }
 
+    // 压缩连续失败计数按会话跨轮保留：此前每条新消息清零，摘要失败后每轮都重试
+    // 并刷屏。计数只由压缩成功清零（见 LlmRequestPipeline）；新一轮最多探活一次，
+    // 实际是否调用摘要模型由 ContextCompactor 的退避冷却把关。
+    private val compactionFailureCounts = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, Int>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>) = size > 64
+        }
+    )
+
     // 实测输入量只对同一份技能前缀有效。按回复 id 匹配，回滚/重启缺少指纹时重新估算。
     private val measuredSkills = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, Map<String, String>>() {
@@ -416,9 +425,13 @@ class StatefulAgentWorkflow @Inject constructor(
             elapsedMs = (System.nanoTime() - providerStartedNs) / 1_000_000,
             details = "operation=$providerStartedNs"
         )
-        // 压缩失败计数：达到上限后本轮不再尝试请求前压缩，避免每次 LLM 调用都白试；
+        // 压缩失败计数：从该会话上一轮的连续失败数续起，不每轮清零。达到上限后
+        // 本轮不再尝试请求前压缩；新一轮回落一格探活一次，避免永久跳过自动压缩。
         // 超限恢复走独立计数，失败过也不堵死恢复路径。
-        var compactionFailureCount = 0
+        val compactionSessionKey = currentContext.sessionId
+        var compactionFailureCount = compactionSessionKey
+            ?.let { compactionFailureCounts[it] ?: 0 }
+            ?.coerceAtMost(2) ?: 0
         val metadata = modelResolver.metadataFor(aiProvider)
         // 思考能力随模型走：每次请求刷新，切模型后档位集合立即变化（resolver 用它判断能否关闭与降级目标）。
         aiProvider.reasoningCapability = metadata.toReasoningCapability()
@@ -612,6 +625,13 @@ class StatefulAgentWorkflow @Inject constructor(
                         baselineEstimate = result.baselineEstimate
                         baselineUsage = result.baselineUsage
                         compactionFailureCount = result.compactionFailureCount
+                        compactionSessionKey?.let { key ->
+                            if (compactionFailureCount > 0) {
+                                compactionFailureCounts[key] = compactionFailureCount
+                            } else {
+                                compactionFailureCounts.remove(key)
+                            }
+                        }
                         overflowRecoveryCount = result.overflowRecoveryCount
                         snapshotRecoveryTried = result.snapshotRecoveryTried
                         hookToolCalls += result.toolCalls

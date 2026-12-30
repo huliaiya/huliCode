@@ -187,7 +187,8 @@ class ContextCompactorTest {
     @Test
     fun currentUsageTriggersBeforeSending() = runTest {
         prepare()
-        val original = history(100)
+        // 历史量须超过可压缩量门槛（512），否则自动压缩按无收益跳过。
+        val original = history(2_000)
         assertFalse(compactor.compactIfNeeded(original, provider).compacted)
         coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
         val events = mutableListOf<AgentEvent>()
@@ -314,13 +315,14 @@ class ContextCompactorTest {
             AgentMessageRecord(id = "goal", sessionId = "session", role = MessageRole.USER, content = "continue the task", timestamp = 150)
         )
         coEvery { messages.getCompactionCandidates("session") } returns rows
+        // 可压缩量低于门槛：自动路径（哪怕用量锚点超预算）不跑无收益摘要、不落库。
         val automatic = compactor.compactIfNeeded(original, provider, sessionId = "session", currentInputTokens = 99_999)
-        assertTrue(automatic.compacted)
-        assertTrue(ContextTokenEstimator.estimate("", automatic.messages, emptyList()) >=
-            ContextTokenEstimator.estimate("", original, emptyList()))
+        assertFalse(automatic.compacted)
         coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
 
-        val forced = compactor.compactIfNeeded(original, provider, sessionId = "session", force = true)
+        // 手动 /compress 不受门槛限制，用户明确要求就压并落库。
+        val forced = compactor.compactIfNeeded(original, provider, sessionId = "session", force = true, manual = true)
         assertTrue(forced.compacted)
         assertSame(original.last(), forced.messages.last())
         coVerify(exactly = 1) { messages.commitCompaction("session", listOf("old", "answer"), any(), any(), rows) }
@@ -494,5 +496,61 @@ class ContextCompactorTest {
         assertNotEquals("only", tail.id)
         assertTrue(tail.content.length < 30_000)
         assertTrue(ContextTokenEstimator.estimate("", result.messages, emptyList()) < 14_400)
+    }
+
+    @Test
+    fun fixedOverheadFillingBudgetSkipsUselessSummaryWithoutFailureEvent() = runTest {
+        prepare()
+        // 固定开销（系统提示估算 2 万）已占满预算、对话只有约 3k：force 恢复路径
+        // 也不跑注定无收益的摘要、不弹压缩失败，上层据固定开销超限报明确错误。
+        val original = history(3_000)
+        val events = mutableListOf<AgentEvent>()
+        val result = compactor.compactIfNeeded(
+            original, provider, sessionId = "fixed-full", force = true,
+            systemPrompt = "汉".repeat(20_000), onEvent = { events.add(it) }
+        )
+        assertFalse(result.compacted)
+        assertSame(original, result.messages)
+        assertTrue(events.none { it is AgentEvent.CompactionStarted })
+        assertTrue(events.none { it is AgentEvent.CompactionFailed })
+        coVerify(exactly = 0) { provider.complete(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun fallbackEntersBackoffAndManualBypassesIt() = runTest {
+        prepare()
+        var now = 0L
+        compactor.clock = { now }
+        var calls = 0
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } answers {
+            calls++
+            throw IllegalStateException("HTTP 503: upstream unavailable")
+        }
+        val original = history()
+        val first = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true)
+        assertTrue(first.compacted)
+        assertTrue((first.messages[1] as AgentMessage.AssistantMessage).content.contains("本地兜底摘要"))
+        val callsAfterFirst = calls
+        assertTrue(callsAfterFirst > 0)
+        assertEquals(1, compactor.backoff.failures("backoff"))
+
+        // 冷却期内自动压缩直走本地兜底，不再重试模型摘要（防每轮白花调用）。
+        val second = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true)
+        assertTrue(second.compacted)
+        assertEquals(callsAfterFirst, calls)
+        assertEquals(1, compactor.backoff.failures("backoff"))
+
+        // 手动压缩不受退避限制，立即重试模型摘要。
+        val manual = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true, manual = true)
+        assertTrue(manual.compacted)
+        assertTrue(calls > callsAfterFirst)
+
+        // 冷却到期后模型摘要成功，退避清零。
+        now += CompactionBackoff.BASE_COOLDOWN_MS * 4
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } returns
+            AIResponse("Concise handoff", stopReason = "stop")
+        val recovered = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true)
+        assertTrue(recovered.compacted)
+        assertEquals(0, compactor.backoff.failures("backoff"))
     }
 }

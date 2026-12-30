@@ -43,6 +43,9 @@ class ExecutionBackendInitStep(private val appScope: CoroutineScope) : AppInitSt
         appScope.launch {
             app.containerSettingsRepository.activeProfileFlow.distinctUntilChanged().collect { profile ->
                 if (profile.mode == com.hulicode.feature.execution.domain.ExecutionMode.LOCAL_PROOT) {
+                    // 实例身份用持久配置 id（profile.id），不拼可变字段：改容器
+                    // 配置不换身份，旧会话不被过滤；身份真变化时旧会话由
+                    // SessionCoordinator 进入工作区时批量迁移到当前实例。
                     app.executionBackendRegistry.updateBuiltinInstance(
                         com.hulicode.feature.execution.domain.ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID,
                         profile.id

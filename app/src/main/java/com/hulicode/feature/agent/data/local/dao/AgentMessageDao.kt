@@ -247,16 +247,43 @@ interface AgentMessageDao {
 
     @Query(
         "SELECT DISTINCT sessionId FROM agent_messages " +
-            "WHERE isContextSummary = 1 AND isCompacted = 0 AND content LIKE :prefix || '%'"
+            "WHERE isContextSummary = 1 AND content LIKE :prefix || '%'"
     )
     suspend fun localFallbackSummarySessionIds(prefix: String): List<String>
 
+    /**
+     * 被后续压缩吞掉的兜底摘要：它覆盖的原文改挂到吞掉它的摘要名下。原文继续
+     * 保持压缩（模型摘要已包含其信息，不重复回放），但归属链不再断在兜底行上——
+     * 日后模型摘要被删/回退时原文能直接恢复，而不是先复活一份抽取式兜底。
+     */
+    @Query(
+        """
+        UPDATE agent_messages
+        SET compactedBySummaryId = (
+            SELECT f.compactedBySummaryId FROM agent_messages f
+            WHERE f.id = agent_messages.compactedBySummaryId
+        )
+        WHERE isCompacted = 1 AND compactedBySummaryId IN (
+            SELECT fb.id FROM agent_messages fb
+            WHERE fb.isContextSummary = 1 AND fb.isCompacted = 1
+              AND fb.compactedBySummaryId IS NOT NULL
+              AND fb.content LIKE :prefix || '%'
+              AND EXISTS (
+                  SELECT 1 FROM agent_messages owner
+                  WHERE owner.id = fb.compactedBySummaryId
+              )
+        )
+        """
+    )
+    suspend fun reassignCompactedBySwallowedLocalFallback(prefix: String): Int
+
+    /** 存活兜底（或吞它的摘要已不存在）覆盖的原文直接恢复参与回放。 */
     @Query(
         """
         UPDATE agent_messages SET isCompacted = 0, compactedBySummaryId = NULL
         WHERE isCompacted = 1 AND compactedBySummaryId IN (
             SELECT id FROM agent_messages
-            WHERE isContextSummary = 1 AND isCompacted = 0 AND content LIKE :prefix || '%'
+            WHERE isContextSummary = 1 AND content LIKE :prefix || '%'
         )
         """
     )
@@ -264,7 +291,7 @@ interface AgentMessageDao {
 
     @Query(
         "DELETE FROM agent_messages " +
-            "WHERE isContextSummary = 1 AND isCompacted = 0 AND content LIKE :prefix || '%'"
+            "WHERE isContextSummary = 1 AND content LIKE :prefix || '%'"
     )
     suspend fun deleteLocalFallbackSummaries(prefix: String): Int
 
@@ -272,19 +299,29 @@ interface AgentMessageDao {
      * 恢复旧版已落库的本地兜底压缩：模型摘要失败时抽取式摘要曾被写进历史并
      * 标记原文已压缩，原文从回放里消失。冷启动时把原文恢复、删掉兜底摘要与
      * 配对标记，下一轮重新尝试模型摘要。被兜底吞掉的旧模型摘要一并恢复存活，
-     * 它覆盖的历史继续保持压缩。返回恢复的原文行数。
+     * 它覆盖的历史继续保持压缩。
+     *
+     * 兜底本身已被后续模型压缩吞掉时（兜底行 isCompacted=1）同样处理：覆盖
+     * 原文先改挂到吞它的模型摘要（链式兜底逐层改挂至收敛），再删兜底行；
+     * 吞它的摘要已不存在则原文直接恢复。返回恢复/改挂的原文行数。
      */
     @Transaction
     suspend fun restoreLocalFallbackCompactions(prefix: String): Int {
         val sessionIds = localFallbackSummarySessionIds(prefix)
         if (sessionIds.isEmpty()) return 0
+        var reassigned = 0
+        while (true) {
+            val moved = reassignCompactedBySwallowedLocalFallback(prefix)
+            if (moved == 0) break
+            reassigned += moved
+        }
         val restored = restoreCompactedByLocalFallback(prefix)
         deleteLocalFallbackSummaries(prefix)
         sessionIds.forEach { sessionId ->
             deleteOrphanCompactionMarkers(sessionId)
             resetLastInputTokens(sessionId)
         }
-        return restored
+        return restored + reassigned
     }
 
     @Query("DELETE FROM agent_messages")

@@ -226,6 +226,24 @@ interface ChatSessionDao {
     @Query("UPDATE chat_sessions SET backendInstanceId = :backendInstanceId, workspaceId = :workspaceId WHERE id IN (:sessionIds) AND backendInstanceId IS NULL AND workspaceId IS NULL")
     suspend fun claimLegacySessions(sessionIds: List<String>, backendInstanceId: String, workspaceId: String): Int
 
+    /**
+     * 实例身份变化迁移：同工作区（workspaceId+path）、同内置后端类型前缀的旧身份
+     * 会话改挂当前实例。只改 backendInstanceId，repo 绑定、消息与标题原样保留，
+     * 避免身份一变旧会话被列表过滤、看似消失（数据其实还在库里）。
+     */
+    @Query(
+        "UPDATE chat_sessions SET backendInstanceId = :newInstanceId " +
+            "WHERE workspaceId = :workspaceId AND workspacePath = :workspacePath " +
+            "AND backendInstanceId IS NOT NULL AND backendInstanceId != :newInstanceId " +
+            "AND backendInstanceId LIKE :instancePrefix || '%'"
+    )
+    suspend fun migrateBackendInstanceId(
+        workspaceId: String,
+        workspacePath: String,
+        instancePrefix: String,
+        newInstanceId: String
+    ): Int
+
     /** 指定父会话的全部子会话（子代理），按最近更新降序。 */
     @Query("SELECT * FROM chat_sessions WHERE parentId = :parentId ORDER BY updatedAt DESC")
     fun getSubSessionsByParent(parentId: String): Flow<List<ChatSessionEntity>>

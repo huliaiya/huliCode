@@ -178,6 +178,34 @@ class SessionCoordinator @Inject constructor(
     @Volatile
     private var pendingNewSessionWorkspace: Pair<WorkspaceRef, String>? = null
 
+    /**
+     * 焦点抖动快照：SSH 断开重连、容器重启、切后端时 current 工作区会短暂变 null
+     * 或换 ref，抖动前选中的会话记在这里；焦点在窗口内回到同一 ref+path 时恢复它，
+     * 不按启动模式落到新空会话（用户看到的「上面的消息全没了」多半是被切走了）。
+     */
+    private data class FocusLossSnapshot(
+        val ref: WorkspaceRef?,
+        val path: String,
+        val sessionId: String,
+        val atMs: Long
+    )
+
+    @Volatile
+    private var focusLossSnapshot: FocusLossSnapshot? = null
+
+    private fun recordFocusLoss() {
+        val sessionId = _currentSessionId.value ?: return
+        val focus = _workspaceFocus.value
+        if (focus.path.isBlank()) return
+        focusLossSnapshot = FocusLossSnapshot(focus.ref, focus.path, sessionId, System.currentTimeMillis())
+    }
+
+    private fun freshFocusLossSnapshot(ref: WorkspaceRef?, path: String): FocusLossSnapshot? =
+        focusLossSnapshot?.takeIf {
+            it.ref == ref && it.path == path &&
+                System.currentTimeMillis() - it.atMs in 0..FOCUS_JITTER_WINDOW_MS
+        }
+
     fun prepareFollowSession(
         workspaceRef: WorkspaceRef,
         workspacePath: String,
@@ -235,7 +263,14 @@ class SessionCoordinator @Inject constructor(
     private fun applyCurrentWorkspace(workspace: Workspace, host: Host) {
         val focus = WorkspaceFocus(workspace.ref, workspace.path)
         if (_workspaceFocus.value == focus && _currentWorkspaceModel.value?.ref == workspace.ref) return
-        select(null)
+        val jitter = freshFocusLossSnapshot(workspace.ref, workspace.path)
+        if (jitter != null && _currentSessionId.value == jitter.sessionId) {
+            // 焦点抖动后回到同一工作区且选中未变：不清空，落点逻辑恢复抖动前会话。
+            FileLogger.i(TAG, "工作区焦点恢复，保留抖动前会话 ${jitter.sessionId}")
+        } else {
+            recordFocusLoss()
+            select(null)
+        }
         _isLoadingSessions.value = true
         _currentWorkspaceModel.value = workspace
         _workspaceFocus.value = focus
@@ -244,10 +279,14 @@ class SessionCoordinator @Inject constructor(
         host.onFocusReplaced()
     }
 
-    /** 切后端期间 current 会短暂为 null：清空焦点，避免把旧路径套到新后端上读文件。 */
+    /**
+     * 切后端/断连期间 current 会短暂为 null：清空焦点避免把旧路径套到新后端上读
+     * 文件，但不无条件清空选中会话——记下抖动快照并保留当前会话可见，焦点恢复
+     * 到同一工作区时回到它；真切到别的工作区时 applyCurrentWorkspace 再换落点。
+     */
     private fun clearCurrentWorkspace(host: Host) {
         if (_workspaceFocus.value.path.isBlank() && _currentWorkspaceModel.value == null) return
-        select(null)
+        recordFocusLoss()
         _isLoadingSessions.value = true
         _currentWorkspaceModel.value = null
         _workspaceFocus.value = WorkspaceFocus(null, "")
@@ -399,6 +438,39 @@ class SessionCoordinator @Inject constructor(
                 .groupBy { it.parentId!! }
         }
 
+    /** 已迁移过的「实例+工作区」组合，避免每次焦点变化都扫一遍更新。 */
+    private val migratedScopeKeys = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * 实例身份变化（旧版 SSH 身份拼 host/port/路径、改配置、profile 变化）后，
+     * 旧会话的 backendInstanceId 与当前实例不一致会被列表过滤、看似消失。进入
+     * 工作区时把同工作区（workspaceId+path 相同）、同内置后端类型的旧身份会话
+     * 批量改挂当前实例，列表立即可见；只改实例 id，不动 repo 绑定与消息。
+     */
+    private suspend fun migrateOrphanSessions(focus: WorkspaceFocus) {
+        val scope = buildQueryScope(workspaceRepository.workspaces.value, focus) ?: return
+        val prefix = builtinInstancePrefix(scope.instanceId) ?: return
+        val visible = workspaceRepository.workspaces.value
+            .filter { it.ref.backendInstanceId == scope.instanceId }
+        for (workspace in visible) {
+            val key = scope.instanceId + "\u0000" + workspace.id
+            if (!migratedScopeKeys.add(key)) continue
+            runCatching {
+                chatSessionRepository.migrateBackendInstanceId(
+                    workspaceId = workspace.id,
+                    workspacePath = workspace.path,
+                    instancePrefix = prefix,
+                    newInstanceId = scope.instanceId
+                )
+            }.onSuccess { moved ->
+                if (moved > 0) FileLogger.i(TAG, "迁移 $moved 个旧实例会话到当前后端实例，工作区 ${workspace.path}")
+            }.onFailure {
+                migratedScopeKeys.remove(key)
+                FileLogger.w(TAG, "迁移旧实例会话失败，下次进入重试: ${it.message}")
+            }
+        }
+    }
+
     /** 订阅当前工作区：首屏按配置决定是立即落地还是等调用方配置后再落地。 */
     suspend fun observeCurrentWorkspace(host: Host) {
         workspaceRepository.current.collect { workspace ->
@@ -424,6 +496,7 @@ class SessionCoordinator @Inject constructor(
             val ref = focus.ref ?: return@collectLatest
             if (path.isBlank()) return@collectLatest
             host.resetExternalForWorkspaceSwitch()
+            migrateOrphanSessions(focus)
             val roots = workspaceSessionsSnapshot(focus)
             val pending = pendingFollowSession?.takeIf {
                 it.workspacePath == path && it.ref == ref
@@ -439,11 +512,19 @@ class SessionCoordinator @Inject constructor(
                 sessionInWorkspace(focus, id) != null
             }
             val pendingSessionId = pendingSession?.id
+            // 焦点抖动恢复优先于启动模式：断连重连回到同一工作区时回到抖动前会话，
+            // 不新建空会话。待跟进/待新建是用户明确动作，仍排在抖动恢复之前。
+            val jitterRestoreId = if (pendingSessionId == null && pendingNew == null) {
+                freshFocusLossSnapshot(ref, path)?.sessionId
+                    ?.takeIf { sessionInWorkspace(focus, it) != null }
+            } else {
+                null
+            }
             val restoreSavedSession = restoreSavedSessionOnInitialWorkspace
             restoreSavedSessionOnInitialWorkspace = false
             val savedSessionRunning = savedId?.let(agentRunManager::isSessionRunning) == true
             val startupSessionMode = if (
-                pendingSessionId == null && pendingNew == null &&
+                pendingSessionId == null && pendingNew == null && jitterRestoreId == null &&
                 !(restoreSavedSession && savedId != null) && !savedSessionRunning
             ) {
                 generalSettingsRepository.startupSessionMode()
@@ -461,6 +542,7 @@ class SessionCoordinator @Inject constructor(
             } else {
                 resolveStartupSessionId(
                     pendingSessionId = pendingSessionId,
+                    jitterRestoreSessionId = jitterRestoreId,
                     savedSessionId = savedId,
                     restoreSavedSession = restoreSavedSession,
                     savedSessionRunning = savedSessionRunning,
@@ -470,6 +552,7 @@ class SessionCoordinator @Inject constructor(
                 ) ?: createAndUpsertSession(ref, path)
             }
             select(targetId)
+            if (targetId == jitterRestoreId) focusLossSnapshot = null
             if (targetId == pendingSessionId) pending?.messageId?.let { host.revealMessage(targetId, it) }
             // 显式固定了初始模式时，复用的空会话也要跟上，否则改完设置回到聊天页看到的仍是旧模式；
             // 「记住上次选择」不动它：空会话自己的模式就是用户上次的选择。
@@ -852,10 +935,23 @@ class SessionCoordinator @Inject constructor(
 
         /** 空 legacy 列表的占位路径，避免 Room 生成空 IN 列表。 */
         const val LEGACY_NONE_PATH = "\u0000"
+
+        /** 焦点抖动恢复窗口：断连重连/容器重启通常在此时间内回到同一工作区。 */
+        const val FOCUS_JITTER_WINDOW_MS = 10 * 60_000L
     }
 }
 
-/** 启动时落到哪个会话：待跟进会话 > 恢复上次选中 > 运行中的上次会话 > 按启动模式选最近/空会话，都没有则新建。 */
+/**
+ * 内置后端实例 id 的类型前缀（实例 id 形如 `builtin:remote-ssh:<持久配置 id>`）。
+ * 旧身份会话迁移只在同类型内进行，插件后端实例不参与，避免跨后端串会话。
+ */
+internal fun builtinInstancePrefix(instanceId: String): String? = when {
+    instanceId.startsWith("builtin:remote-ssh:") -> "builtin:remote-ssh:"
+    instanceId.startsWith("builtin:local-proot:") -> "builtin:local-proot:"
+    else -> null
+}
+
+/** 启动时落到哪个会话：待跟进 > 焦点抖动恢复 > 恢复上次选中 > 运行中的上次会话 > 按启动模式选最近/空会话，都没有则新建。 */
 internal fun resolveStartupSessionId(
     pendingSessionId: String?,
     savedSessionId: String?,
@@ -863,9 +959,11 @@ internal fun resolveStartupSessionId(
     savedSessionRunning: Boolean,
     recentSessionId: String?,
     emptyRecentSessionId: String?,
-    startupSessionMode: StartupSessionMode?
+    startupSessionMode: StartupSessionMode?,
+    jitterRestoreSessionId: String? = null
 ): String? = when {
     pendingSessionId != null -> pendingSessionId
+    jitterRestoreSessionId != null -> jitterRestoreSessionId
     restoreSavedSession && savedSessionId != null -> savedSessionId
     savedSessionRunning && savedSessionId != null -> savedSessionId
     recentSessionId == null -> null

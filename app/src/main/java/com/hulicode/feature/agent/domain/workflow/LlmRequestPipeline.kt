@@ -215,6 +215,16 @@ class LlmRequestPipeline @Inject constructor(
         var currentBaselineEstimate = baselineEstimate
         var currentBaselineUsage = baselineUsage
         var compactionFailures = compactionFailureCount
+        // 压缩失败计数由压缩事件驱动并跨轮保留（工作流按会话存取）：失败累加、
+        // 压缩成功清零；普通 LLM 调用成功不清零，否则每轮计数归零、退避形同虚设。
+        val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
+            when (event) {
+                is AgentEvent.CompactionFailed -> compactionFailures++
+                is AgentEvent.CompactionCompleted -> compactionFailures = 0
+                else -> Unit
+            }
+            sendEvent(event)
+        }
         var overflowRecoveries = overflowRecoveryCount
         var snapshotRecoveryTriedState = snapshotRecoveryTried
         var compactedMessages = currentState.messages
@@ -255,7 +265,7 @@ class LlmRequestPipeline @Inject constructor(
                     tools,
                     fixedOverhead,
                     roomSessionId,
-                    sendEvent
+                    compactionEvent
                 )
                 if (compaction.compacted) {
                     currentState = currentState.copy(messages = compaction.messages)
@@ -307,11 +317,9 @@ class LlmRequestPipeline @Inject constructor(
                 tools,
                 predictedInput,
                 roomSessionId,
-                hook
-            ) { event ->
-                if (event is AgentEvent.CompactionFailed) compactionFailures++
-                sendEvent(event)
-            }
+                hook,
+                compactionEvent
+            )
             compactedMessages = compaction.messages
             if (compaction.compacted) {
                 currentState = currentState.copy(messages = compaction.messages)
@@ -352,7 +360,7 @@ class LlmRequestPipeline @Inject constructor(
                 tools,
                 predictedInput,
                 roomSessionId,
-                sendEvent,
+                compactionEvent,
                 contextLimitHint = hint
             )
             if (!recovery.compacted) break
@@ -406,7 +414,7 @@ class LlmRequestPipeline @Inject constructor(
                     tools,
                     predictedInput,
                     roomSessionId,
-                    sendEvent,
+                    compactionEvent,
                     contextLimitHint = hint
                         .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
                 )
@@ -899,7 +907,7 @@ class LlmRequestPipeline @Inject constructor(
                             )
                             val recovery = runCompactor.recoverFromOverflow(
                                 attemptMessages, context, compactionProvider(), provider,
-                                attemptPrompt, tools, predictedInput, roomSessionId, sendEvent,
+                                attemptPrompt, tools, predictedInput, roomSessionId, compactionEvent,
                                 // 压缩目标与网关恢复同口径 <=60k，不按比例给
                                 // 仍吃紧的 hint。
                                 contextLimitHint = GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS
@@ -984,7 +992,7 @@ class LlmRequestPipeline @Inject constructor(
                                 tools,
                                 maxOf(predictedInput, attemptPredicted),
                                 roomSessionId,
-                                sendEvent,
+                                compactionEvent,
                                 contextLimitHint = hint
                                     .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS),
                                 transient = false
@@ -1086,7 +1094,7 @@ class LlmRequestPipeline @Inject constructor(
                     tools,
                     predictedInput,
                     roomSessionId,
-                    sendEvent,
+                    compactionEvent,
                     contextLimitHint = contextLimitFromOverflowText(aiResponse.stopDetail.orEmpty())
                         ?: (configuredContext * Math.pow(0.7, overflowRecoveries.toDouble())).toInt()
                             .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
@@ -1172,8 +1180,9 @@ class LlmRequestPipeline @Inject constructor(
                         messageId = responseMessageId
                     )
                     // 本次调用已成功，允许后续轮次再次发生超限时重新走强制压缩。
+                    // compactionFailures 不在此清零：它记录压缩本身的连续失败，
+                    // 只由压缩成功事件清零并跨轮保留，配合退避防止每轮重试摘要。
                     overflowRecoveries = 0
-                    compactionFailures = 0
                     snapshotRecoveryTriedState = false
                 }
             }
@@ -1259,7 +1268,7 @@ class LlmRequestPipeline @Inject constructor(
                     tools,
                     predictedInput,
                     roomSessionId,
-                    sendEvent,
+                    compactionEvent,
                     contextLimitHint = contextLimitFromOverflowError(error)
                         ?: (configuredContext * Math.pow(0.7, overflowRecoveries.toDouble())).toInt()
                             .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
