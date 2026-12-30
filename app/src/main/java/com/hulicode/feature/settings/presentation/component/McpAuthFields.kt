@@ -1,7 +1,6 @@
 package com.hulicode.feature.settings.presentation.component
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,10 +20,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -90,7 +88,7 @@ internal fun McpAuthFields(
     Card(
         shape = RoundedCornerShape(Radius.mdLarge),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -214,7 +212,7 @@ internal fun McpAuthFields(
                 Card(
                     shape = RoundedCornerShape(Radius.lg),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
                     ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -355,17 +353,14 @@ internal fun McpAuthFields(
                                     }
                                 }
 
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { onCancel(serverName) },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(40.dp),
                                     shape = RoundedCornerShape(Radius.md),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                                    ),
-                                    colors = ButtonDefaults.outlinedButtonColors(
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
                                         contentColor = MaterialTheme.colorScheme.error
                                     )
                                 ) {
@@ -414,15 +409,12 @@ internal fun McpAuthFields(
                                     )
                                 }
 
-                                OutlinedButton(
+                                FilledTonalButton(
                                     onClick = { onLogout(serverName) },
                                     modifier = Modifier.height(42.dp),
                                     shape = RoundedCornerShape(Radius.mdLarge),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    ),
-                                    colors = ButtonDefaults.outlinedButtonColors(
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 ) {
@@ -441,7 +433,7 @@ internal fun McpAuthFields(
             Card(
                 shape = RoundedCornerShape(Radius.lg),
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                 ),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -482,10 +474,6 @@ internal fun McpAuthFields(
                                 .padding(start = Spacing.lg, end = Spacing.lg, bottom = Spacing.lg),
                             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                         ) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                modifier = Modifier.padding(bottom = Spacing.xs)
-                            )
                             AppTextField(
                                 value = clientId,
                                 onValueChange = onClientIdChange,

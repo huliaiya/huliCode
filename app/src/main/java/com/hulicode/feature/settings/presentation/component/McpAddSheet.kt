@@ -21,7 +21,6 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.Edit3
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.Github
-import com.hulicode.core.ui.SettingsDivider
 import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsRow
 
@@ -76,21 +75,20 @@ internal fun McpAddSheet(
                 )
             }
 
-            SettingsGroup {
+            // 弹层内分组走磨砂档，不再玻璃套玻璃；行间靠行距区分，不画分隔线。
+            SettingsGroup(frostedOverlay = true) {
                 SettingsRow(
                     icon = FeatherIcons.Github,
                     title = stringResource(R.string.mcp_add_github_preset),
                     subtitle = stringResource(R.string.mcp_add_github_preset_desc),
                     onClick = onGitHubPreset
                 )
-                SettingsDivider()
                 SettingsRow(
                     icon = FeatherIcons.Edit3,
                     title = stringResource(R.string.mcp_add_manual),
                     subtitle = stringResource(R.string.mcp_add_manual_desc),
                     onClick = onManual
                 )
-                SettingsDivider()
                 SettingsRow(
                     icon = FeatherIcons.FileText,
                     title = stringResource(R.string.mcp_add_from_json),
