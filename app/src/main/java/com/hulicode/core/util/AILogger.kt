@@ -280,7 +280,7 @@ object AILogger {
                 raf.readFully(bytes)
                 String(bytes, Charsets.UTF_8)
             }
-            Regex("REQUEST #(\d+)").findAll(text)
+            Regex("REQUEST #(\\d+)").findAll(text)
                 .mapNotNull { it.groupValues[1].toIntOrNull() }
                 .maxOrNull() ?: 0
         }.getOrDefault(0)
