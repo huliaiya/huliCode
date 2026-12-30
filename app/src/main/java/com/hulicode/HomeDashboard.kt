@@ -46,6 +46,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.globalCardCornerDp
@@ -153,45 +154,45 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
         enabled = !isSsh && isBuiltinLocal && containerInstalled == true,
         rootfsPath = containerRootfsPath
     )
-    // CPU/内存曲线历史：SSH 与本地容器共用同一组滚动采样点（最多 60 个），
-    // 切换后端/配置或断连即清空，不把上一台机器的曲线接到下一台上。
-    var cpuHistory by remember(activeBackend.id, activeProfileId) {
-        mutableStateOf<List<Float>>(emptyList())
-    }
-    var memoryHistory by remember(activeBackend.id, activeProfileId) {
-        mutableStateOf<List<Float>>(emptyList())
-    }
+    // CPU/内存曲线历史：SSH 与本地容器共用同一组滚动采样点（最多 60 个）。
+    // 历史存进程级 UsageHistoryStore（按后端+配置分开），不随首页切页/重组
+    // 销毁：此前只存 remember，切走再回来或连接状态短暂抖动就清零，
+    // 曲线只剩一两个点，要等几分钟才重新长满。断连也不再清空，
+    // 重连后在原历史后继续追加；换后端/配置自动切到各自的历史。
+    val usageHistoryKey = "${activeBackend.id}|$activeProfileId"
+    val usageHistory by remember(usageHistoryKey) {
+        UsageHistoryStore.flow(usageHistoryKey)
+    }.collectAsStateWithLifecycle()
+    val cpuHistory = usageHistory.cpu
+    val memoryHistory = usageHistory.memory
     val latestRemoteStats by rememberUpdatedState(remoteStats)
     val latestContainerStats by rememberUpdatedState(containerStats)
     val sshConnected = isSsh && connectionState == ConnectionState.CONNECTED
-    LaunchedEffect(sshConnected, activeBackend.id, activeProfileId) {
-        if (!sshConnected) {
-            if (isSsh) {
-                cpuHistory = emptyList()
-                memoryHistory = emptyList()
-            }
-            return@LaunchedEffect
-        }
+    LaunchedEffect(sshConnected, usageHistoryKey) {
+        if (!sshConnected) return@LaunchedEffect
         while (isActive) {
             latestRemoteStats?.let { stats ->
-                cpuHistory = appendHistory(cpuHistory, stats.cpuUsedPercent.toFloat())
-                memoryHistory = appendHistory(memoryHistory, stats.memoryUsedPercent.toFloat())
+                UsageHistoryStore.append(
+                    key = usageHistoryKey,
+                    cpu = stats.cpuUsedPercent.toFloat(),
+                    memory = stats.memoryUsedPercent.toFloat()
+                )
             }
-            // 远端统计每 10 秒采样一轮，曲线同频追加。
-            delay(10_000L)
+            // 远端统计每 10 秒采样一轮；曲线每 5 秒追加一点（两次采样间
+            // 沿用最近值），冷启动后曲线长得快一倍，不再长时间只有两点。
+            delay(5_000L)
         }
     }
     val containerCurveEnabled = !isSsh && isBuiltinLocal && containerInstalled == true
-    LaunchedEffect(containerCurveEnabled, activeBackend.id, activeProfileId) {
+    LaunchedEffect(containerCurveEnabled, usageHistoryKey) {
         if (!containerCurveEnabled) return@LaunchedEffect
         while (isActive) {
             latestContainerStats?.takeUnless { it.isEmpty }?.let { stats ->
-                stats.cpuUsedPercent?.let {
-                    cpuHistory = appendHistory(cpuHistory, it.toFloat())
-                }
-                stats.memoryPercent?.let {
-                    memoryHistory = appendHistory(memoryHistory, it.toFloat())
-                }
+                UsageHistoryStore.append(
+                    key = usageHistoryKey,
+                    cpu = stats.cpuUsedPercent?.toFloat(),
+                    memory = stats.memoryPercent?.toFloat()
+                )
             }
             // 本地容器每 5 秒采样一轮，曲线同频追加。
             delay(5_000L)
@@ -273,6 +274,55 @@ private const val USAGE_HISTORY_MAX_POINTS = 60
 
 private fun appendHistory(history: List<Float>, value: Float): List<Float> =
     (history + value.coerceIn(0f, 100f)).takeLast(USAGE_HISTORY_MAX_POINTS)
+
+/**
+ * 首页曲线历史的进程级存储：按「后端+配置」分开保存最近
+ * [USAGE_HISTORY_MAX_POINTS] 个采样点。首页卡切页、重组、短暂断连都不
+ * 销毁历史，回来即是完整曲线；只在进程重启后从空开始重新累积。
+ * 追加带最小间隔去重：切页回来时采样循环立即重跑，不会把同一时刻
+ * 的值重复塞成多个点。最多保留最近几个键的历史，防配置反复切换泄漏。
+ */
+private object UsageHistoryStore {
+
+    data class Snapshot(
+        val cpu: List<Float> = emptyList(),
+        val memory: List<Float> = emptyList(),
+        val lastAppendAtMs: Long = 0L
+    )
+
+    private const val MAX_KEYS = 8
+    private const val MIN_APPEND_INTERVAL_MS = 4_000L
+
+    // LinkedHashMap 按访问顺序淘汰最久未用的键。
+    private val flows = LinkedHashMap<String, MutableStateFlow<Snapshot>>(16, 0.75f, true)
+
+    @Synchronized
+    fun flow(key: String): StateFlow<Snapshot> {
+        val existing = flows[key]
+        if (existing != null) return existing
+        val created = MutableStateFlow(Snapshot())
+        flows[key] = created
+        while (flows.size > MAX_KEYS) {
+            val eldest = flows.keys.firstOrNull { it != key } ?: break
+            flows.remove(eldest)
+        }
+        return created
+    }
+
+    @Synchronized
+    fun append(key: String, cpu: Float?, memory: Float?) {
+        if (cpu == null && memory == null) return
+        val flow = flows[key] as? MutableStateFlow<Snapshot> ?: return
+        val now = System.currentTimeMillis()
+        val current = flow.value
+        if (now - current.lastAppendAtMs < MIN_APPEND_INTERVAL_MS) return
+        flow.value = Snapshot(
+            cpu = cpu?.let { appendHistory(current.cpu, it) } ?: current.cpu,
+            memory = memory?.let { appendHistory(current.memory, it) } ?: current.memory,
+            lastAppendAtMs = now
+        )
+    }
+}
 
 /**
  * 首页 CPU/运行内存占用曲线：SSH 远端与本地容器共用，纵轴固定 0–100%，
