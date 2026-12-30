@@ -102,6 +102,20 @@ internal fun rememberAttachmentOpener(
     }
 }
 
+/** 文件卡片分享按钮用系统分享面板：与 [rememberAttachmentOpener] 同样注入协程做 IO 回读。 */
+@Composable
+internal fun rememberAttachmentSharer(
+    viewModel: AIAgentViewModel,
+    scope: CoroutineScope
+): AttachmentSharer {
+    val context = LocalContext.current
+    return remember(viewModel.fileAccess, context) {
+        AttachmentSharer { attachment ->
+            scope.launch { shareSentAttachment(context, attachment, viewModel.fileAccess) }
+        }
+    }
+}
+
 /**
  * 记住最后一个非空值，供 [AnimatedVisibility] 的退出动画继续渲染旧内容。
  *

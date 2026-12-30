@@ -193,6 +193,7 @@ fun AIChatPanel(
     }
 
     val attachmentOpener = rememberAttachmentOpener(viewModel = viewModel, scope = scope)
+    val attachmentSharer = rememberAttachmentSharer(viewModel = viewModel, scope = scope)
 
     // 各列表项共享的宿主状态：展开态、耗时/用量、工具运行态与显示投影都在这里取。
     // 宿主实例必须 remember 住：流式增量/打字机快照让面板每秒重组几十次，若每次新建
@@ -208,6 +209,7 @@ fun AIChatPanel(
         markdownCache,
         meta.taskDurations,
         meta.turnUsages,
+        meta.turnChangedFiles,
         state.session.autoExpandReasoning,
         state.session.autoCollapseReasoningDone,
         reasoningOverrideSnapshot,
@@ -232,6 +234,7 @@ fun AIChatPanel(
             markdownCache = markdownCache,
             taskDurations = meta.taskDurations,
             turnUsages = meta.turnUsages,
+            turnChangedFiles = meta.turnChangedFiles,
             reasoningDurations = chatExpansion.reasoningDurations,
             reasoningExpansion = ReasoningExpansion(
                 autoExpand = state.session.autoExpandReasoning,
@@ -275,6 +278,7 @@ fun AIChatPanel(
         LocalMarkdownImageTransformer provides markdownImageTransformer,
         LocalImageViewer provides imageViewerState,
         LocalAttachmentOpener provides attachmentOpener,
+        LocalAttachmentSharer provides attachmentSharer,
         LocalSubAgentCardHost provides SubAgentCardHost(
             states = state.run.subAgentCards,
             onOpen = { id -> viewModel.selectSession(id) },
@@ -332,10 +336,14 @@ fun AIChatPanel(
                     // 内容层：消息列表延伸到屏幕底部，输入框悬浮其上，滚动时卡片可滑入输入框后面
                     Column(
                         modifier = Modifier.fillMaxSize().then(
-                            // 自定义背景/全局玻璃时消息区加磨砂底保可读，间隙仍露背景、不整页白雾。
+                            // 自定义背景/全局玻璃时消息区只加轻磨砂保可读：此前
+                            // surface 0.78 整列盖住背景层，壁纸在对话页只剩约两成
+                            // 若有若无（其他页卡片间隙能露、对话页无间隙全被盖）。
+                            // 降到 0.32 后壁纸在消息间隙/空白区明确透出，气泡与
+                            // 卡片自带卡面仍保正文可读。
                             if (MaterialTheme.colorScheme.background.alpha < 1f) {
                                 Modifier.background(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.32f)
                                 )
                             } else Modifier
                         )

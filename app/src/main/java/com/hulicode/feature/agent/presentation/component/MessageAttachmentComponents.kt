@@ -234,6 +234,51 @@ fun interface AttachmentOpener {
 
 internal val LocalAttachmentOpener = staticCompositionLocalOf<AttachmentOpener> { AttachmentOpener { } }
 
+/** 分享已发送/已改动文件（系统分享面板），与 [AttachmentOpener] 同一套注入方式。 */
+fun interface AttachmentSharer {
+    fun share(attachment: AgentAttachment)
+}
+
+internal val LocalAttachmentSharer = staticCompositionLocalOf<AttachmentSharer> { AttachmentSharer { } }
+
+/**
+ * 把附件文件分享给其它应用（ACTION_SEND + 系统选择器）。
+ * 路径失效/远程回读/无法直接授权时的处理与 [openSentAttachment] 一致。
+ */
+internal suspend fun shareSentAttachment(
+    context: Context,
+    attachment: AgentAttachment,
+    fileAccess: FileAccessProvider
+) {
+    val local = withContext(Dispatchers.IO) { resolveLocalFile(attachment, fileAccess) }
+    if (local == null) {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_missing), Toast.LENGTH_SHORT).show()
+        return
+    }
+    val shareable = withContext(Dispatchers.IO) {
+        if (isShareable(context, local)) local else copyToShareCache(context, local)
+    }
+    val uri = shareable?.let {
+        runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }.getOrNull()
+    }
+    if (uri == null) {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_unshareable), Toast.LENGTH_SHORT).show()
+        return
+    }
+    val intent = Intent(Intent.ACTION_SEND)
+        .setType(attachment.mimeType.ifBlank { "*/*" })
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(
+            Intent.createChooser(intent, attachment.fileName)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        )
+    } catch (e: Exception) {
+        Toast.makeText(context, context.getString(R.string.chat_open_file_no_app), Toast.LENGTH_SHORT).show()
+    }
+}
+
 /**
  * 用系统对应 app 打开附件文件（FileProvider 授权 URI）。
  *

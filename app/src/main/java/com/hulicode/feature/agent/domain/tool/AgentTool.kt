@@ -7,6 +7,11 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 
 @Serializable
 sealed class ToolResult {
@@ -80,6 +85,165 @@ object AppControlActions {
     val NETWORK_READ = setOf("search_plugins", "fetch_model_config")
 
     val READ_ONLY: Set<String> = LOCAL_READ + NETWORK_READ
+
+    /**
+     * 普通写 action：只改会话级/可逆状态，AUTO（及禁用安全拦截的 BUILD）
+     * 直接放行，不再与凭据/端点类敏感写一刀切逐次确认。
+     */
+    val ORDINARY_WRITE = setOf(
+        "set_session_reasoning", "rename_session", "set_session_pinned",
+        "set_session_mode", "set_session_goal"
+    )
+
+    /** 仅「开启」方向敏感（启用插件/工具/技能/子代理/提供商）；关闭直接放行。 */
+    val ENABLE_ONLY_SENSITIVE = setOf(
+        "set_provider_enabled", "set_plugin_enabled", "set_skill_enabled",
+        "set_tool_enabled", "set_subagent_enabled"
+    )
+
+    /**
+     * 敏感写 action：凭据/端点/插件代码/实体删除等持久化提权或不可逆面，
+     * AUTO 下仍逐次强确认。未登记的新 action 按敏感处理（fail-closed），
+     * 新增 action 时须在此或 [ORDINARY_WRITE] 明确归类。
+     */
+    val SENSITIVE_WRITE = setOf(
+        "create_provider", "delete_provider", "add_model", "update_model",
+        "delete_model", "install_plugin", "uninstall_plugin",
+        "save_prompt", "delete_prompt", "save_group_agent", "delete_group_agent",
+        "set_session_repo", "delete_session", "set_session_model",
+        "save_im_bridge", "delete_im_bridge", "set_im_bridge_enabled",
+        "save_remote_connection", "delete_remote_connection",
+        "test_remote_connection", "save_container_profile",
+        "delete_container_profile", "save_backup_target", "delete_backup_target",
+        "save_memory", "delete_memory", "save_skill_definition",
+        "delete_skill_definition", "save_subagent_definition",
+        "delete_subagent_definition", "save_group_chat", "delete_group_chat",
+        "clear_storage_cache", "clear_logs"
+    )
+
+    /** 敏感设置键前缀（小写）：改动即持久化提权/流量改道，审批须展示新旧值。 */
+    val SENSITIVE_SETTING_PREFIXES = listOf(
+        "proxy.", "push.", "safety.", "container.", "backup.", "plugins.",
+        // 超级岛/小狐狸非开关项（大小/透明度/位置/贴边等）也要新旧值对照。
+        "floatingwindow.", "superisland.",
+        // 执行后端切换决定命令/文件去向；FTP 决定局域网暴露面；
+        // 浏览器 UA 是身份伪装面；主题包是插件提供的外观内容。
+        "execution.", "ftp.", "browser.", "themepack."
+    )
+
+    val SENSITIVE_SETTING_KEYS = setOf(
+        "general.defaultsessionmode",
+        "general.startupsessionmode",
+        "general.deleteexternalworkspacesessions",
+        "network.githubmirror",
+        "update.channel",
+        "prompts.disablebuiltin",
+        "sync.ignoredpatterns",
+        "appearance.backgroundimage",
+        "appearance.customfontname",
+        "terminal.fontpath",
+        "models.defaultproviderid",
+        "models.visionproviderid",
+        "models.compactionproviderid",
+        "models.titleproviderid",
+        "models.imagegenproviderid",
+        "reasoning.judgeproviderid",
+        // 开启悬浮窗/超级岛涉及系统级展示与权限面；群聊默认模型决定请求去向。
+        "floatingwindow.enabled",
+        "superisland.enabled",
+        "general.superislandenabled",
+        "groupchat.defaultselection",
+        "editor.shortcutbarconfig",
+        "network.githubmirrormode",
+        // 实时通知与超级岛是两个开关，改动都要新旧值+权限区分。
+        "notifications.live",
+        "general.goalmaxturns",
+        "general.goalmaxtokens",
+        "appearance.personalbackgroundhidden"
+    )
+
+    fun isSensitiveSettingKey(keyLowercase: String): Boolean =
+        keyLowercase in SENSITIVE_SETTING_KEYS ||
+            SENSITIVE_SETTING_PREFIXES.any { keyLowercase.startsWith(it) } ||
+            (keyLowercase.startsWith("models.subagent.") && keyLowercase.endsWith(".providerid"))
+
+    /**
+     * 方向敏感：关审批通知、开 goalProMode 只在危险方向强确认，
+     * 反方向（恢复通知/关 Pro）不打扰。
+     */
+    fun isSensitiveSettingChange(keyLowercase: String, newRaw: String): Boolean {
+        val newBool = when (newRaw.trim().lowercase()) {
+            "true", "1", "yes", "on", "开启", "是" -> true
+            "false", "0", "no", "off", "关闭", "否" -> false
+            else -> null
+        }
+        return when (keyLowercase) {
+            "notifications.approval", "push.notifyonapproval" -> newBool == false
+            // 关禁止截屏录屏是降保护方向，AI 工具改动须 App 内强确认；
+            // 重新开启保护不打扰。
+            "screencapture.blocked" -> newBool == false
+            "general.goalpromode" -> newBool == true
+            else -> isSensitiveSettingKey(keyLowercase)
+        }
+    }
+
+    /** update_provider 中决定请求去向/凭据面的字段；只改其余字段不算敏感写。 */
+    val SENSITIVE_PROVIDER_FIELDS = setOf(
+        "baseUrl", "apiKey", "proxyEnabled", "proxyType", "proxyHost", "proxyPort",
+        "proxyUsername", "proxyPassword", "customHeaders", "dashboardScriptPath",
+        "scriptParams", "type",
+        // 启用/换模型/改请求形态同样决定请求去向与计费面。
+        "isEnabled", "defaultModel", "selectedModel", "models",
+        "multiKeyEnabled", "useFullUrl", "useResponseApi", "useResponseWebSocket",
+        // 多 Key 决定凭据面（只报数量），厂商档案决定思考方言注入。
+        "apiKeys", "vendorProfileId"
+    )
+
+    /**
+     * 本次 appControl 调用是否属敏感写（AUTO 下仍逐次确认）。
+     * 只读（fetch_model_config 带密钥联网除外）、普通写、关闭方向与
+     * 非敏感设置键返回 false；未知 action 返回 true（fail-closed）。
+     * 判定口径与 AppControlTool 的强确认详情（sensitiveChangeDetail）一致：
+     * 详情非空的调用这里必须为 true，否则 AUTO 会静默放行强确认面。
+     */
+    fun isSensitiveWrite(args: Map<String, JsonElement>): Boolean {
+        val action = (args["action"] as? JsonPrimitive)?.contentOrNull
+            ?.trim()?.lowercase() ?: return true
+        return when {
+            action == "fetch_model_config" -> true
+            action in READ_ONLY || action in ORDINARY_WRITE -> false
+            action in ENABLE_ONLY_SENSITIVE -> boolArg(args, "enabled") != false
+            action == "set_setting" -> {
+                val key = (args["key"] as? JsonPrimitive)?.contentOrNull
+                    ?.trim()?.lowercase() ?: return true
+                val newRaw = (args["value"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                isSensitiveSettingChange(key, newRaw)
+            }
+            action == "update_provider" -> {
+                val obj = configObject(args) ?: return true
+                obj.keys.any { it in SENSITIVE_PROVIDER_FIELDS }
+            }
+            else -> true
+        }
+    }
+
+    private fun boolArg(args: Map<String, JsonElement>, key: String): Boolean? {
+        val primitive = args[key] as? JsonPrimitive ?: return null
+        return primitive.booleanOrNull ?: when (primitive.contentOrNull?.trim()?.lowercase()) {
+            "true", "1", "yes", "on", "开启", "是" -> true
+            "false", "0", "no", "off", "关闭", "否" -> false
+            else -> null
+        }
+    }
+
+    /** config 既接受 JSON 字符串，也接受模型直接传的 JSON 对象（与工具侧一致）。 */
+    private fun configObject(args: Map<String, JsonElement>): JsonObject? =
+        when (val raw = args["config"]) {
+            is JsonObject -> raw
+            is JsonPrimitive -> raw.contentOrNull?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            else -> null
+        }
 }
 
 enum class ToolCapability {

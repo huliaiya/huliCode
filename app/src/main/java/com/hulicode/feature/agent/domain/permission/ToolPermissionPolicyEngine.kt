@@ -74,19 +74,21 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val SENSITIVE_READ_ACTIONS = mapOf(
             "manageCredentials" to setOf("list"),
             "githubRepo" to setOf("status"),
-            "manageMcp" to setOf("list"),
+            // set_disabled_tools 只收窄某 server 的工具面（不新增执行/联网面），
+            // AUTO 直接放行；add/import/update/remove/启用仍逐次确认。
+            "manageMcp" to setOf("list", "set_disabled_tools"),
             // fetch_model_config 带密钥发网络请求，不是纯只读：AUTO 下也逐次确认。
             "appControl" to (AppControlActions.READ_ONLY - "fetch_model_config"),
-            // androidCli 的 install/skills_add/skills_update 会下载并执行官方脚本/改技能目录，
-            // preview_list/preview_render 会经 Gradle 执行工作区构建脚本
-            // （仓库代码），AUTO 下都逐次确认。skills_find/docs_search 的
-            // query 会随请求发往网络，不是纯本地只读，与
-            // fetch_model_config 同口径 AUTO 下逐次确认并在审批明示。
-            // status/skills_list/analyze（工作区内相对路径，见
-            // isSensitiveWrite）只执行受信安装路径的 android 二进制，
-            // 不随 AUTO 静默拦截。
+            // androidCli 的 install/skills_add/skills_update 会下载并执行官方脚本/
+            // 改技能目录，AUTO 下仍逐次确认。preview_list/preview_render 经 Gradle
+            // 执行工作区构建脚本——与 AUTO 下 Bash 直接跑 gradle 同级，属普通开发
+            // 操作，不再单独弹窗；skills_find/docs_search 只是把 query 发往官方
+            // 文档检索（不带凭据），与 webSearch 同级放行。
+            // status/skills_list/analyze（工作区内相对路径，见 isSensitiveWrite）
+            // 只执行受信安装路径的 android 二进制。
             "androidCli" to setOf(
-                "status", "skills_list", "analyze"
+                "status", "skills_list", "analyze",
+                "preview_list", "preview_render", "skills_find", "docs_search"
             )
         )
 
@@ -227,10 +229,15 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val REDIRECT_TO_BLOCK_DEVICE =
             Regex(">>?\\s*['\"]?/dev/(?:sd[a-z]|hd[a-z]|vd[a-z]|xvd[a-z]|nvme\\d|mmcblk\\d|block/)")
 
-        // 管道把下载/解码内容直接喂给 shell 解释器执行；sudo/env/command/exec/busybox
-        // 等包装器不改变语义（curl | env sh、curl | sudo -u root bash 同样是远程代码执行）。
+        // 管道把下载/解码内容直接喂给解释器执行（curl … | sh、base64 -d | bash）：
+        // 远程代码执行，确认一次。sudo/env/command/exec/busybox 等包装器不改变
+        // 语义（curl | env sh、curl | sudo -u root bash 同样命中）。
+        // 普通管道进解释器（echo '{}' | python3 -m json.tool、cat x | node app.js）
+        // 是日常开发构造，左侧不是下载/解码程序时不命中，AUTO 直接放行——
+        // 此前任意 `| python3/node` 都弹窗，是「很多还要手动确认」的来源之一。
         val PIPE_TO_SHELL = Regex(
-            """\|\s*(?:(?:sudo|doas)(?:\s+-\S+(?:\s+[^-]\S*)?)*\s+)?""" +
+            """(?:^|[;&|]\s*)(?:[^\s|]*/)?(?:curl|wget|base64|xxd)\b[^|]*""" +
+                """\|\s*(?:(?:sudo|doas)(?:\s+-\S+(?:\s+[^-]\S*)?)*\s+)?""" +
                 """(?:env(?:\s+(?:-\S+|[A-Za-z_][A-Za-z0-9_]*=\S*))*\s+)?""" +
                 """(?:tee\s+(?:-\S+\s+)*\S+\s*\|\s*)?""" +
                 """(?:command\s+|exec\s+|busybox\s+)?(?:[^\s|]*/)?""" +
@@ -313,31 +320,49 @@ class ToolPermissionPolicyEngine @Inject constructor(
             return EvalResult(Verdict.DENY, emptyList(), denyReason = appContext.getString(R.string.tool_plan_mode_denied))
         }
 
-        if (mode == com.hulicode.feature.agent.domain.model.AgentMode.AUTO) {
-            // 全局记忆是跨项目持久指令：AUTO 下静默删除/覆盖等于改写所有未来会话的
+        // 「禁用安全拦截」必须真正生效：此前开关只在 AUTO 分支里被读、且只用来
+        // 跳过高危确认，默认 BUILD 模式完全不读它，敏感写判定又排在开关之前——
+        // 用户在工具权限里开启禁用后，普通操作仍大量弹窗。现口径：
+        // - AUTO：最高权限，普通工具/命令/文件操作直接放行，仅真正高危
+        //   （删系统目录/格式化/关机重启等）与强确认面（凭据、敏感配置、
+        //   宿主操控、全局记忆）确认一次；
+        // - BUILD + 禁用安全拦截：等同 AUTO 的普通放行与高危确认一次
+        //   （不再硬拒绝灾难性删除，改弹一次确认）；
+        // - AUTO + 禁用安全拦截：连高危确认与宿主操控确认也取消（设置页
+        //   文案承诺），但显式 DENY、凭据/敏感配置强确认、全局记忆仍保留。
+        val safetyDisabled = toolSafetySettings.isSafetyInterceptionDisabled()
+        val autoLike = mode == com.hulicode.feature.agent.domain.model.AgentMode.AUTO ||
+            (mode == com.hulicode.feature.agent.domain.model.AgentMode.BUILD && safetyDisabled)
+        if (autoLike) {
+            // 全局记忆是跨项目持久指令：静默删除/覆盖等于改写所有未来会话的
             // 长期偏好，逐次强确认且不可记忆，也不被「禁用安全拦截」取消。
-            // 项目级记忆随工作区走、影响面限于本项目，AUTO 下仍可静默维护。
+            // 项目级记忆随工作区走、影响面限于本项目，仍可静默维护。
             if (isGlobalMemoryWrite(toolName, args)) {
                 return autoHighRiskAsk(
                     appContext.getString(R.string.tool_memory_global_auto_reason)
                 )
             }
-            // 凭据/配置/设备类工具的写操作在 AUTO 下仍逐次确认：这类调用是持久化提权
-            // （改代理/提供商端点、装插件、注入凭据、操控宿主），不随 AUTO 静默放行，
-            // 也不被「禁用安全拦截」取消。
-            if (isSensitiveWrite(toolName, args)) {
+            // 凭据/敏感配置/宿主操控类写操作仍逐次确认（见 isSensitiveWrite
+            // 的收窄口径：普通 appControl 设置、androidCli 预览等不再弹窗）。
+            // 宿主操控（Shizuku/Root/PhoneControl）仅在 AUTO + 禁用安全拦截
+            // 时免确认，与设置页确认框文案一致；BUILD 下仍逐次确认。
+            val hostControlExempt = safetyDisabled &&
+                mode == com.hulicode.feature.agent.domain.model.AgentMode.AUTO
+            if (isSensitiveWrite(toolName, args, hostControlExempt)) {
                 return autoHighRiskAsk(appContext.getString(R.string.tool_sensitive_tool_auto_reason, toolName))
             }
-            // AUTO 是最高权限：变量展开（${...}）、命令替换、子 shell、重定向、脚本注入类
-            // 启发式拦截一律不做，全部放行；仅真正高危的破坏性操作弹一次确认（不硬拒绝）。
-            // 「禁用安全拦截」开启时连高危确认也取消（DENY 规则与敏感工具确认除外，见上）。
-            if (!toolSafetySettings.isSafetyInterceptionDisabled()) {
-                // 改授权文件等于自我授权，属高危：AUTO 下确认一次，非 AUTO 下仍硬拒绝（见下）。
+            // 启发式拦截一律不做（变量展开/命令替换/子 shell/重定向/脚本注入
+            // 全部放行）；仅真正高危的破坏性操作弹一次确认（不硬拒绝）。
+            // AUTO + 禁用安全拦截时连高危确认也取消（DENY 规则与强确认除外）。
+            if (!hostControlExempt) {
+                // 改授权文件等于自我授权，属高危：确认一次（BUILD 未禁用时
+                // 仍硬拒绝，见下）。
                 protectedPermissionFileWrite(toolName, args, capabilities)?.let { return autoHighRiskAsk(it) }
-                // 写工具直写敏感/系统路径（writeFile ~/.ssh/authorized_keys、
-                // editFile /etc/passwd）与 shell 重定向同级：AUTO 下确认一次，
-                // 不能凭「不是 shell」绕过高危确认。
-                if (isSensitiveWritePath(toolName, args, capabilities)) {
+                // 写工具直写系统/敏感路径（writeFile ~/.ssh/authorized_keys、
+                // editFile /etc/passwd）与 shell 重定向同级：确认一次。
+                // 仅工作区外普通路径（/sdcard/Download、~/notes 等）不再弹窗——
+                // AUTO 下 Bash 重定向写同一路径本就不拦，写工具不应更严。
+                if (isSensitiveWritePath(toolName, args, capabilities, systemOnly = true)) {
                     return autoHighRiskAsk(
                         appContext.getString(R.string.tool_reason_destructive_command, toolName)
                     )
@@ -612,14 +637,40 @@ class ToolPermissionPolicyEngine @Inject constructor(
         return scope == "global"
     }
 
-    /** 敏感工具的写操作（只读 action 除外）；Shizuku/Root/PhoneControl 无只读形态。 */
-    private fun isSensitiveWrite(toolName: String, args: Map<String, JsonElement>): Boolean {
+    /**
+     * 敏感工具中真正需要逐次确认的写操作。口径收窄（此前 8 个工具的全部
+     * 写 action 一刀切弹窗，普通设置/预览/收窄工具面也要手动确认）：
+     * - manageCredentials 写、githubRepo create（改远端共享状态）：恒确认；
+     * - appControl：仅 [AppControlActions.isSensitiveWrite] 判敏感的调用确认
+     *   （凭据/端点/插件/敏感设置键/关禁止截屏等强确认面），普通设置、
+     *   会话改名/置顶/模式/目标、关闭工具/技能等直接放行；
+     * - manageMcp：新增/导入/改配置/删除/启用确认，list 与
+     *   set_disabled_tools（只收窄工具面）、set_enabled=false 直接放行；
+     * - androidCli：install/skills_add/skills_update（下载执行脚本）确认，
+     *   预览/检索/状态等普通开发操作放行（analyze 工作区外路径除外）；
+     * - Shizuku/Root/PhoneControl：宿主操控恒确认，除非 AUTO 已禁用安全
+     *   拦截（[hostControlExempt]，与设置页文案承诺一致）。
+     */
+    private fun isSensitiveWrite(
+        toolName: String,
+        args: Map<String, JsonElement>,
+        hostControlExempt: Boolean = false
+    ): Boolean {
         if (toolName !in SENSITIVE_TOOLS) return false
-        val readActions = SENSITIVE_READ_ACTIONS[toolName] ?: return true
+        if (toolName == SHIZUKU_TOOL || toolName == ROOT_TOOL || toolName == PHONE_CONTROL_TOOL) {
+            return !hostControlExempt
+        }
+        if (toolName == "appControl") return AppControlActions.isSensitiveWrite(args)
         val action = (args["action"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+        if (toolName == "manageMcp" && action == "set_enabled") {
+            // 关闭 server 只收窄执行面；启用等于执行其 command/连其端点，确认。
+            val enabled = (args["enabled"] as? JsonPrimitive)?.content?.trim()?.lowercase()
+            return enabled != "false"
+        }
+        val readActions = SENSITIVE_READ_ACTIONS[toolName] ?: return true
         if (action !in readActions) return true
         // analyze 绝对路径/~/.. 可读工作区外任意文件（解析器报错与
-        // 元数据都可能带出内容）：AUTO 自动放行只限工作区内相对
+        // 元数据都可能带出内容）：自动放行只限工作区内相对
         // 路径，其余逐次确认。判定与工具审批文案共用一份。
         if (toolName == "androidCli" && action == "analyze") {
             val path = (args["path"] as? JsonPrimitive)?.content.orEmpty()
@@ -636,7 +687,8 @@ class ToolPermissionPolicyEngine @Inject constructor(
     private fun isSensitiveWritePath(
         toolName: String,
         args: Map<String, JsonElement>,
-        capabilities: Set<ToolCapability>
+        capabilities: Set<ToolCapability>,
+        systemOnly: Boolean = false
     ): Boolean {
         if (isShellTool(toolName, args)) return false
         val writeCapable = toolName in setOf("writeFile", "editFile", "generateImage") ||
@@ -670,11 +722,42 @@ class ToolPermissionPolicyEngine @Inject constructor(
             // 直接丢弃，~/.ssh/././…/authorized_keys 可绕过敏感写判定。
             // 折叠后仍超长的路径状参数按敏感处理（fail-closed），不丢弃。
             val candidate = collapseDotSegments(raw)
-            candidate.length > 4096 ||
-                SYSTEM_WRITE_TARGET.containsMatchIn(candidate) ||
-                BuiltInSafeCommands.isOutsideOrSensitiveArg(candidate) ||
-                rulesRepo.canonicalOutsideOrSensitive(candidate)
+            if (systemOnly) {
+                // AUTO / 禁用安全拦截口径：只拦系统配置/SSH/块设备与凭据类
+                // 敏感文件，工作区外普通路径不弹窗（Bash 写同一路径本就不拦）。
+                candidate.length > 4096 ||
+                    SYSTEM_WRITE_TARGET.containsMatchIn(candidate) ||
+                    isSensitiveFilePath(candidate)
+            } else {
+                candidate.length > 4096 ||
+                    SYSTEM_WRITE_TARGET.containsMatchIn(candidate) ||
+                    BuiltInSafeCommands.isOutsideOrSensitiveArg(candidate) ||
+                    rulesRepo.canonicalOutsideOrSensitive(candidate)
+            }
         }
+    }
+
+    /**
+     * 凭据类敏感文件路径（词法判定）：SSH/GPG/AWS 目录、.env、私钥、
+     * 授权文件等。.env.example/.sample/.template 模板不算。
+     */
+    private fun isSensitiveFilePath(candidate: String): Boolean {
+        val lower = candidate.lowercase()
+        if (lower.endsWith(".env.example") || lower.endsWith(".env.sample") ||
+            lower.endsWith(".env.template")
+        ) {
+            return false
+        }
+        return listOf(
+            "/.ssh/", "/.gnupg/", "/.aws/", "/.env", "id_rsa", "id_ed25519",
+            "/credentials", "credentials-private", "host-private",
+            "permissions.json", "permission-trust.json", "mcp-project-trust.json",
+            ".pem", ".key", "keystore", "/.netrc", "git-credentials",
+            "credential-env", "mcp-oauth", "generic-credentials",
+            "authorized_keys"
+        ).any { lower.contains(it) } ||
+            lower == ".env" || lower.startsWith(".env.") ||
+            lower.startsWith("~/.ssh") || lower.startsWith(".ssh/")
     }
 
     /** 折叠路径中的 . 段与重复斜杠（保留前导 ~/ 与绝对路径语义），供敏感判定。 */

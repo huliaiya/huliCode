@@ -76,7 +76,7 @@ Deleting an internal or remote workspace also deletes its project directory. Rem
 
 ### Finding Previous Conversations
 
-Type keywords from the body in the sidebar search box and tap a result to jump to that message; search excludes tool output. Swipe a session left to pin/unpin or delete it (deletion still asks for confirmation); long-press a session to rename, export, or enter batch selection (select all and batch delete). If a session row shows a subagent count, tap the arrow to expand (since 1.11.0). For organizing sessions across workspaces, see [Session Management](/en/guide/session-management).
+Type keywords from the body in the sidebar search box and tap a result to jump to that message; search excludes tool output. Swipe a session left to pin/unpin or delete it (deletion still asks for confirmation); the chat picker list under the bottom "Chat" tab supports the same swipe-to-pin/unpin and swipe-to-delete, sharing pin state with the sidebar; long-press a session to rename, export, or enter batch selection (select all and batch delete). If a session row shows a subagent count, tap the arrow to expand (since 1.11.0). For organizing sessions across workspaces, see [Session Management](/en/guide/session-management).
 
 Sidebar sessions are grouped by Pinned, Today, Yesterday, Last 7 days, Last 30 days and earlier (by month); only Pinned and Today expand by default. Adjust the default expanded groups in [Preferences](/en/guide/general) under "Sidebar default expanded groups"; tapping a group title still expands/collapses temporarily.
 
@@ -112,6 +112,8 @@ A relay deployment's per-request cap can be smaller than the model metadata wind
 Tap an image or attachment thumbnail in chat for full-screen view. Pinch to zoom, or double-tap to toggle between original and enlarged; GIFs preview only the first frame. Tapping other file names opens them with the corresponding app; opening an APK may require granting install permission first.
 
 Files the AI sends appear separately at the step that sent them and stay visible after tools fold. If a file was moved or deleted, ask the AI to resend from the new location.
+
+When a turn finishes, the final reply also lists **files changed this turn** automatically (files the AI created or edited successfully with file tools, deduplicated, one per row, and kept in history). Tap a row to open it in the app: code/text in the built-in editor, images full-screen, binaries in another app; the row-end buttons open it in another app or share it. Long lists fold to the first 8 with a "show more" row. Files written via shell commands are not in the automatic list; the AI lists those as clickable links in its summary or sends the file directly.
 
 ::: details Send count and size limits
 At most 10 files at once, each 100 MB by default. If any file is missing or over the limit, the whole batch is not sent. Since 1.12.0, adjust the per-file size limit in "Preferences → Tools".

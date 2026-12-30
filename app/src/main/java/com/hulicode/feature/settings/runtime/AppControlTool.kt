@@ -4038,70 +4038,17 @@ class AppControlTool @Inject constructor(
         const val MAX_PLUGIN_BYTES = 200L * 1024 * 1024
         const val APPROVED_INSTALL_TTL_MS = 30 * 60 * 1000L
 
-        /** 敏感设置键（小写）：改动即持久化提权/流量改道，审批必须展示新旧值。 */
-        val SENSITIVE_SETTING_PREFIXES = listOf(
-            "proxy.", "push.", "safety.", "container.", "backup.", "plugins.",
-            // 超级岛/小狐狸非开关项（大小/透明度/位置/贴边等）也要新旧值对照。
-            "floatingwindow.", "superisland.",
-            // 执行后端切换决定命令/文件去向；FTP 决定局域网暴露面；
-            // 浏览器 UA 是身份伪装面；主题包是插件提供的外观内容。
-            "execution.", "ftp.", "browser.", "themepack."
-        )
-        val SENSITIVE_SETTING_KEYS = setOf(
-            "general.defaultsessionmode",
-            "general.startupsessionmode",
-            "general.deleteexternalworkspacesessions",
-            "network.githubmirror",
-            "update.channel",
-            "prompts.disablebuiltin",
-            "sync.ignoredpatterns",
-            "appearance.backgroundimage",
-            "appearance.customfontname",
-            "terminal.fontpath",
-            "models.defaultproviderid",
-            "models.visionproviderid",
-            "models.compactionproviderid",
-            "models.titleproviderid",
-            "models.imagegenproviderid",
-            "reasoning.judgeproviderid",
-            // 开启悬浮窗/超级岛涉及系统级展示与权限面；群聊默认模型决定请求去向。
-            "floatingwindow.enabled",
-            "superisland.enabled",
-            "general.superislandenabled",
-            "groupchat.defaultselection",
-            "editor.shortcutbarconfig",
-            "network.githubmirrormode",
-            // 实时通知与超级岛是两个开关，改动都要新旧值+权限区分。
-            "notifications.live",
-            "general.goalmaxturns",
-            "general.goalmaxtokens",
-            "appearance.personalbackgroundhidden"
-        )
+        // 敏感设置/提供商字段清单的单一事实源在 AppControlActions：
+        // 权限引擎的 AUTO 敏感写判定与此处强确认详情共用，避免清单漂移
+        // 导致详情非空的调用被 AUTO 静默放行（或普通设置被逐次确认）。
+        val SENSITIVE_SETTING_PREFIXES = AppControlActions.SENSITIVE_SETTING_PREFIXES
+        val SENSITIVE_SETTING_KEYS = AppControlActions.SENSITIVE_SETTING_KEYS
 
         fun isSensitiveSettingKey(keyLowercase: String): Boolean =
-            keyLowercase in SENSITIVE_SETTING_KEYS ||
-                SENSITIVE_SETTING_PREFIXES.any { keyLowercase.startsWith(it) } ||
-                (keyLowercase.startsWith("models.subagent.") && keyLowercase.endsWith(".providerid"))
+            AppControlActions.isSensitiveSettingKey(keyLowercase)
 
-        /**
-         * 方向敏感：关审批通知、开 goalProMode 只在危险方向强确认，
-         * 反方向（恢复通知/关 Pro）不打扰。此前清单漏了这两项。
-         */
-        fun isSensitiveSettingChange(keyLowercase: String, newRaw: String): Boolean {
-            val newBool = when (newRaw.trim().lowercase()) {
-                "true", "1", "yes", "on", "开启", "是" -> true
-                "false", "0", "no", "off", "关闭", "否" -> false
-                else -> null
-            }
-            return when (keyLowercase) {
-                "notifications.approval", "push.notifyonapproval" -> newBool == false
-                // 关禁止截屏录屏是降保护方向，AI 工具改动须 App 内强确认；
-                // 重新开启保护不打扰。
-                "screencapture.blocked" -> newBool == false
-                "general.goalpromode" -> newBool == true
-                else -> isSensitiveSettingKey(keyLowercase)
-            }
-        }
+        fun isSensitiveSettingChange(keyLowercase: String, newRaw: String): Boolean =
+            AppControlActions.isSensitiveSettingChange(keyLowercase, newRaw)
 
         /** 真正承载密钥/令牌的键（精确清单）：子串匹配会把普通开关也打码，审批里看不见改什么。 */
         val MASKED_SETTING_KEYS = setOf(
@@ -4125,16 +4072,8 @@ class AppControlTool @Inject constructor(
             "terminal.fontpath"
         )
 
-        val SENSITIVE_PROVIDER_FIELDS = setOf(
-            "baseUrl", "apiKey", "proxyEnabled", "proxyType", "proxyHost", "proxyPort",
-            "proxyUsername", "proxyPassword", "customHeaders", "dashboardScriptPath",
-            "scriptParams", "type",
-            // 启用/换模型/改请求形态同样决定请求去向与计费面。
-            "isEnabled", "defaultModel", "selectedModel", "models",
-            "multiKeyEnabled", "useFullUrl", "useResponseApi", "useResponseWebSocket",
-            // 多 Key 决定凭据面（只报数量），厂商档案决定思考方言注入。
-            "apiKeys", "vendorProfileId"
-        )
+        val SENSITIVE_PROVIDER_FIELDS = AppControlActions.SENSITIVE_PROVIDER_FIELDS
+
         val SECRET_PROVIDER_FIELDS = setOf("apiKey", "proxyPassword", "apiKeys")
     }
 }

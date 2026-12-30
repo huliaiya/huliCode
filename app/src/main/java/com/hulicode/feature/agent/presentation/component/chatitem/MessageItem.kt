@@ -82,6 +82,12 @@ internal fun MessageItem(state: MessageItemState) {
         reasoningDurationMs = host.reasoningDurations[message.id],
         taskDurationMs = host.taskDurations[message.id],
         turnUsage = host.turnUsages[message.id],
+        // 外部会话历史的路径属于对方环境，本机打开必然错位，不挂卡片。
+        changedFiles = if (host.displayExternalSession == null) {
+            host.turnChangedFiles[message.id].orEmpty()
+        } else {
+            emptyList()
+        },
         entryDelayMs = host.entryDelays[message.id]
     )
 }

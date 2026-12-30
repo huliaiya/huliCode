@@ -768,6 +768,11 @@ fun AppNavigation(
                             openChatDetail()
                         }
                     },
+                    // 与侧边栏共用同一置顶/删除状态与二次确认口径（见 ChatPickerScreen）。
+                    onTogglePin = { agentViewModel.togglePinSession(it.id) },
+                    onDelete = { session, deleteRepo ->
+                        agentViewModel.deleteSession(session.id, deleteRepo)
+                    },
                     onNewSession = {
                         val group = workspaceGroups.firstOrNull {
                             it.ref == currentWorkspace?.ref

@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.presentation.ChatDisplayViewModel
 import com.hulicode.feature.agent.presentation.RunningToolOutput
 import com.hulicode.feature.agent.presentation.component.ChatExpansionState
 import com.hulicode.feature.agent.presentation.component.ReasoningExpansion
+import com.hulicode.feature.agent.presentation.component.TurnChangedFile
 import com.hulicode.feature.agent.presentation.component.TurnUsage
 import com.hulicode.feature.agent.domain.session.external.ExternalSessionSummary
 import com.hulicode.feature.agent.domain.model.ChatDisplayText
@@ -22,6 +23,7 @@ internal class ChatItemHost(
     val markdownCache: MarkdownRenderCache,
     val taskDurations: Map<String, Long>,
     val turnUsages: Map<String, TurnUsage>,
+    val turnChangedFiles: Map<String, List<TurnChangedFile>>,
     val reasoningDurations: Map<String, Long>,
     val reasoningExpansion: ReasoningExpansion,
     val toolOverrides: Map<String, Boolean>,

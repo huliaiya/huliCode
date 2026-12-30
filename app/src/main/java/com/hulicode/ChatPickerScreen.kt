@@ -24,6 +24,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,7 +43,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
+import com.hulicode.core.ui.SwipeToDeleteRow
 import com.hulicode.core.ui.ContentWidth
 import com.hulicode.core.ui.GlobalPrimaryButton
 import com.hulicode.core.ui.globalCardCornerDp
@@ -49,6 +54,7 @@ import com.hulicode.core.ui.settingsPageBackground
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.AgentUIState
 import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
+import com.hulicode.feature.agent.presentation.component.SessionDeleteFinalConfirmDialog
 import androidx.compose.foundation.layout.imePadding
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
@@ -93,6 +99,9 @@ internal fun chatPickerEntries(
  * 对话 tab 的落地页：选择已有对话或新建对话。
  * 点一行进对话详情（[onOpenSession] 负责切工作区与跳页），
  * 「新建对话」在当前工作区建新会话后进详情（[onNewSession]）。
+ * 行左滑露出「置顶/取消置顶 + 删除」双钮，与侧边栏共用同一
+ * [onTogglePin]/[onDelete] 状态，删除走与侧边栏相同的二次确认；
+ * 本页无多选模式，故不挂多选手势分支。
  */
 @Composable
 internal fun ChatPickerScreen(
@@ -102,6 +111,8 @@ internal fun ChatPickerScreen(
     sessionsLoading: Boolean,
     reselectSignal: Int = 0,
     onOpenSession: (ChatSession) -> Unit,
+    onTogglePin: (ChatSession) -> Unit = {},
+    onDelete: (ChatSession, Boolean) -> Unit = { _, _ -> },
     onNewSession: () -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
@@ -116,6 +127,10 @@ internal fun ChatPickerScreen(
         }
     }
     val dateFormat = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    // 左滑删除的二次确认状态，与侧边栏 ChatDrawer 同口径：
+    // 先普通确认，再最终确认（级联删产物/专属仓库开关）。
+    var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
+    var pendingDeleteFinal by remember { mutableStateOf<ChatSession?>(null) }
 
     Box(
         modifier = Modifier
@@ -206,6 +221,18 @@ internal fun ChatPickerScreen(
                         val isCurrent = session.id == currentSessionId
                         val state = agentStates[session.id]
                         val running = state is AgentUIState.Loading || state is AgentUIState.Streaming
+                        // 前景透明：行自带 globalCardSurface 随表层左滑，
+                        // 未滑开时底层双钮 alpha 为 0 不透出（同侧边栏口径）。
+                        SwipeToDeleteRow(
+                            onDelete = { pendingDelete = session },
+                            transparentForeground = true,
+                            onSecondaryAction = { onTogglePin(session) },
+                            secondaryLabel = stringResource(
+                                if (session.isPinned) R.string.chat_unpin_session
+                                else R.string.chat_pin_session
+                            ),
+                            secondaryIcon = Icons.Outlined.PushPin
+                        ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -231,6 +258,17 @@ internal fun ChatPickerScreen(
                                                 .background(MaterialTheme.colorScheme.error)
                                         )
                                         Spacer(Modifier.width(Spacing.sm))
+                                    }
+                                    if (session.isPinned) {
+                                        Icon(
+                                            Icons.Outlined.PushPin,
+                                            contentDescription = stringResource(
+                                                R.string.chat_pin_session
+                                            ),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(Spacing.xs))
                                     }
                                     Text(
                                         session.title.ifBlank {
@@ -272,9 +310,38 @@ internal fun ChatPickerScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                         }
+                        }
                     }
                 }
             }
         }
+    }
+
+    pendingDelete?.let { session ->
+        AppAlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.chat_delete_session)) },
+            text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDelete = null
+                    pendingDeleteFinal = session
+                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+            }
+        )
+    }
+
+    pendingDeleteFinal?.let { session ->
+        SessionDeleteFinalConfirmDialog(
+            sessions = listOf(session),
+            onConfirm = { deleteRepo ->
+                pendingDeleteFinal = null
+                onDelete(session, deleteRepo)
+            },
+            onDismiss = { pendingDeleteFinal = null }
+        )
     }
 }

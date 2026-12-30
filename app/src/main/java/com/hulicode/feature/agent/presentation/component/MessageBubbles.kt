@@ -298,6 +298,8 @@ internal fun AgentMessageItem(
     taskDurationMs: Long? = null,
     /** 本轮任务的 token 合计（1 轮 n 步求和）：仅轮末助手消息非空，见 [computeTurnUsage]。 */
     turnUsage: TurnUsage? = null,
+    /** 本轮 AI 改动/新建的文件：仅轮末最终回复非空，渲染为可点击文件卡片，见 [computeTurnChangedFiles]。 */
+    changedFiles: List<TurnChangedFile> = emptyList(),
     /** 新消息入场动画延迟（ms）：null 表示历史消息直接显示；非 null 时首次组合延迟后淡入展开。 */
     entryDelayMs: Long? = null,
     /** 长消息分块渲染：非 null 时正文 MarkdownContent 只渲染该片段。
@@ -495,6 +497,9 @@ internal fun AgentMessageItem(
                             }
                         }
                     }
+                }
+                if (message.role == MessageRole.ASSISTANT && changedFiles.isNotEmpty() && isChunkFooter) {
+                    TurnChangedFilesList(files = changedFiles)
                 }
                 if ((isUser || message.role == MessageRole.ASSISTANT) && hasAttachments) {
                     MessageAttachmentList(attachments = message.attachments)

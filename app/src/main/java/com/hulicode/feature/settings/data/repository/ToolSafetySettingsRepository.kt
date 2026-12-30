@@ -21,9 +21,12 @@ private val Context.toolSafetyDataStore by preferencesDataStore(
 /**
  * 持久化「禁用安全拦截」开关，默认关闭。
  *
- * AUTO（自动）本身不做命令启发式拦截，仅高危破坏性操作弹一次确认；
- * 开启后连高危确认也取消，命令一律放行。仅作用于 AUTO 模式：
- * BUILD / PLAN 模式的安全拦截不受影响，Shizuku 在 BUILD 下的「不可记忆」也不受影响。
+ * AUTO（自动）本身不做命令启发式拦截，普通操作直接放行，仅真正高危
+ * 破坏性操作与强确认面（凭据/敏感配置/宿主操控/全局记忆）弹一次确认。
+ * 开启后：BUILD 模式普通操作同样直接放行、高危操作弹一次确认；
+ * AUTO 模式连高危确认与宿主操控（Shizuku/Root/PhoneControl）确认也取消。
+ * 显式 deny 规则、凭据/敏感配置强确认、全局记忆确认不受影响；
+ * PLAN 模式仍为硬拦截。判定见 ToolPermissionPolicyEngine.evaluate。
  */
 @Singleton
 class ToolSafetySettingsRepository @Inject constructor(

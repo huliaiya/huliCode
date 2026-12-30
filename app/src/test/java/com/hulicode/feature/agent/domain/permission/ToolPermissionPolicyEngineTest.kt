@@ -215,10 +215,159 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun disabledSafety_buildMode_stillBlocksCatastrophicRm() = runTest {
+    fun disabledSafety_buildMode_catastrophicRmAsksOnceNotDenied() = runTest {
+        // 禁用安全拦截在 BUILD 下必须生效：普通操作放行（见下），
+        // 真正高危只弹一次确认，不再硬拒绝、也不静默放行。
         val e = engine(safetyDisabled = true)
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash("rm -rf /"), AgentMode.BUILD)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.DENY, r.verdict)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
+    }
+
+    @Test
+    fun disabledSafety_buildMode_ordinaryOperationsAllowed() = runTest {
+        val e = engine(safetyDisabled = true)
+        for (cmd in listOf(
+            "python3 build.py && rm -rf build",
+            "echo '{}' | python3 -m json.tool",
+            "git push origin main",
+            "curl https://example.com/a.zip -o a.zip && unzip -o a.zip"
+        )) {
+            assertEquals(
+                "BUILD+禁用安全拦截不应拦截: $cmd",
+                ToolPermissionPolicyEngine.Verdict.ALLOW,
+                e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.BUILD).verdict
+            )
+        }
+        val write = e.evaluate(
+            tool(ToolCapability.WRITE_WORKSPACE), "writeFile",
+            mapOf("path" to JsonPrimitive("/sdcard/Download/notes.txt")), AgentMode.BUILD
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, write.verdict)
+    }
+
+    @Test
+    fun autoMode_ordinarySensitiveToolActionsAllowed() = runTest {
+        val e = engine()
+        val allowed = listOf(
+            Triple(
+                "appControl", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf(
+                    "action" to JsonPrimitive("set_setting"),
+                    "key" to JsonPrimitive("appearance.themeMode"),
+                    "value" to JsonPrimitive("dark")
+                )
+            ),
+            Triple(
+                "appControl", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf("action" to JsonPrimitive("rename_session"))
+            ),
+            Triple(
+                "appControl", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf(
+                    "action" to JsonPrimitive("set_tool_enabled"),
+                    "enabled" to JsonPrimitive(false)
+                )
+            ),
+            Triple(
+                "androidCli", ToolCapability.EXECUTE_COMMANDS,
+                mapOf("action" to JsonPrimitive("preview_render"))
+            ),
+            Triple(
+                "manageMcp", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf("action" to JsonPrimitive("set_disabled_tools"))
+            ),
+            Triple(
+                "manageMcp", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf(
+                    "action" to JsonPrimitive("set_enabled"),
+                    "enabled" to JsonPrimitive(false)
+                )
+            )
+        )
+        for ((name, cap, args) in allowed) {
+            assertEquals(
+                "AUTO 应放行普通操作: $name $args",
+                ToolPermissionPolicyEngine.Verdict.ALLOW,
+                e.evaluate(tool(cap), name, args, AgentMode.AUTO).verdict
+            )
+        }
+    }
+
+    @Test
+    fun autoMode_strongConfirmationStillAsks() = runTest {
+        val e = engine()
+        val asked = listOf(
+            Triple(
+                "appControl", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf(
+                    "action" to JsonPrimitive("set_setting"),
+                    "key" to JsonPrimitive("screencapture.blocked"),
+                    "value" to JsonPrimitive("false")
+                )
+            ),
+            Triple(
+                "appControl", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf("action" to JsonPrimitive("install_plugin"))
+            ),
+            Triple(
+                "manageCredentials", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf("action" to JsonPrimitive("create"))
+            ),
+            Triple(
+                "androidCli", ToolCapability.EXECUTE_COMMANDS,
+                mapOf("action" to JsonPrimitive("install"))
+            ),
+            Triple(
+                "manageMcp", ToolCapability.MODIFY_AGENT_CONFIG,
+                mapOf("action" to JsonPrimitive("add_http"))
+            ),
+            Triple(
+                "githubRepo", ToolCapability.NETWORK_WRITE,
+                mapOf("action" to JsonPrimitive("create"))
+            )
+        )
+        for ((name, cap, args) in asked) {
+            val r = e.evaluate(tool(cap), name, args, AgentMode.AUTO)
+            assertEquals(
+                "AUTO 强确认仍应弹窗: $name $args",
+                ToolPermissionPolicyEngine.Verdict.ASK, r.verdict
+            )
+            assertTrue(r.rememberablePatterns.isEmpty())
+        }
+    }
+
+    @Test
+    fun autoMode_writeOutsideWorkspaceAllowed_systemPathAsks() = runTest {
+        val e = engine()
+        val outside = e.evaluate(
+            tool(ToolCapability.WRITE_WORKSPACE), "writeFile",
+            mapOf("path" to JsonPrimitive("/sdcard/Download/notes.txt")), AgentMode.AUTO
+        )
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, outside.verdict)
+        for (path in listOf("~/.ssh/authorized_keys", "/etc/passwd", "config/.env")) {
+            val r = e.evaluate(
+                tool(ToolCapability.WRITE_WORKSPACE), "writeFile",
+                mapOf("path" to JsonPrimitive(path)), AgentMode.AUTO
+            )
+            assertEquals(path, ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        }
+    }
+
+    @Test
+    fun autoMode_ordinaryPipeIntoInterpreterAllowed() = runTest {
+        val e = engine()
+        for (cmd in listOf(
+            "echo '{}' | python3 -m json.tool",
+            "cat data.json | node format.js",
+            "git log --oneline | head -20"
+        )) {
+            assertEquals(
+                "AUTO 不应拦截普通管道: $cmd",
+                ToolPermissionPolicyEngine.Verdict.ALLOW,
+                e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Bash", bash(cmd), AgentMode.AUTO).verdict
+            )
+        }
     }
 
     // ── 只读 Agent 配置自动放行 ─────────────────────────────────────
@@ -716,7 +865,7 @@ class ToolPermissionPolicyEngineTest {
         )
     }
 
-    // ── Shizuku 高危工具：BUILD 一律弹窗、不可记忆；AUTO 自动放行 ───────
+    // ── Shizuku 高危工具：BUILD/AUTO 弹窗确认、不可记忆；AUTO+禁用安全拦截放行 ──
 
     private fun shizuku(command: String) = mapOf("command" to JsonPrimitive(command))
 
@@ -754,10 +903,12 @@ class ToolPermissionPolicyEngineTest {
     }
 
     @Test
-    fun shizuku_autoMode_allows() = runTest {
+    fun shizuku_autoMode_asksOnce() = runTest {
+        // 宿主操控属强确认面：AUTO 下仍确认一次（与 Root/PhoneControl 同口径）。
         val e = engine()
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Shizuku", shizuku("pm list packages"), AgentMode.AUTO)
-        assertEquals(ToolPermissionPolicyEngine.Verdict.ALLOW, r.verdict)
+        assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
+        assertTrue(r.rememberablePatterns.isEmpty())
     }
 
     @Test
@@ -770,7 +921,7 @@ class ToolPermissionPolicyEngineTest {
     @Test
     fun shizuku_buildMode_safetyDisabled_stillAsksWithoutRememberable() = runTest {
         val e = engine(safetyDisabled = true)
-        // 开关只影响 AUTO 安全拦截，BUILD 下仍逐次确认、不可记忆
+        // BUILD+禁用安全拦截只放行普通操作，宿主操控仍逐次确认、不可记忆
         val r = e.evaluate(tool(ToolCapability.EXECUTE_COMMANDS), "Shizuku", shizuku("pm list packages"), AgentMode.BUILD)
         assertEquals(ToolPermissionPolicyEngine.Verdict.ASK, r.verdict)
         assertTrue(r.rememberablePatterns.isEmpty())

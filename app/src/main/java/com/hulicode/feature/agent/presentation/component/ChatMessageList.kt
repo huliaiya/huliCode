@@ -160,6 +160,7 @@ internal class ChatRenderItemsState(
 internal class ChatMessageMetaState(
     val taskDurations: Map<String, Long>,
     val turnUsages: Map<String, TurnUsage>,
+    val turnChangedFiles: Map<String, List<TurnChangedFile>>,
     val actionableMessageIds: Set<String>,
     val activeSkillMessageIds: Set<String>,
     val entryDelays: Map<String, Long>
@@ -304,6 +305,10 @@ internal fun rememberChatMessageMeta(
     val turnUsages = remember(messages.size, firstMessageId, lastMessageId, isBusy, currentSessionId) {
         computeTurnUsage(visible, lastTurnFinished = !isBusy)
     }
+    // 本轮 AI 改动文件卡片：从已落库工具消息推导，挂轮末最终回复下方（见 TurnChangedFiles）。
+    val turnChangedFiles = remember(messages.size, firstMessageId, lastMessageId, isBusy, currentSessionId) {
+        computeTurnChangedFiles(visible, lastTurnFinished = !isBusy)
+    }
     // 方案 A：每轮正常收尾的最终回复（包括历史所有轮次的回复）均挂操作行（复制/更多），
     // 彻底解决依赖内存集合导致重启 App 后历史消息丢失操作按钮的 Bug。
     // 仅在最新一轮正在生成（isBusy == true）时暂不挂出，避免生成中途按钮乱跳。
@@ -328,6 +333,7 @@ internal fun rememberChatMessageMeta(
     return ChatMessageMetaState(
         taskDurations = taskDurations,
         turnUsages = turnUsages,
+        turnChangedFiles = turnChangedFiles,
         actionableMessageIds = actionableMessageIds,
         activeSkillMessageIds = activeSkills,
         entryDelays = entryDelays

@@ -953,6 +953,11 @@
     <string name="chat_open_apk_permission">Installing apps requires permission. Allow installs from this source in the settings that just opened</string>
     <string name="chat_attachment_preview">Preview %1$s</string>
     <string name="chat_attachment_open">Open %1$s</string>
+    <string name="chat_turn_changed_files">Files changed this turn (%1$d)</string>
+    <string name="chat_turn_changed_files_expand">Show %1$d more</string>
+    <string name="chat_turn_changed_files_collapse">Show less</string>
+    <string name="chat_turn_changed_file_open_external">Open %1$s in another app</string>
+    <string name="chat_turn_changed_file_share">Share %1$s</string>
     <string name="chat_no_model_selected">No model selected</string>
     <string name="chat_ssh_connected">SSH: Connected</string>
     <string name="chat_ssh_connecting">SSH: Connecting…</string>
@@ -2260,9 +2265,9 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="perm_promote_to_global">Promote to global</string>
     <string name="perm_safety_group">Safety</string>
     <string name="perm_disable_safety_interception">Disable safety interception</string>
-    <string name="perm_disable_safety_interception_desc">When on, AUTO mode also drops high-risk confirmation and runs every command directly</string>
+    <string name="perm_disable_safety_interception_desc">When on, ordinary BUILD/AUTO operations run without prompts; AUTO also drops high-risk and host-control confirmation, while credential strong confirmation stays</string>
     <string name="perm_safety_confirm_title">Disable safety interception?</string>
-    <string name="perm_safety_confirm_message">Once disabled, AUTO mode no longer blocks catastrophic deletes and no longer prompts for the Shizuku tool. Proceed with caution.</string>
+    <string name="perm_safety_confirm_message">Once disabled, ordinary BUILD/AUTO operations no longer prompt each time; AUTO also stops confirming catastrophic deletes and Shizuku/Root/PhoneControl. Explicit deny rules and credential strong confirmation stay. Proceed with caution.</string>
     <string name="perm_safety_confirm_action">Confirm (%1$d)</string>
     <string name="perm_safety_confirm_action_ready">Confirm</string>
     <string name="perm_tool_management_group">Tool management</string>

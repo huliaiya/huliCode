@@ -952,6 +952,11 @@
     <string name="chat_open_apk_permission">安装应用需要授权，请在跳转的设置中允许来自此来源的应用</string>
     <string name="chat_attachment_preview">预览 %1$s</string>
     <string name="chat_attachment_open">打开 %1$s</string>
+    <string name="chat_turn_changed_files">本轮改动文件（%1$d）</string>
+    <string name="chat_turn_changed_files_expand">展开其余 %1$d 个</string>
+    <string name="chat_turn_changed_files_collapse">收起</string>
+    <string name="chat_turn_changed_file_open_external">用其它应用打开 %1$s</string>
+    <string name="chat_turn_changed_file_share">分享 %1$s</string>
     <string name="chat_no_model_selected">未选择模型</string>
     <string name="chat_ssh_connected">SSH：已连接</string>
     <string name="chat_ssh_connecting">SSH：连接中…</string>
@@ -2259,9 +2264,9 @@
     <string name="perm_promote_to_global">提升为全局</string>
     <string name="perm_safety_group">安全防护</string>
     <string name="perm_disable_safety_interception">禁用安全拦截</string>
-    <string name="perm_disable_safety_interception_desc">开启后 AUTO 模式下连高危操作确认也取消，所有命令直接放行</string>
+    <string name="perm_disable_safety_interception_desc">开启后 BUILD/AUTO 普通操作直接放行不再弹窗；AUTO 下连高危与宿主操控确认也取消，凭据等强确认仍保留</string>
     <string name="perm_safety_confirm_title">确认禁用安全拦截？</string>
-    <string name="perm_safety_confirm_message">禁用后，AUTO 模式下连灾难性删除也不再拦截，Shizuku 工具也不再逐次确认。请谨慎操作。</string>
+    <string name="perm_safety_confirm_message">禁用后，BUILD/AUTO 普通操作不再逐次确认；AUTO 下连灾难性删除与 Shizuku/Root/PhoneControl 也不再确认。显式禁止规则与凭据等强确认仍保留。请谨慎操作。</string>
     <string name="perm_safety_confirm_action">确认（%1$d）</string>
     <string name="perm_safety_confirm_action_ready">确认</string>
     <string name="perm_tool_management_group">工具管理</string>
