@@ -1495,6 +1495,13 @@
     <string name="editor_file_too_large">File too large (%1$d MB) to open</string>
     <string name="editor_load_failed">Failed to open file</string>
     <string name="editor_binary_unsupported">Binary file, opening not supported</string>
+    <string name="editor_media_preview_meta">%1$s · %2$s · Read-only preview</string>
+    <string name="editor_media_preview_failed">Media preview failed; the file may be damaged or in an unsupported format</string>
+    <string name="editor_media_play">Play</string>
+    <string name="editor_media_pause">Pause</string>
+    <string name="editor_media_prev_page">Previous</string>
+    <string name="editor_media_next_page">Next</string>
+    <string name="editor_media_page_of">Page %1$d of %2$d</string>
 
     <!-- Chat Input Bar -->
     <string name="chat_input_placeholder">Type a message to chat with AI…</string>

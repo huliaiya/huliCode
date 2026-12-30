@@ -1489,6 +1489,13 @@
     <string name="editor_file_too_large">文件过大（%1$d MB），暂不支持打开</string>
     <string name="editor_load_failed">文件打开失败</string>
     <string name="editor_binary_unsupported">二进制文件，暂不支持打开</string>
+    <string name="editor_media_preview_meta">%1$s · %2$s · 只读预览</string>
+    <string name="editor_media_preview_failed">媒体预览失败，文件可能已损坏或格式不受支持</string>
+    <string name="editor_media_play">播放</string>
+    <string name="editor_media_pause">暂停</string>
+    <string name="editor_media_prev_page">上一页</string>
+    <string name="editor_media_next_page">下一页</string>
+    <string name="editor_media_page_of">第 %1$d / %2$d 页</string>
     <string name="chat_rename_session">重命名会话</string>
     <string name="chat_session_name">会话名</string>
     <string name="chat_export_session">导出会话</string>

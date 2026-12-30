@@ -10,6 +10,9 @@ import com.hulicode.feature.agent.domain.tool.FileVersionRegistry
 import com.hulicode.feature.editor.data.EditorSettings
 import com.hulicode.feature.editor.domain.EditorCompletions
 import com.hulicode.feature.editor.domain.FileEncoding
+import com.hulicode.feature.editor.domain.MediaFileKind
+import com.hulicode.feature.editor.domain.detectMediaKind
+import com.hulicode.feature.editor.domain.mediaKindForPath
 import com.hulicode.feature.editor.domain.PluginCompletionRegistry
 import com.hulicode.feature.editor.domain.PluginLanguageRegistry
 import com.hulicode.feature.editor.domain.TextMateSetup
@@ -87,6 +90,15 @@ sealed interface EditorUiState {
         val encoding: String = "UTF-8"
     ) : EditorUiState
 
+    /** 图片/视频/音频/PDF 只读预览；[localPath] 是宿主本地文件（远程已下载到缓存）。 */
+    data class Media(
+        val kind: MediaFileKind,
+        val path: String,
+        val fileName: String,
+        val localPath: String,
+        val sizeBytes: Long
+    ) : EditorUiState
+
     data class TooLarge(val sizeBytes: Long) : EditorUiState
     data object Binary : EditorUiState
     data object Unavailable : EditorUiState
@@ -139,7 +151,7 @@ internal class EditorSessionStateHolder(
     private val coroutineScope: CoroutineScope,
     val settings: StateFlow<EditorSettings>
 ) {
-    private enum class LoadStatus { LOADING, READY, TOO_LARGE, BINARY, ERROR }
+    private enum class LoadStatus { LOADING, READY, MEDIA, TOO_LARGE, BINARY, ERROR }
 
     private sealed interface LoadOutcome {
         data class Ready(
@@ -152,6 +164,13 @@ internal class EditorSessionStateHolder(
             val encoding: FileEncoding,
             val hadBom: Boolean,
             val draft: DraftData?
+        ) : LoadOutcome
+
+        data class Media(
+            val kind: MediaFileKind,
+            val localPath: String,
+            val sizeBytes: Long,
+            val fileIdentity: FileIdentity
         ) : LoadOutcome
 
         data class TooLarge(val sizeBytes: Long) : LoadOutcome
@@ -198,6 +217,9 @@ internal class EditorSessionStateHolder(
         var saving = false
         var fileUnavailable = false
         var tooLargeBytes = 0L
+        var mediaKind: MediaFileKind? = null
+        var mediaLocalPath: String? = null
+        var mediaSizeBytes = 0L
         /** 读入时检测到的原文件编码；保存时按同一编码写回，避免 GBK 文件被静默转成 UTF-8。 */
         var encoding: FileEncoding = FileEncoding.UTF_8
         var hadBom: Boolean = false
@@ -1125,10 +1147,24 @@ internal class EditorSessionStateHolder(
         if (!isScopeCurrent(doc) || !fileAccess.isFile(doc.path)) return LoadOutcome.Unavailable
         val fileIdentity = identifyFile(doc.path)
         val size = fileAccess.fileSize(doc.path)
+        // 媒体文件（图片/视频/音频/PDF）不进文本编辑器：按扩展名先识别，
+        // 落到宿主本地文件后用文件头魔数纠错，再走只读预览。体积上限独立于文本。
+        if (mediaKindForPath(doc.path) != null) {
+            if (size > MAX_MEDIA_BYTES) return LoadOutcome.TooLarge(size)
+            return mediaOutcome(doc, fileIdentity, size, head = null)
+        }
         if (size > MAX_EDITABLE_BYTES) return LoadOutcome.TooLarge(size)
         val bytes = fileAccess.readBytes(doc.path, MAX_EDITABLE_BYTES)
         if (!isScopeCurrent(doc) || identifyFile(doc.path) != fileIdentity) return LoadOutcome.Unavailable
-        if (looksBinary(bytes)) return LoadOutcome.Binary
+        if (looksBinary(bytes)) {
+            // 扩展名缺失/写错的媒体靠魔数识别；其余二进制仍不支持。
+            val kind = detectMediaKind(doc.path, bytes)
+            return if (kind != null) {
+                mediaOutcome(doc, fileIdentity, size, head = bytes, knownKind = kind)
+            } else {
+                LoadOutcome.Binary
+            }
+        }
         TextMateSetup.ensureInitialized(context)
         pluginLanguages.refresh()
         val decoded = FileEncoding.decode(bytes)
@@ -1158,10 +1194,47 @@ internal class EditorSessionStateHolder(
         )
     }
 
+    /**
+     * 媒体预览落盘：[FileAccessProvider.copyToLocal] 本地模式直返宿主文件，
+     * 远程模式 SFTP 下载到缓存；再读文件头魔数确认类别（扩展名写错时以内容为准）。
+     */
+    private fun mediaOutcome(
+        doc: Document,
+        fileIdentity: FileIdentity,
+        size: Long,
+        head: ByteArray?,
+        knownKind: MediaFileKind? = null
+    ): LoadOutcome {
+        val local = fileAccess.copyToLocal(doc.path)
+        if (!isScopeCurrent(doc) || identifyFile(doc.path) != fileIdentity) {
+            return LoadOutcome.Unavailable
+        }
+        val localHead = head ?: runCatching {
+            local.inputStream().use { input ->
+                val buffer = ByteArray(MEDIA_SNIFF_BYTES)
+                val read = input.read(buffer)
+                if (read <= 0) ByteArray(0) else buffer.copyOf(read)
+            }
+        }.getOrNull()
+        val kind = knownKind ?: detectMediaKind(doc.path, localHead)
+            ?: return LoadOutcome.Binary
+        return LoadOutcome.Media(
+            kind = kind,
+            localPath = local.absolutePath,
+            sizeBytes = size,
+            fileIdentity = fileIdentity
+        )
+    }
+
     private fun applyLoadOutcome(doc: Document, outcome: LoadOutcome, keepContentOnFailure: Boolean) {
-        if (outcome is LoadOutcome.Ready) {
+        val outcomeIdentity = when (outcome) {
+            is LoadOutcome.Ready -> outcome.fileIdentity
+            is LoadOutcome.Media -> outcome.fileIdentity
+            else -> null
+        }
+        if (outcomeIdentity != null) {
             val duplicate = documents.values.firstOrNull { other ->
-                other !== doc && other.fileIdentity == outcome.fileIdentity && isScopeCurrent(other) && isScopeCurrent(doc)
+                other !== doc && other.fileIdentity == outcomeIdentity && isScopeCurrent(other) && isScopeCurrent(doc)
             }
             if (duplicate != null) {
                 documents.remove(doc.tabId)
@@ -1193,6 +1266,19 @@ internal class EditorSessionStateHolder(
                 doc.fileUnavailable = false
                 doc.loadError = null
                 restoreDraftIfPresent(doc, outcome.text, outcome.draft)
+                publishTabs()
+                if (doc === activeDocument()) publishUiState()
+            }
+            is LoadOutcome.Media -> {
+                doc.status = LoadStatus.MEDIA
+                doc.content = null
+                doc.mediaKind = outcome.kind
+                doc.mediaLocalPath = outcome.localPath
+                doc.mediaSizeBytes = outcome.sizeBytes
+                doc.fileIdentity = outcome.fileIdentity
+                doc.dirty = false
+                doc.fileUnavailable = false
+                doc.loadError = null
                 publishTabs()
                 if (doc === activeDocument()) publishUiState()
             }
@@ -1325,6 +1411,21 @@ internal class EditorSessionStateHolder(
             doc == null -> EditorUiState.Empty
             doc.status == LoadStatus.LOADING -> EditorUiState.Loading
             doc.status == LoadStatus.TOO_LARGE -> EditorUiState.TooLarge(doc.tooLargeBytes)
+            doc.status == LoadStatus.MEDIA -> {
+                val kind = doc.mediaKind
+                val localPath = doc.mediaLocalPath
+                if (kind == null || localPath == null) {
+                    EditorUiState.Error(doc.loadError)
+                } else {
+                    EditorUiState.Media(
+                        kind = kind,
+                        path = doc.path,
+                        fileName = doc.fileName,
+                        localPath = localPath,
+                        sizeBytes = doc.mediaSizeBytes
+                    )
+                }
+            }
             doc.status == LoadStatus.BINARY -> EditorUiState.Binary
             doc.status == LoadStatus.ERROR && doc.fileUnavailable -> EditorUiState.Unavailable
             doc.status == LoadStatus.ERROR -> EditorUiState.Error(doc.loadError)
@@ -1452,6 +1553,12 @@ internal class EditorSessionStateHolder(
 
         /** 全量读入内存，超过该体积拒绝打开以避免 OOM 与长时间卡顿。 */
         const val MAX_EDITABLE_BYTES = 2L * 1024 * 1024
+
+        /** 媒体预览上限：远程模式要整份下载到缓存，超过直接报过大，不拖垮流量/存储。 */
+        const val MAX_MEDIA_BYTES = 256L * 1024 * 1024
+
+        /** 媒体魔数嗅探字节数。 */
+        const val MEDIA_SNIFF_BYTES = 32
 
         /** 二进制嗅探的采样字节数：与 git 一致，仅看开头一段。 */
         const val BINARY_SNIFF_BYTES = 8000
