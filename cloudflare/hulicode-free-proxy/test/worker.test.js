@@ -419,10 +419,52 @@ test("upstream 5xx refunds daily quota", async () => {
         : Response.json({ choices: [] });
     },
     async () => {
-      const env = { FREE_DAILY_LIMIT: "1", FREE_GLOBAL_DAILY_LIMIT: "1" };
+      // 隔离：本用例独占一份 KV 计数，前例烧过的全局日计数（内存共享）不串扰，
+      // 否则首请求先 429、退款逻辑根本没被验证。子网日限额同设 1，一并验子网退款。
+      const store = new Map();
+      const kv = {
+        async get(key) { return store.get(key) ?? null; },
+        async put(key, value) { store.set(key, value); },
+      };
+      const env = {
+        FREE_RATE_LIMIT_KV: kv,
+        FREE_PER_MINUTE_LIMIT: "100",
+        FREE_DAILY_LIMIT: "1",
+        FREE_SUBNET_DAILY_LIMIT: "1",
+        FREE_GLOBAL_DAILY_LIMIT: "1",
+      };
       const payload = { model: "huli-free", messages: [] };
       assert.equal((await freeChat("203.0.113.40", payload, env)).status, 500);
+      // IP/子网/全局三桶都退回了，第二请求才能在限额 1 下放行。
       assert.equal((await freeChat("203.0.113.40", payload, env)).status, 200);
+      // 成功请求真扣额度：第三请求应 429。
+      assert.equal((await freeChat("203.0.113.40", payload, env)).status, 429);
+    },
+  );
+});
+
+test("global daily rejection refunds IP daily quota", async () => {
+  const store = new Map();
+  const kv = {
+    async get(key) { return store.get(key) ?? null; },
+    async put(key, value) { store.set(key, value); },
+  };
+  await withUpstream(
+    () => Response.json({ choices: [] }),
+    async (calls) => {
+      const base = {
+        FREE_RATE_LIMIT_KV: kv,
+        FREE_PER_MINUTE_LIMIT: "100",
+        FREE_DAILY_LIMIT: "1",
+        FREE_SUBNET_DAILY_LIMIT: "100",
+      };
+      const payload = { model: "huli-free", messages: [] };
+      // A 先占满全局日限额 1；B 被全局拒绝时已扣的 IP 日计数必须退回，
+      // 否则全局放宽后 B 仍被自己的日限额 1 误挡。
+      assert.equal((await freeChat("203.0.113.41", payload, { ...base, FREE_GLOBAL_DAILY_LIMIT: "1" })).status, 200);
+      assert.equal((await freeChat("203.0.114.41", payload, { ...base, FREE_GLOBAL_DAILY_LIMIT: "1" })).status, 429);
+      assert.equal((await freeChat("203.0.114.41", payload, { ...base, FREE_GLOBAL_DAILY_LIMIT: "100" })).status, 200);
+      assert.equal(calls.length, 2);
     },
   );
 });

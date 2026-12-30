@@ -12,9 +12,8 @@ plugins {
 }
 
 // 从本地 keystore.properties 读取 release 签名密钥（已 gitignore，不入库）。
-// 若文件不存在则 release 产出 unsigned 包：CI build job 正是如此（无密钥、
-// 只读 token），签名在独立 sign job 用 apksigner 完成（该 job 不 checkout、
-// 不跑 Gradle/仓库代码，正式密钥不进构建进程）；preview 同走 sign job。
+// 若文件不存在则 release 产出 unsigned 包。现状：发版是单 job 构建+签名同 job、
+// 跳单测（独立 sign job / 只读 token 构建尚未落地，勿当已隔离）；preview 同理。
 // 本地正式打包传 -Papp.requireSigning=true 时缺失直接报错，不静默产出
 // unsigned 包误发。
 val keystorePropertiesFile = file("keystore.properties")
@@ -289,7 +288,7 @@ android {
     lint {
         disable += "ExpiredTargetSdkVersion"
         checkReleaseBuilds = false
-        // CI lint 门禁（ci.yml lintUniversalDebug）靠 abortOnError 拦截；
+        // 现状无 CI lint 门禁（ci.yml 待落地）：abortOnError 只在本地手动跑 lint 时拦截；
         // release 构建仍不跑 lint（checkReleaseBuilds=false + lintVital 禁用）。
         abortOnError = true
     }

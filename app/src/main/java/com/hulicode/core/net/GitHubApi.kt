@@ -17,6 +17,9 @@ interface GitHubTokenLookup {
     suspend fun tokenFor(host: String): String?
 }
 
+/** [GitHubApi.getJsonWithRoute] 结果：[usedDirectFallback] 为真表示绕开全局代理真直连成功，调用方须向用户明示。 */
+data class GitHubApiResponse(val body: String, val usedDirectFallback: Boolean)
+
 /** GitHub API 已限流；[resetAtEpochSeconds] 是额度恢复的 Unix 秒。 */
 class GitHubRateLimitException(val resetAtEpochSeconds: Long) :
     IOException("GitHub API rate limited until $resetAtEpochSeconds")
@@ -64,6 +67,10 @@ class GitHubApi @Inject constructor(
      * 401/403/407/5xx 后再真直连（绕开全局代理）重试；都用不了才报错。
      */
     suspend fun getJson(url: String, allowDirectFallback: Boolean = false): String =
+        getJsonWithRoute(url, allowDirectFallback).body
+
+    /** 同 [getJson]，并回报是否走了真直连兜底（绕开全局代理），供 UI 明示、不静默。 */
+    suspend fun getJsonWithRoute(url: String, allowDirectFallback: Boolean = false): GitHubApiResponse =
         withContext(Dispatchers.IO) {
             val host = runCatching { URI(url).host?.lowercase() }.getOrNull()
             require(host == GITHUB_API_HOST) { "GitHubApi only accepts $GITHUB_API_HOST URLs" }
@@ -93,7 +100,7 @@ class GitHubApi @Inject constructor(
                 if (prev != null && !shouldContinue(prev, attemptClient, withToken)) continue
                 val attempt = attempt(url, attemptClient, if (withToken) token else null, now)
                 when (attempt) {
-                    is Attempt.Success -> return@withContext attempt.body
+                    is Attempt.Success -> return@withContext GitHubApiResponse(attempt.body, attemptClient === directClient)
                     is Attempt.RateLimited -> throw GitHubRateLimitException(attempt.resetSec)
                     is Attempt.Failed -> {
                         if (attempt.code == 401 && withToken) tokenRejected = true

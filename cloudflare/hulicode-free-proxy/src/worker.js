@@ -196,7 +196,8 @@ export default {
       // 每日额度在参数校验通过后才扣：无效请求只占分钟限流，
       // 不烧正常用户的日额度。
       const dailyLimit = envLimit(env, "FREE_DAILY_LIMIT", DEFAULT_DAILY_LIMIT);
-      refundKeys = [`d:${ipHash}:${shanghaiDate()}`, `g:${shanghaiDate()}`];
+      // refundKeys 只记已实际自增的日计数键，拒绝/失败时逐个退回，不多退未扣的。
+      refundKeys = [];
       const globalLimit = envLimit(env, "FREE_GLOBAL_DAILY_LIMIT", DEFAULT_GLOBAL_DAILY_LIMIT);
       let dailyCheck;
       let globalCheck;
@@ -208,33 +209,42 @@ export default {
           shanghaiDayExpirySec(),
           { strict: true },
         );
+        refundKeys.push(`d:${ipHash}:${shanghaiDate()}`);
         // 子网日限额在 IP 日限额之后、全局之前查。
         let subnetDaily = { allowed: true };
         if (dailyCheck.allowed) {
           const subnetHash = await hashSubnet(clientIp(request.headers), env);
           const subnetKey = `sd:${subnetHash}:${shanghaiDate()}`;
-          refundKeys.push(subnetKey);
           subnetDaily = await checkLimit(
             env, subnetKey,
             envLimit(env, "FREE_SUBNET_DAILY_LIMIT", DEFAULT_SUBNET_DAILY_LIMIT),
             shanghaiDayExpirySec(), { strict: true },
           );
+          refundKeys.push(subnetKey);
         }
         if (!subnetDaily.allowed) {
+          // 子网拒绝不烧已扣的 IP/子网日计数，退回后再 429。
+          await refundDaily(env, refundKeys);
           return tooManyRequests("daily free quota exceeded for this network", secondsToShanghaiMidnight());
         }
         // 全局上限最后查，IP/子网已超限时不再占用全局计数。
         globalCheck = dailyCheck.allowed
           ? await checkLimit(env, `g:${shanghaiDate()}`, globalLimit, shanghaiDayExpirySec(), { strict: true })
           : { allowed: true };
+        if (dailyCheck.allowed) refundKeys.push(`g:${shanghaiDate()}`);
       } catch (error) {
+        // 计数中途故障：已自增的日计数尽力退回，不让故障请求烧额度。
+        await refundDaily(env, refundKeys);
         if (error instanceof RateLimitStoreUnavailable) return rateLimitStoreUnavailable();
         throw error;
       }
       if (!dailyCheck.allowed) {
+        await refundDaily(env, refundKeys);
         return tooManyRequests("daily free quota exceeded for this IP", secondsToShanghaiMidnight());
       }
       if (!globalCheck.allowed) {
+        // 全局拒绝不烧已扣的 IP/子网/全局日计数。
+        await refundDaily(env, refundKeys);
         return tooManyRequests("daily free quota exceeded", secondsToShanghaiMidnight());
       }
     }

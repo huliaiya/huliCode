@@ -228,7 +228,7 @@ class UpdateCheckStateHolder @Inject constructor(
                         // 另一个通道（如切回稳定版后留下的 rc 包），装不装由通道决定。
                         // 包继续保留，切回对应通道或断网时仍可复用，也可在存储空间里删除。
                         _updateCheckState.value =
-                            if (effectiveManual) UpdateCheckUiState.UpToDate else UpdateCheckUiState.Idle
+                            if (effectiveManual) UpdateCheckUiState.UpToDate(result.usedDirectFallback) else UpdateCheckUiState.Idle
                     }
                     is UpdateCheckResult.NewVersion -> {
                         val target = UpdateCheckUiState.NewVersion(
@@ -236,7 +236,8 @@ class UpdateCheckStateHolder @Inject constructor(
                             changelog = result.info.changelog,
                             notes = result.info.latestNotes,
                             publishedAt = result.info.latestPublishedAt,
-                            asset = result.info.latestAsset
+                            asset = result.info.latestAsset,
+                            usedDirectFallback = result.info.usedDirectFallback
                         )
                         // 本地已有同 tag 的有效包（之前下载但没装成）：直接复用不重下；
                         // 本地更高版本不越过远端目标 tag 硬装。手动检查直接安装

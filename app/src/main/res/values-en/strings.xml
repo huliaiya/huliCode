@@ -984,6 +984,7 @@
     <string name="about_up_to_date">Already up to date</string>
     <string name="about_up_to_date_detail">Current version v%1$s, already the latest Release on GitHub.</string>
     <string name="about_new_version_found">New version available</string>
+    <string name="about_update_used_direct_fallback">Connected directly to GitHub (proxy route unavailable; this check bypassed the global proxy)</string>
     <string name="about_later">Later</string>
     <string name="about_check_failed">Check failed</string>
     <string name="about_ok">OK</string>

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * 本地/PR 质量门禁汇总：把仓库已有的 check 脚本与离线自测一次跑完。
- * CI（ci.yml 与发版 verify job）直接调用本脚本作门禁。
+ * 现状：CI 尚未接入本脚本（ci.yml 待落地），目前靠本地手动跑；
+ * steps 已含 check-secure-overlays 与两 Worker 单测，红了就是真红，别当已过门禁。
  *
  * 用法：node scripts/check-all.mjs
  * 退出码：0 全部通过；1 有一项失败（继续跑完其余项后汇总）。

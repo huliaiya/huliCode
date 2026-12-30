@@ -64,7 +64,7 @@ data class McpImportUiState(
 sealed interface UpdateCheckUiState {
     data object Idle : UpdateCheckUiState
     data object Checking : UpdateCheckUiState
-    data object UpToDate : UpdateCheckUiState
+    data class UpToDate(val usedDirectFallback: Boolean = false) : UpdateCheckUiState
 
     /** 检测到新版本。[asset] 为该版本可下载的更新包；Release 没挂 APK 时为 null（只能去浏览器下载）。 */
     data class NewVersion(
@@ -74,7 +74,9 @@ sealed interface UpdateCheckUiState {
         val notes: String = "",
         /** 最新 Release 的发布日期（ISO-8601）；没有就不显示。 */
         val publishedAt: String? = null,
-        val asset: UpdateAsset? = null
+        val asset: UpdateAsset? = null,
+        /** 检查时绕开全局代理真直连 GitHub；弹窗明示。 */
+        val usedDirectFallback: Boolean = false
     ) : UpdateCheckUiState
 
     /** 正在下载更新包（关闭弹窗不中断，重开可见进度）。 */

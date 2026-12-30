@@ -50,10 +50,21 @@ internal fun UpdateCheckDialog(
             text = { Text(stringResource(R.string.about_checking_update)) },
             confirmButton = {}
         )
-        UpdateCheckUiState.UpToDate -> AlertDialog(
+        is UpdateCheckUiState.UpToDate -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(stringResource(R.string.about_up_to_date)) },
-            text = { Text(stringResource(R.string.about_up_to_date_detail, currentVersion)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                    Text(stringResource(R.string.about_up_to_date_detail, currentVersion))
+                    if (state.usedDirectFallback) {
+                        Text(
+                            text = stringResource(R.string.about_update_used_direct_fallback),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
             confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) } }
         )
         is UpdateCheckUiState.NewVersion -> AlertDialog(
@@ -76,6 +87,13 @@ internal fun UpdateCheckDialog(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (state.usedDirectFallback) {
+                        Text(
+                            text = stringResource(R.string.about_update_used_direct_fallback),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     val metaLine = updateMetaLine(state.publishedAt, state.asset?.size)
                     if (metaLine != null) {
                         Text(

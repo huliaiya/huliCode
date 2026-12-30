@@ -58,7 +58,9 @@ data class UpdateInfo(
     /** 最新 Release 的原始正文（用于更新弹窗渲染 Markdown）；为空表示该 Release 未提供更新说明。 */
     val latestNotes: String = "",
     /** 最新 Release 的发布日期（ISO-8601）；缺失时为 null。 */
-    val latestPublishedAt: String? = null
+    val latestPublishedAt: String? = null,
+    /** 本次检查绕开全局代理真直连 GitHub 成功；弹窗须明示，不静默。 */
+    val usedDirectFallback: Boolean = false
 ) {
     /** 最新版本的更新包（应用内下载用）；该 Release 没挂 APK 资产时为 null。 */
     val latestAsset: UpdateAsset? get() = updates.firstOrNull()?.asset
@@ -66,7 +68,7 @@ data class UpdateInfo(
 
 /** 检查更新结果。 */
 sealed interface UpdateCheckResult {
-    data object UpToDate : UpdateCheckResult
+    data class UpToDate(val usedDirectFallback: Boolean = false) : UpdateCheckResult
     data class NewVersion(val info: UpdateInfo) : UpdateCheckResult
     data class Error(val message: String) : UpdateCheckResult
 }
@@ -102,16 +104,16 @@ class UpdateCheckService @Inject constructor(
     suspend fun checkForUpdate(currentVersion: String, channel: UpdateChannel): UpdateCheckResult =
         withContext(Dispatchers.IO) {
             val apiResult = runCatching { fetchReleasesViaApi() }.fold(
-                onSuccess = { releases -> resolveUpdates(releases, currentVersion, channel) },
+                onSuccess = { (releases, direct) -> resolveUpdates(releases, currentVersion, channel, direct) },
                 onFailure = { e -> errorResult(e) }
             )
             if (apiResult !is UpdateCheckResult.Error) {
                 recordHighestSeen(apiResult)
                 return@withContext apiResult
             }
-            val atomReleases = runCatching { fetchReleasesViaAtom() }.getOrNull()
-            if (!atomReleases.isNullOrEmpty()) {
-                resolveUpdates(atomReleases, currentVersion, channel)
+            val atom = runCatching { fetchReleasesViaAtom() }.getOrNull()
+            if (atom != null && atom.first.isNotEmpty()) {
+                resolveUpdates(atom.first, currentVersion, channel, atom.second)
                     .also { recordHighestSeen(it) }
             } else {
                 apiResult
@@ -131,7 +133,8 @@ class UpdateCheckService @Inject constructor(
     private fun resolveUpdates(
         releases: List<ReleaseInfo>,
         currentVersion: String,
-        channel: UpdateChannel
+        channel: UpdateChannel,
+        usedDirectFallback: Boolean = false
     ): UpdateCheckResult {
         val abiToken = preferredAbiToken(Build.SUPPORTED_ABIS.toList())
         val updates = releases
@@ -150,7 +153,7 @@ class UpdateCheckService @Inject constructor(
             .filter { selectUpdateAsset(it.assets, it.rawTag, abiToken) != null }
             .sortedWith { a, b -> compareVersions(b.version, a.version) }
         return if (updates.isEmpty()) {
-            UpdateCheckResult.UpToDate
+            UpdateCheckResult.UpToDate(usedDirectFallback)
         } else {
             val versionUpdates = updates.map { toVersionUpdate(it, abiToken) }
             val latest = updates.first()
@@ -160,14 +163,16 @@ class UpdateCheckService @Inject constructor(
                     changelog = versionUpdates.joinToString("\n\n") { "${it.tag}\n${it.changelog}" },
                     updates = versionUpdates,
                     latestNotes = latest.notes.trim(),
-                    latestPublishedAt = latest.publishedAt
+                    latestPublishedAt = latest.publishedAt,
+                    usedDirectFallback = usedDirectFallback
                 )
             )
         }
     }
 
-    private suspend fun fetchReleasesViaApi(): List<ReleaseInfo> {
-        val body = api.getJson("$GITHUB_RELEASES_API?per_page=50", allowDirectFallback = true)
+    private suspend fun fetchReleasesViaApi(): Pair<List<ReleaseInfo>, Boolean> {
+        val response = api.getJsonWithRoute("$GITHUB_RELEASES_API?per_page=50", allowDirectFallback = true)
+        val body = response.body
         val array = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
             ?: throw IOException(context.getString(R.string.about_parse_version_failed))
         return array.mapNotNull { el ->
@@ -183,7 +188,7 @@ class UpdateCheckService @Inject constructor(
                 publishedAt = obj.get("published_at")?.let { if (it.isJsonNull) null else it.asString }
                     ?.takeIf { it.isNotBlank() }
             )
-        }
+        } to response.usedDirectFallback
     }
 
     /**
@@ -195,7 +200,8 @@ class UpdateCheckService @Inject constructor(
      * ①说明一律清空（不展示镜像给的文案）；②最新版本低于本机已见过的
      * 最高版本（单调记录）时整份丢弃、改走直连。直连 GitHub 的 Atom 视为可信。
      */
-    private suspend fun fetchReleasesViaAtom(): List<ReleaseInfo>? {
+    /** 返回 (版本列表, 是否真直连)；真直连绕开全局代理，调用方须明示。 */
+    private suspend fun fetchReleasesViaAtom(): Pair<List<ReleaseInfo>, Boolean>? {
         // 更新专用代理：AUTO 现测速排名、只试测通的镜像；镜像都用不了
         // （排名为空）或逐个失败后，先经全局代理直连 GitHub，最后真直连
         // （绕开全局代理）兜底。CUSTOM 只试用户镜像，DIRECT 不试镜像。
@@ -212,9 +218,9 @@ class UpdateCheckService @Inject constructor(
         for ((url, trusted, client) in candidates) {
             val xml = runCatching { fetchText(url, client) }.getOrNull() ?: continue
             val releases = parseAtomReleases(xml) ?: continue
-            if (trusted) return releases
+            if (trusted) return releases to (client === directClient)
             if (isMirrorRollback(releases.map { it.version }, highestSeenVersion())) continue
-            return releases.map { it.copy(notes = "") }
+            return releases.map { it.copy(notes = "") } to false
         }
         return null
     }
