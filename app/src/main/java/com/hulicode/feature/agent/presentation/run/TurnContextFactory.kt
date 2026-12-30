@@ -63,7 +63,10 @@ class TurnContextFactory @Inject constructor(
         }
 
         override suspend fun publishTransientInstruction(messageId: String, text: String) {
-            messagePersistenceUseCase.persist(sessionId, MessageRole.TOOL, text, id = messageId)
+            // 瞬时摘要只服务本轮内存态请求，不落消息表：此前落成无 toolCallId 的
+            // TOOL 行，回放时被配对逻辑丢弃、救不回上下文，只会在聊天分页里
+            // 堆积占位、把真实历史挤出最新一页。压缩成功落库走 commitCompaction，
+            // 失败/本地兜底保留原文，不需要这行。
         }
 
         override suspend fun persistMode(mode: AgentMode, modeBeforePlan: AgentMode?) {

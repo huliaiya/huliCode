@@ -54,6 +54,12 @@ interface MessageRepository {
     /** 回滚会话到 [cutoff] 之前：删除其后消息并逐层恢复被撤销压缩覆盖的历史（事务）。 */
     suspend fun rewindConversation(sessionId: String, cutoff: Long)
 
+    /**
+     * 恢复旧版已落库的本地兜底压缩覆盖的原文（冷启动收尾），返回恢复行数。
+     * 本地兜底只应进内存；已落库的抽取式摘要不该继续顶替真实历史。
+     */
+    suspend fun restoreLocalFallbackCompactions(): Int = 0
+
     suspend fun updateMessageContent(id: String, content: String)
 
     /** 清掉指定消息的 thinking 快照：签名校验失败后降级恢复，避免下一轮继续原样回传。 */

@@ -102,6 +102,12 @@ class SessionUseCase @Inject constructor(
             }
             if (n > 0) FileLogger.i(TAG, "冷启动收尾 $n 条残留「执行中」工具行为已中断")
         }.onFailure { FileLogger.e(TAG, "回收残留执行中工具行失败", it) }
+        // 旧版压缩失败时本地兜底摘要曾落库并标记原文已压缩，历史从回放消失；
+        // 冷启动恢复原文（SSH 与本地会话同走 Room，一并恢复），下轮重试模型摘要。
+        runCatching {
+            val restored = messageRepository.restoreLocalFallbackCompactions()
+            if (restored > 0) FileLogger.i(TAG, "冷启动恢复 $restored 条被本地兜底压缩覆盖的历史原文")
+        }.onFailure { FileLogger.e(TAG, "恢复本地兜底压缩历史失败", it) }
     }
 
     fun newSession(

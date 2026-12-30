@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.workflow
 
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER
+import com.hulicode.feature.agent.domain.model.LOCAL_FALLBACK_SUMMARY_PREFIX
 
 /**
  * 纯本地抽取式兜底摘要：模型摘要全部失败、历史分块过多或预算不足以发出摘要请求时使用。
@@ -12,7 +13,8 @@ import com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER
  */
 internal object LocalFallbackSummary {
 
-    const val HEADER = "【本地兜底摘要】模型摘要不可用，以下为本地抽取的历史要点，细节可能缺失；继续前请核对关键文件与未完成事项。"
+    const val HEADER = LOCAL_FALLBACK_SUMMARY_PREFIX +
+        "模型摘要不可用，以下为本地抽取的历史要点，细节可能缺失；继续前请核对关键文件与未完成事项。"
 
     private const val MAX_USER_ITEMS = 20
     private const val MAX_ASSISTANT_ITEMS = 20

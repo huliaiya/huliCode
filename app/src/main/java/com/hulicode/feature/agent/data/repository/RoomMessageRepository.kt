@@ -6,6 +6,7 @@ import com.hulicode.feature.agent.data.local.database.AgentDatabase
 import com.hulicode.feature.agent.data.local.entity.AgentMessageEntity
 import com.hulicode.feature.agent.data.local.entity.toEntity
 import com.hulicode.feature.agent.domain.model.ChatSearchMatch
+import com.hulicode.feature.agent.domain.model.LOCAL_FALLBACK_SUMMARY_PREFIX
 import com.hulicode.feature.agent.domain.model.SessionMessageCount
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.AgentMessageUiRow
@@ -103,6 +104,9 @@ class RoomMessageRepository @Inject constructor(
 
     override suspend fun rewindConversation(sessionId: String, cutoff: Long) =
         dao.rewindConversation(sessionId, cutoff)
+
+    override suspend fun restoreLocalFallbackCompactions(): Int =
+        dao.restoreLocalFallbackCompactions(LOCAL_FALLBACK_SUMMARY_PREFIX)
 
     override suspend fun updateMessageContent(id: String, content: String) = dao.updateMessageContent(id, content)
 

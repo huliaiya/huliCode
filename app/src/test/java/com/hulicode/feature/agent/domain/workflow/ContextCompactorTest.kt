@@ -463,6 +463,27 @@ class ContextCompactorTest {
     }
 
     @Test
+    fun localFallbackDoesNotCommitOrMarkHistoryCompacted() = runTest {
+        prepare()
+        coEvery { provider.complete(any(), any(), any(), any(), any()) } throws
+            IllegalStateException("HTTP 503: upstream unavailable")
+        val rows = listOf(
+            AgentMessageRecord(id = "old", sessionId = "session", role = MessageRole.USER, content = "history", timestamp = 50),
+            AgentMessageRecord(id = "answer", sessionId = "session", role = MessageRole.ASSISTANT, content = "done", timestamp = 200),
+            AgentMessageRecord(id = "goal", sessionId = "session", role = MessageRole.USER, content = "goal", timestamp = 250)
+        )
+        coEvery { messages.getCompactionCandidates("session") } returns rows
+        val result = compactor.compactIfNeeded(history(), provider, sessionId = "session", force = true)
+        // 模型摘要失败转本地兜底：内存态结果照样返回，但绝不落库标记原文已压缩，
+        // 否则原文从回放/搜索/导航消失，等于压缩失败丢历史；下轮可重试模型摘要。
+        assertTrue(result.compacted)
+        val summary = (result.messages[1] as AgentMessage.AssistantMessage).content
+        assertTrue(summary.contains("本地兜底摘要"))
+        coVerify(exactly = 0) { messages.commitCompaction(any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { persistence.invalidateHistory(any()) }
+    }
+
+    @Test
     fun singleOversizedMessageCompactsToSummaryPlusTruncatedCopy() = runTest {
         prepare()
         val original = listOf(AgentMessage.UserMessage(id = "only", content = "汉".repeat(30_000)))

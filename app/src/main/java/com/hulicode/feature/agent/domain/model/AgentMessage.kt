@@ -55,6 +55,8 @@ data class AgentImage(
 
 const val CONTEXT_COMPACTION_MARKER = "What did we do so far?"
 const val CONTEXT_SUMMARY_LEGACY_PREFIX = "【系统提示：早期的对话已被压缩，以下是之前的核心状态摘要】"
+/** 本地兜底摘要前缀：模型摘要失败时的抽取式摘要标识，落库的旧行据此恢复原文。 */
+const val LOCAL_FALLBACK_SUMMARY_PREFIX = "【本地兜底摘要】"
 
 val AgentMessage.id: String
     get() = when (this) {

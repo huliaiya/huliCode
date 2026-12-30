@@ -245,6 +245,48 @@ interface AgentMessageDao {
         deleteOrphanCompactionMarkers(sessionId)
     }
 
+    @Query(
+        "SELECT DISTINCT sessionId FROM agent_messages " +
+            "WHERE isContextSummary = 1 AND isCompacted = 0 AND content LIKE :prefix || '%'"
+    )
+    suspend fun localFallbackSummarySessionIds(prefix: String): List<String>
+
+    @Query(
+        """
+        UPDATE agent_messages SET isCompacted = 0, compactedBySummaryId = NULL
+        WHERE isCompacted = 1 AND compactedBySummaryId IN (
+            SELECT id FROM agent_messages
+            WHERE isContextSummary = 1 AND isCompacted = 0 AND content LIKE :prefix || '%'
+        )
+        """
+    )
+    suspend fun restoreCompactedByLocalFallback(prefix: String): Int
+
+    @Query(
+        "DELETE FROM agent_messages " +
+            "WHERE isContextSummary = 1 AND isCompacted = 0 AND content LIKE :prefix || '%'"
+    )
+    suspend fun deleteLocalFallbackSummaries(prefix: String): Int
+
+    /**
+     * 恢复旧版已落库的本地兜底压缩：模型摘要失败时抽取式摘要曾被写进历史并
+     * 标记原文已压缩，原文从回放里消失。冷启动时把原文恢复、删掉兜底摘要与
+     * 配对标记，下一轮重新尝试模型摘要。被兜底吞掉的旧模型摘要一并恢复存活，
+     * 它覆盖的历史继续保持压缩。返回恢复的原文行数。
+     */
+    @Transaction
+    suspend fun restoreLocalFallbackCompactions(prefix: String): Int {
+        val sessionIds = localFallbackSummarySessionIds(prefix)
+        if (sessionIds.isEmpty()) return 0
+        val restored = restoreCompactedByLocalFallback(prefix)
+        deleteLocalFallbackSummaries(prefix)
+        sessionIds.forEach { sessionId ->
+            deleteOrphanCompactionMarkers(sessionId)
+            resetLastInputTokens(sessionId)
+        }
+        return restored
+    }
+
     @Query("DELETE FROM agent_messages")
     suspend fun deleteAllMessages()
 
@@ -328,7 +370,7 @@ interface AgentMessageDao {
     suspend fun searchMessages(query: String): List<AgentMessageEntity>
 
     /**
-     * 跨会话搜索某工作区下的聊天记录：命中用户 / 助手正文，排除已压缩与内部摘要行。
+     * 跨会话搜索某工作区下的聊天记录：命中用户 / 助手正文，含已被压缩的原文（压缩不该让历史搜不到），仅排除内部摘要行。
      * [escapedQuery] 已由调用方转义 LIKE 通配符（`!` `%` `_`），配合 SQL 里的 ESCAPE '!'。
      */
     @Query(
@@ -345,7 +387,6 @@ interface AgentMessageDao {
         WHERE s.workspacePath = :workspacePath
           AND s.backendInstanceId IS NULL
           AND s.workspaceId IS NULL
-          AND m.isCompacted = 0
           AND m.isContextSummary = 0
           AND m.isCompactionMarker = 0
           AND m.role IN ('USER', 'ASSISTANT')
@@ -371,7 +412,6 @@ interface AgentMessageDao {
         WHERE s.workspacePath IN (:workspacePaths)
           AND s.backendInstanceId IS NULL
           AND s.workspaceId IS NULL
-          AND m.isCompacted = 0
           AND m.isContextSummary = 0
           AND m.isCompactionMarker = 0
           AND m.role IN ('USER', 'ASSISTANT')
@@ -394,8 +434,7 @@ interface AgentMessageDao {
                m.timestamp AS timestamp
         FROM agent_messages m
         JOIN chat_sessions s ON s.id = m.sessionId
-        WHERE m.isCompacted = 0
-          AND m.isContextSummary = 0
+        WHERE m.isContextSummary = 0
           AND m.isCompactionMarker = 0
           AND m.role IN ('USER', 'ASSISTANT')
           AND m.content LIKE '%' || :escapedQuery || '%' ESCAPE '!'
@@ -430,7 +469,6 @@ interface AgentMessageDao {
                       AND (bound.backendInstanceId IS NOT NULL OR bound.workspaceId IS NOT NULL)
                       AND NOT (bound.backendInstanceId = :backendInstanceId AND bound.workspaceId IN (:workspaceIds))
                 )))
-          AND m.isCompacted = 0
           AND m.isContextSummary = 0
           AND m.isCompactionMarker = 0
           AND m.role IN ('USER', 'ASSISTANT')
@@ -447,13 +485,12 @@ interface AgentMessageDao {
         limit: Int
     ): List<ScopedChatSearchMatch>
 
-    /** 实时统计各会话的可见消息条数，供设置页「会话管理」列表展示。 */
+    /** 实时统计各会话的可见消息条数（含已压缩原文，与聊天分页口径一致），供设置页「会话管理」列表展示。 */
     @Query(
         """
         SELECT sessionId, COUNT(*) AS messageCount
         FROM agent_messages
-        WHERE isCompacted = 0
-          AND isContextSummary = 0
+        WHERE isContextSummary = 0
           AND isCompactionMarker = 0
         GROUP BY sessionId
         """
@@ -470,13 +507,13 @@ interface AgentMessageDao {
      * 导航条要能跳到会话任意一轮，而 UI 侧消息是按条数分页加载的，只能用轻量投影
      * （id + timestamp + 正文开头）把全量轮次单独取出来，不把历史正文一并读进内存。
      * 排除后台通知与压缩锚点：它们同样是 USER 角色，但不是用户发出的内容。
+     * 已被压缩的用户原文仍保留锚点：压缩只改模型上下文，不该让历史导航消失。
      */
     @Query(
         """
         SELECT id, timestamp, substr(content, 1, 120) AS content FROM agent_messages
         WHERE sessionId = :sessionId
           AND role = 'USER'
-          AND isCompacted = 0
           AND isContextSummary = 0
           AND isCompactionMarker = 0
         ORDER BY timestamp ASC, id ASC

@@ -68,6 +68,7 @@ internal fun compactionSummaryPreview(text: String, maxChars: Int = COMPACTION_S
  *
  * 降级阶梯（任一层失败自动降到下一层，不直接返回未压缩历史让请求去超限报错）：
  * 保留段逐级缩小 → 摘要调用参数剥离重试/换主模型 → 本地抽取式兜底摘要（不调 API）。
+ * 本地兜底只进内存、不落库标记原文，压缩失败不丢历史，下一轮可重试模型摘要。
  * 只有确实无可压缩内容（空历史、单条短消息、未超预算且压缩无收益）才返回未压缩。
  */
 @Singleton
@@ -338,7 +339,10 @@ class ContextCompactor @Inject constructor(
             val materialUnits = CompactionText.units(material)
             val materialTokens = materialUnits.sumOf { CompactionText.tokens(it) }
             tracker.prepare(materialTokens, "准备压缩 ${messages.size} 条消息")
-            val headIds = (head + extraMaterial).map { it.id }
+            // 标记范围与摘要材料一致：头部 + 超大最新原文 + 保留段被截断/丢弃的原文
+            // 都进了材料，落库时一并标记；此前 tailAlteredOriginals 漏标记，下一轮
+            // 原文整段回来与摘要重复、再次触发压缩。未改动的保留段原文不标记。
+            val headIds = (head + extraMaterial + tailAlteredOriginals).map { it.id }
                 .filter { it in persistedIds }.distinct()
 
             // tailTokens 已包含 systemPrompt 与工具定义，这里就是摘要可占用的主模型预算。
@@ -501,7 +505,13 @@ class ContextCompactor @Inject constructor(
             }
 
             var committed = false
-            if (canCommit && sessionId != null && expectedHistory != null) {
+            // 本地兜底摘要只进内存、不落库：模型摘要失败时若把抽取式摘要写进历史并
+            // 标记原文已压缩，原文从模型回放/搜索/导航里一起消失，等于压缩失败丢历史。
+            // 内存态结果照样让本轮请求发出去；原文保留在库里，下一轮可重试模型摘要。
+            if (usedLocalFallback) {
+                FileLogger.i(TAG, "本地兜底摘要不落库，保留原历史待下轮重试模型摘要")
+            }
+            if (canCommit && !usedLocalFallback && sessionId != null && expectedHistory != null) {
                 try {
                     currentCoroutineContext().ensureActive()
                     messageRepository.commitCompaction(
