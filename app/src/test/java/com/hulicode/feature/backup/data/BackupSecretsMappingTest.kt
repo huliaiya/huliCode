@@ -180,6 +180,35 @@ class BackupSecretsMappingTest {
     }
 
     @Test
+    fun freeChannelCopy_modelsOnly_exportImportClearsScriptParams() {
+        stubCipher()
+        // freeChannel=true 而 freeEndpoint=false 的副本：无档案、默认/选中
+        // 为空、仅 models 锁定 huli-free、空 Key。导出/恢复同样清脚本参数
+        // 与面板脚本，不得借副本形态带出旧令牌。
+        val copy = provider(scriptParams = "SCRIPT_TOKEN").copy(
+            apiKey = "",
+            apiKeys = "",
+            baseUrl = "https://aiapi.huliaiya.icu",
+            defaultModel = "",
+            models = "[\"huli-free\"]",
+            selectedModel = "",
+            vendorProfileId = null,
+            dashboardScriptPath = "/tmp/panel.py"
+        )
+        val dto = copy.toDto(includeSecrets = true)
+        assertNull(dto.scriptParams)
+        assertEquals("", dto.dashboardScriptPath)
+
+        val entity = dto.copy(
+            scriptParams = "SCRIPT_TOKEN",
+            dashboardScriptPath = "/tmp/panel.py",
+            secretsStripped = false
+        ).toEntity(null)
+        assertEquals("", entity.scriptParams)
+        assertEquals("", entity.dashboardScriptPath)
+    }
+
+    @Test
     fun legacyOverrideUrlAndOldIdFreeProfile_exportImportCleared() {
         stubCipher()
         // 主地址普通、多 Key 覆盖指旧网关。

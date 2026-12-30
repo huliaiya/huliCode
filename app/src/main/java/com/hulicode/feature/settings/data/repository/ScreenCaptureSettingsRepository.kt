@@ -7,8 +7,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.hulicode.core.datastore.preferencesCorruptionHandler
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,20 +29,51 @@ private val Context.screenCaptureDataStore by preferencesDataStore(
  *
  * 另维护一份 SharedPreferences 同步镜像：冷启动首帧前、独立子进程的崩溃页
  * 都要在 DataStore 异步读出前就决定窗口标志，不能先露一帧再遮。
- * DataStore 用法与 [ScreenOnSettingsRepository] 一致。
+ * **镜像为准**：写入时先同步落镜像（commit）再写 DataStore；进程在两步
+ * 之间被杀或 DataStore 损坏重置时，[blockedFlow] 以镜像值为准发出，
+ * 并把镜像回写 DataStore 对账，不会出现启动按镜像、随后被旧 DataStore
+ * 值翻转的分叉窗口。镜像缺失（旧版本升级/镜像被清）时以 DataStore 值
+ * （缺失则默认 true）播种镜像。DataStore 用法与
+ * [ScreenOnSettingsRepository] 一致。
  */
 @Singleton
 class ScreenCaptureSettingsRepository @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
 
-    /** 当前持久化的开关流；未设置时回退到 true（默认禁止截屏录屏）。 */
-    val blockedFlow: Flow<Boolean> = context.screenCaptureDataStore.data.map { it[BLOCKED_KEY] ?: true }
+    private fun mirrorValue(): Boolean? {
+        val prefs = context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
+        return if (prefs.contains(SYNC_KEY)) prefs.getBoolean(SYNC_KEY, true) else null
+    }
 
-    /** 写入开关：先落同步镜像（冷启动 / 崩溃页立即可读），再写 DataStore 触发各窗口即时增删标志。 */
-    suspend fun setBlocked(blocked: Boolean) {
+    private fun writeMirror(blocked: Boolean) {
+        // commit 同步落盘：镜像是启动权威值，不能只 apply 异步排队。
         context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(SYNC_KEY, blocked).apply()
+            .edit().putBoolean(SYNC_KEY, blocked).commit()
+    }
+
+    /**
+     * 当前开关流；未设置时回退到 true（默认禁止截屏录屏）。
+     * 镜像存在时以镜像为准，并把分叉的 DataStore 值对账回写为镜像值；
+     * 镜像缺失时以 DataStore 值播种镜像。两侧最终收敛到同一值。
+     */
+    val blockedFlow: Flow<Boolean> = context.screenCaptureDataStore.data
+        .onEach { prefs ->
+            val dataStoreValue = prefs[BLOCKED_KEY]
+            val mirror = mirrorValue()
+            when {
+                mirror == null -> writeMirror(dataStoreValue ?: true)
+                dataStoreValue != mirror -> {
+                    context.screenCaptureDataStore.edit { it[BLOCKED_KEY] = mirror }
+                }
+            }
+        }
+        .map { prefs -> mirrorValue() ?: prefs[BLOCKED_KEY] ?: true }
+        .distinctUntilChanged()
+
+    /** 写入开关：先同步落镜像（冷启动 / 崩溃页立即可读且为准），再写 DataStore 触发各窗口即时增删标志。 */
+    suspend fun setBlocked(blocked: Boolean) {
+        writeMirror(blocked)
         context.screenCaptureDataStore.edit { it[BLOCKED_KEY] = blocked }
     }
 
@@ -57,7 +90,7 @@ class ScreenCaptureSettingsRepository @Inject constructor(
 
         /**
          * 同步读取当前是否禁止截屏录屏（默认 true），供首帧前与独立子进程使用；
-         * 正式状态以 [blockedFlow] 为准，镜像只在写入时同步更新。
+         * 镜像为准，[blockedFlow] 会把 DataStore 对账到镜像值。
          */
         fun isBlockedSync(context: Context): Boolean =
             context.getSharedPreferences(SYNC_PREFS, Context.MODE_PRIVATE)

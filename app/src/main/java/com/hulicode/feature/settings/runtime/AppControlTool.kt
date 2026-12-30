@@ -565,6 +565,8 @@ class AppControlTool @Inject constructor(
                             ?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
                         containerProfileLabel(currentId)
                     }
+                    // 快照键为 screenCapture.blocked（驼峰），小写 key 查不到，单独取旧值。
+                    "screencapture.blocked" -> screenCaptureSettings.snapshot().toString()
                     else -> settingsSnapshot()[key]?.let { displaySettingValue(key, it) }
                         ?: "（未设置）"
                 }
@@ -1636,7 +1638,6 @@ class AppControlTool @Inject constructor(
         put("proxy.username", maskAccountName(proxy.username))
         put("proxy.password", if (proxy.password.isBlank()) "" else "******")
         put("proxy.noProxy", proxy.noProxy)
-        put("proxy.gitOAuthDirectFallback", proxy.gitOAuthDirectFallback)
         put("safety.disableSafetyInterception", toolSafetySettings.isSafetyInterceptionDisabled())
         val sync = syncSettings.snapshot()
         put("sync.ignoredPatterns", sync.ignoredPatterns)
@@ -2015,7 +2016,6 @@ class AppControlTool @Inject constructor(
             "proxy.username" -> proxySettings.setUsername(value)
             "proxy.password" -> proxySettings.setPassword(value)
             "proxy.noproxy" -> proxySettings.setNoProxy(value)
-            "proxy.gitoauthdirectfallback" -> proxySettings.setGitOAuthDirectFallback(bool())
             "safety.disablesafetyinterception" -> {
                 // AI 不得自行关闭灾难性操作拦截，只能恢复开启拦截（false）。
                 if (bool()) throw IllegalArgumentException("关闭安全拦截只能由用户在设置中手动操作")
@@ -4071,6 +4071,9 @@ class AppControlTool @Inject constructor(
             }
             return when (keyLowercase) {
                 "notifications.approval", "push.notifyonapproval" -> newBool == false
+                // 关禁止截屏录屏是降保护方向，AI 工具改动须 App 内强确认；
+                // 重新开启保护不打扰。
+                "screencapture.blocked" -> newBool == false
                 "general.goalpromode" -> newBool == true
                 else -> isSensitiveSettingKey(keyLowercase)
             }

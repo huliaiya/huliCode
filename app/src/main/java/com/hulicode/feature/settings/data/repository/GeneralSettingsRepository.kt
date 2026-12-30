@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hulicode.core.datastore.preferencesCorruptionHandler
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
 import com.hulicode.feature.agent.domain.preferences.SessionModeMemory
@@ -625,9 +626,16 @@ class GeneralSettingsRepository @Inject constructor(
             "account_avatar", "account_token", "account_schedule",
             "avatar_url", "user_avatar"
         )
-        context.generalDataStore.edit { prefs ->
-            val stale = prefs.asMap().keys.filter { it.name in orphanKeys }
-            stale.forEach { prefs -= it }
+        // 异常兜底：清理失败不阻断启动，下次启动幂等重试；取消异常照常上抛。
+        try {
+            context.generalDataStore.edit { prefs ->
+                val stale = prefs.asMap().keys.filter { it.name in orphanKeys }
+                stale.forEach { prefs -= it }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w("GeneralSettings", "旧账号孤儿键清理失败（下次启动重试）", e)
         }
     }
 }

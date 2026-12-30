@@ -1570,7 +1570,12 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             approvalNotificationSettingsRepository.restore(meta.approvalNotificationEnabled)
         }
         if (full || meta.screenOnEnabled) screenOnSettingsRepository.restore(meta.screenOnEnabled)
-        if (full || !meta.screenCaptureBlocked) screenCaptureSettingsRepository.restore(meta.screenCaptureBlocked)
+        // 禁止截屏录屏恢复口径：旧备份无此字段（null）不重开也不关闭现有
+        // 开关；备份显式为 true 时恢复保护；显式为 false（关保护）不静默
+        // 生效，保留现有开关，用户需在设置里手动关闭。
+        if (meta.screenCaptureBlocked == true) {
+            screenCaptureSettingsRepository.restore(true)
+        }
         if (full || meta.agentSoundEnabled) agentSoundSettingsRepository.restore(meta.agentSoundEnabled)
         if (full || !meta.autoRemoveStaleModels) {
             generalSettingsRepository.restoreAutoRemoveStaleModels(meta.autoRemoveStaleModels)
@@ -1757,9 +1762,6 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             }
             proxySettingsRepository.setPassword(password)
             proxySettingsRepository.setNoProxy(dto.noProxy)
-            dto.gitOAuthDirectFallback?.let {
-                proxySettingsRepository.setGitOAuthDirectFallback(it)
-            }
             proxySettingsRepository.setEnabled(dto.enabled)
         }
         meta.executionMode?.let { mode ->

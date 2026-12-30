@@ -141,9 +141,7 @@ data class ProxyConfigDto(
     val port: Int = 0,
     val username: String = "",
     val password: String? = null,
-    val noProxy: String = "",
-    /** null = 旧备份无此项，还原时保留本机现值。 */
-    val gitOAuthDirectFallback: Boolean? = null
+    val noProxy: String = ""
 )
 
 /** 单个文件条目（配置目录里的一个文件：相对路径 + 文本内容）。 */
@@ -245,7 +243,9 @@ data class BackupSnapshot(
     val keepaliveEnabled: Boolean = false,
     val liveNotificationEnabled: Boolean = false,
     val screenOnEnabled: Boolean = false,
-    val screenCaptureBlocked: Boolean = true,
+    // null = 旧备份无此字段（或未勾选应用设置导出），恢复时不改变现有开关；
+    // 只有显式携带的值才参与恢复，且关保护不静默生效（见恢复侧）。
+    val screenCaptureBlocked: Boolean? = null,
     val agentSoundEnabled: Boolean = false,
     val approvalNotificationEnabled: Boolean = false,
     val autoRemoveStaleModels: Boolean = true,
@@ -348,7 +348,9 @@ data class BackupMetadata(
     val keepaliveEnabled: Boolean = false,
     val liveNotificationEnabled: Boolean = false,
     val screenOnEnabled: Boolean = false,
-    val screenCaptureBlocked: Boolean = true,
+    // null = 旧备份无此字段（或未勾选应用设置导出），恢复时不改变现有开关；
+    // 只有显式携带的值才参与恢复，且关保护不静默生效（见恢复侧）。
+    val screenCaptureBlocked: Boolean? = null,
     val agentSoundEnabled: Boolean = false,
     val approvalNotificationEnabled: Boolean = false,
     val autoRemoveStaleModels: Boolean = true,

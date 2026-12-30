@@ -245,7 +245,9 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     useResponseWebSocket = if (freeChannel) false else useResponseWebSocket,
     anthropicCacheBreakpoints = anthropicCacheBreakpoints,
     openaiChatCacheKey = openaiChatCacheKey,
-    dashboardScriptPath = if (freeEndpoint) "" else dashboardScriptPath,
+    // freeChannel 副本（freeEndpoint=false）同样清面板脚本/脚本参数：
+    // 脚本参数可能驻留旧令牌，免费通道导出不得带出。
+    dashboardScriptPath = if (freeChannel) "" else dashboardScriptPath,
     dashboardRefreshInterval = dashboardRefreshInterval,
     sortOrder = sortOrder,
     multiKeyEnabled = if (freeEndpoint) false else multiKeyEnabled,
@@ -253,7 +255,7 @@ internal fun AIProviderEntity.toDto(includeSecrets: Boolean = false): ProviderDt
     keyRotationStrategy = keyRotationStrategy,
     keyFailoverThreshold = keyFailoverThreshold,
     keyCooldownMinutes = keyCooldownMinutes,
-    scriptParams = if (freeEndpoint || !withSecrets) null else KeystoreCipher.decryptStringStrict(scriptParams),
+    scriptParams = if (freeChannel || !withSecrets) null else KeystoreCipher.decryptStringStrict(scriptParams),
     // 自定义头与代理密码同属密钥：未含密钥时剥离为 null，还原侧保留本地值不清掉；
     // 代理的非密字段（开关/类型/主机/端口/用户名）始终带走，还原不丢代理配置。
     customHeaders = if (!withSecrets) null else {
@@ -388,7 +390,8 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         useResponseWebSocket = if (freeChannel) false else useResponseWebSocket ?: false,
         anthropicCacheBreakpoints = anthropicCacheBreakpoints ?: true,
         openaiChatCacheKey = openaiChatCacheKey ?: false,
-        dashboardScriptPath = if (freeEndpoint) "" else dashboardScriptPath ?: "",
+        // freeChannel 副本同样清面板脚本/脚本参数，备份带来的旧令牌不复活。
+        dashboardScriptPath = if (freeChannel) "" else dashboardScriptPath ?: "",
         dashboardRefreshInterval = dashboardRefreshInterval ?: 5,
         sortOrder = sortOrder ?: 0,
         multiKeyEnabled = if (freeEndpoint) false else multiKeyEnabled ?: false,
@@ -401,7 +404,7 @@ internal fun ProviderDto.toEntity(existing: AIProviderEntity? = null): AIProvide
         keyFailoverThreshold = keyFailoverThreshold ?: 2,
         keyCooldownMinutes = keyCooldownMinutes ?: 5,
         scriptParams = when {
-            freeEndpoint -> ""
+            freeChannel -> ""
             keepExistingScriptParams -> existing!!.scriptParams
             else -> KeystoreCipher.encryptStringStrict(scriptParams ?: "")
         },
