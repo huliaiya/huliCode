@@ -442,7 +442,7 @@ class ToolCallPipeline @Inject constructor(
                 )
             )
             // 同 LlmRequestPipeline：收集方漏完成信号时超时继续，不永久卡死整轮。
-            withTimeoutOrNull(30_000L) { persisted.await() }
+            withTimeoutOrNull(8_000L) { persisted.await() }
         }
         if (notifySessionId != null && notifications.isNotEmpty()) {
             agentNotificationCenter.ack(notifySessionId, notifications.map { it.seq })

@@ -12,6 +12,7 @@ import com.hulicode.feature.agent.domain.model.COMPACTION_FAILURE_TOOL_NAME
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.presentation.RequestQueueState
 import com.hulicode.feature.agent.presentation.RunningToolOutput
+import kotlinx.coroutines.CancellationException
 
 /**
  * Room 会话一轮运行的事件收集：把工作流事件翻译为运行态更新与消息落库（助手/工具行、token 计数）。
@@ -129,6 +130,29 @@ internal class RoomTurnCollector(
     }
 
     private suspend fun onAssistantText(event: AgentEvent.AssistantText) {
+        // persisted 信号必须完成：落库抛错时此前信号永不完成，
+        // 流水线白等超时、且助手行缺失让后续工具结果成孤儿。
+        // 落库失败重试一次，仍失败也完成信号让整轮继续并记日志。
+        try {
+            onAssistantTextPersist(event)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            com.hulicode.core.util.FileLogger.w(
+                "RoomTurnCollector", "助手消息落库失败，重试一次: ${e.message}"
+            )
+            runCatching { onAssistantTextPersist(event) }
+                .onFailure {
+                    com.hulicode.core.util.FileLogger.e(
+                        "RoomTurnCollector", "助手消息落库重试仍失败", it
+                    )
+                }
+        } finally {
+            event.persisted?.complete(Unit)
+        }
+    }
+
+    private suspend fun onAssistantTextPersist(event: AgentEvent.AssistantText) {
         val settled = tracker.settleAssistant(event)
         messagePersistenceUseCase.persist(
             sessionId,
@@ -158,7 +182,6 @@ internal class RoomTurnCollector(
         } else {
             stream.emitLlmCall(sessionId, 0, 0, 0)
         }
-        event.persisted?.complete(Unit)
     }
 
     private suspend fun onToolCallStarted(event: AgentEvent.ToolCallStarted) {
@@ -185,6 +208,14 @@ internal class RoomTurnCollector(
     }
 
     private suspend fun onToolCallFinished(event: AgentEvent.ToolCallFinished) {
+        try {
+            onToolCallFinishedPersist(event)
+        } finally {
+            event.persisted?.complete(Unit)
+        }
+    }
+
+    private suspend fun onToolCallFinishedPersist(event: AgentEvent.ToolCallFinished) {
         val active = activeToolMessageIds[event.id]
         val msgId = if (active != null && active.isNotEmpty()) {
             active.removeFirst().also { if (active.isEmpty()) activeToolMessageIds.remove(event.id) }
@@ -204,6 +235,5 @@ internal class RoomTurnCollector(
         )
         stream.forgetToolArgs(msgId)
         stream.removeRunningTool(sessionId, msgId)
-        event.persisted?.complete(Unit)
     }
 }

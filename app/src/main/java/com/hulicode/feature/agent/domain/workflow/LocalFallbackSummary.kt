@@ -1,7 +1,6 @@
 package com.hulicode.feature.agent.domain.workflow
 
 import com.hulicode.feature.agent.domain.model.AgentMessage
-import com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER
 import com.hulicode.feature.agent.domain.model.LOCAL_FALLBACK_SUMMARY_PREFIX
 
 /**
@@ -43,7 +42,7 @@ internal object LocalFallbackSummary {
             sections += ("## 此前摘要\n" + previousSummary.trim()) to (budget * 2 / 5).coerceAtLeast(64)
         }
         val userItems = material.filterIsInstance<AgentMessage.UserMessage>()
-            .filter { it.content != CONTEXT_COMPACTION_MARKER }
+            .filter { !it.isCompactionMarker }
             .map { clean(it.content).take(USER_ITEM_CHARS) }
             .filter { it.isNotBlank() }
             .distinct()
@@ -167,10 +166,14 @@ internal object LocalFallbackSummary {
         for (message in material) {
             when (message) {
                 is AgentMessage.AssistantMessage -> message.toolCalls.forEach { call ->
-                    val args = call.arguments.entries.joinToString(", ") { (key, value) ->
+                    // 工具入参先脱敏再进摘要：manageCredentials 等敏感参数
+                    // 此前原样抽进本地兜底摘要，随后作为上下文发给模型。
+                    val redacted = com.hulicode.feature.agent.domain.permission
+                        .SensitiveToolArguments.redactArguments(call.name, call.arguments)
+                    val args = redacted.entries.joinToString(", ") { (key, value) ->
                         "$key=${value.toString().take(80)}"
                     }
-                    items.add("调用 ${call.name}($args)".take(240))
+                    items.add(clean("调用 ${call.name}($args)").take(240))
                 }
                 is AgentMessage.ToolResultMessage -> {
                     val result = clean(message.modelResult ?: message.result)
@@ -185,5 +188,8 @@ internal object LocalFallbackSummary {
         return items
     }
 
-    private fun clean(text: String): String = DATA_URL.replace(text, "[media omitted]").trim()
+    private fun clean(text: String): String =
+        com.hulicode.core.util.LogRedactor.redactInlineSecrets(
+            DATA_URL.replace(text, "[media omitted]")
+        ).trim()
 }

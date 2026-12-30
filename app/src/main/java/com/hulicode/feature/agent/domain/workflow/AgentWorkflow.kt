@@ -244,7 +244,9 @@ data class CompactionSummary(
     val provider: String?,
     val messageCount: Int,
     val chunkCount: Int,
-    val summaryPreview: String
+    val summaryPreview: String,
+    /** 摘要是否已落库标记原文：本地兜底/临时恢复只进内存时为 false，界面与计数不得当作已持久完成。 */
+    val committed: Boolean = false
 )
 
 interface AgentWorkflow {

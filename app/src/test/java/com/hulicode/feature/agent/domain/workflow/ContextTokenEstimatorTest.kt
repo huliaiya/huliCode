@@ -48,6 +48,13 @@ class ContextTokenEstimatorTest {
     }
 
     @Test
+    fun calibratedFallsBackWhenHistoryShrinks() {
+        // 压缩/回滚后历史变小，预测按比例回落而不是钉在旧实测。
+        assertEquals(5_000, ContextTokenEstimator.calibrated(10_000, 20_000, 10_000))
+        assertEquals(0, ContextTokenEstimator.calibrated(0, 20_000, 10_000))
+    }
+
+    @Test
     fun mixedAsciiCjkAndEscapesMatchLegacyConcatenation() {
         val tool = TestTool(
             name = "edit_file",

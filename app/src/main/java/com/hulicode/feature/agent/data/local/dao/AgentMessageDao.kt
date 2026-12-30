@@ -148,7 +148,20 @@ interface AgentMessageDao {
         }
         check(messages.none { it.id in headIds }) { "Compaction summary overlaps head" }
         check(sessionExists(sessionId)) { "Session missing while committing compaction" }
-        check(getCompactionCandidates(sessionId) == expectedHistory) { "History changed while summarizing" }
+        // 乐观锁只守「摘要材料未被改动」，不要求整表冻结：摘要生成期间
+        // 插话/新消息追加落库是正常并发，此前全量相等校验让手动压缩
+        // 期间一插话摘要就白跑不落库。允许追加新行（回放时摘要在前、
+        // 新行在保留段后，语义不变）；但期望行被删/被改、或期间已有
+        // 另一份压缩落库（新增标记/摘要行）时仍拒绝，防双摘要叠加。
+        val current = getCompactionCandidates(sessionId)
+        val currentById = current.associateBy { it.id }
+        check(expectedHistory.all { currentById[it.id] == it }) {
+            "History changed while summarizing"
+        }
+        val expectedIds = expectedHistory.mapTo(HashSet()) { it.id }
+        check(current.none {
+            it.id !in expectedIds && (it.isCompactionMarker || it.isContextSummary)
+        }) { "Another compaction committed while summarizing" }
         for (ids in headIds.chunked(900)) {
             check(markMessagesCompactedByIds(sessionId, ids, summaryId) == ids.size) { "Compaction candidates changed" }
         }

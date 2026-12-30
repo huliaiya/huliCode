@@ -190,7 +190,7 @@ class AgentMessageDaoRewindTest {
         )
         val replay = persistence.buildHistory(SESSION, "pending")
         val summaryPair = listOf(
-            AgentMessage.UserMessage(id = marker.id, content = CONTEXT_COMPACTION_MARKER),
+            AgentMessage.UserMessage(id = marker.id, content = CONTEXT_COMPACTION_MARKER, isCompactionMarker = true),
             AgentMessage.AssistantMessage(id = summary.id, content = SUMMARY)
         )
         assertEquals(summaryPair + original.drop(1), replay)

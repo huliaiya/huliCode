@@ -259,16 +259,31 @@ internal object GatewayTimeoutRecovery {
         return text.take(half) + "\n…[网关瘦身：旧消息省略 $omitted 字符]…\n" + text.takeLast(half)
     }
 
-    private fun trimArgumentValue(value: JsonElement): JsonElement = when (value) {
-        is JsonPrimitive -> {
-            val raw = if (value.isString) value.content else return value
-            if (raw.length <= 400) value else JsonPrimitive(trimLongText(raw, 400))
+    private fun trimArgumentValue(value: JsonElement, maxChars: Int = 400): JsonElement =
+        when (value) {
+            is JsonPrimitive -> {
+                val raw = if (value.isString) value.content else return value
+                if (raw.length <= maxChars) value else JsonPrimitive(trimLongText(raw, maxChars))
+            }
+            is JsonObject -> JsonObject(
+                value.mapValues { (_, entry) -> trimArgumentValue(entry, maxChars) }
+            )
+            // 数组入参（文件列表/批量编辑等）此前原样放行，是裁不动的大头；
+            // 数组本身过长时只留首尾若干项，中间以占位标注省略条数。
+            is JsonArray -> {
+                val mapped = value.map { trimArgumentValue(it, maxChars) }
+                if (mapped.size <= 32) {
+                    JsonArray(mapped)
+                } else {
+                    JsonArray(
+                        mapped.take(16) +
+                            JsonPrimitive("…[省略 ${mapped.size - 32} 项]…") +
+                            mapped.takeLast(16)
+                    )
+                }
+            }
+            else -> value
         }
-        is JsonObject -> JsonObject(value.mapValues { (_, entry) -> trimArgumentValue(entry) })
-        // 数组入参（文件列表/批量编辑等）此前原样放行，是裁不动的大头。
-        is JsonArray -> JsonArray(value.map { trimArgumentValue(it) })
-        else -> value
-    }
 
     // 请求体字节上限（Chat Completions 转换器 16 MiB 守卫）的安全线：
     // token 预算不含图片 base64、thinking 签名/快照的字节数，压缩后
@@ -405,6 +420,67 @@ internal object GatewayTimeoutRecovery {
                         )
                         message.copy(result = trimmed, modelResult = trimmed)
                     }
+                }
+            }
+            current = estimateRequestBytes(systemPrompt, result, tools)
+        }
+        // 不可约下限：数百条消息时每条截到 4k 仍超预算、工具入参此前
+        // 这一档根本不裁，6/3/1 MiB 逐级重发注定发不出的包白耗重试。
+        // 继续逐级收紧单条上限（含入参/思考/签名清零），再丢最旧消息。
+        for (cap in listOf(1_000, 256, 64)) {
+            if (current <= budgetBytes) break
+            result = result.map { message ->
+                when (message) {
+                    is AgentMessage.UserMessage ->
+                        message.copy(content = trimLongText(message.content, cap))
+                    is AgentMessage.AssistantMessage -> message.copy(
+                        content = trimLongText(message.content, cap),
+                        reasoning = "",
+                        signature = "",
+                        thinkingBlocksJson = "",
+                        toolCalls = message.toolCalls.map { call ->
+                            call.copy(
+                                arguments = call.arguments.mapValues { (_, value) ->
+                                    trimArgumentValue(value, cap)
+                                }
+                            )
+                        }
+                    )
+                    is AgentMessage.ToolResultMessage -> {
+                        val trimmed = trimLongText(
+                            message.modelResult ?: message.result, cap
+                        )
+                        message.copy(result = trimmed, modelResult = trimmed)
+                    }
+                }
+            }
+            current = estimateRequestBytes(systemPrompt, result, tools)
+        }
+        if (current > budgetBytes && result.size > 1) {
+            // 丢最旧消息（只改发送副本）：从头部整段丢弃后，剩余序列
+            // 原本配对完整，仅需去掉头部孤儿工具结果；最新一条必留。
+            var dropped = 0
+            while (result.size > 1 && current > budgetBytes) {
+                val dropCount = maxOf(1, result.size / 4)
+                    .coerceAtMost(result.size - 1)
+                result = result.drop(dropCount)
+                dropped += dropCount
+                while (result.size > 1 &&
+                    result.first() is AgentMessage.ToolResultMessage
+                ) {
+                    result = result.drop(1)
+                    dropped++
+                }
+                current = estimateRequestBytes(systemPrompt, result, tools)
+            }
+            if (dropped > 0) {
+                val note = AgentMessage.UserMessage(
+                    content = "[请求体超限：更早的 $dropped 条消息已从本次发送中省略，" +
+                        "原文仍在会话历史中]"
+                )
+                val withNote = listOf(note) + result
+                if (estimateRequestBytes(systemPrompt, withNote, tools) <= budgetBytes) {
+                    result = withNote
                 }
             }
         }

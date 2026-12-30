@@ -7,6 +7,8 @@ import com.hulicode.feature.agent.domain.token.TokenModelFamily
 import com.hulicode.feature.agent.domain.token.TokenTextEstimator
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ToolSchemaCache
+import java.lang.ref.ReferenceQueue
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 import com.hulicode.feature.agent.domain.tool.ToolCall
@@ -19,8 +21,56 @@ object ContextTokenEstimator {
     private val gson = Gson()
     private const val TOOL_CALL_SEPARATOR = ", "
     private val toolTokenCache = Collections.synchronizedMap(WeakHashMap<AgentTool, MutableMap<Int, Int>>())
-    // 单条消息估算缓存（弱引用）：压缩/用量解析每轮对同一批历史反复求和，命中后省掉全文重扫。
-    private val messageTokenCache = Collections.synchronizedMap(WeakHashMap<AgentMessage, MutableMap<Int, Int>>())
+
+    /**
+     * 单条消息估算缓存：按对象身份键控、弱引用回收。
+     * 此前直接以 AgentMessage 为 WeakHashMap 键：data class 的
+     * hashCode/equals 要遍历正文、工具入参与图片 base64，数百条大消息
+     * 每轮查缓存先付一遍全文哈希，缓存收益被键成本吃掉。身份键只用
+     * identityHashCode + 引用相等；内容相同的不同对象各自估算一次。
+     */
+    private class IdentityKey(
+        referent: AgentMessage,
+        queue: ReferenceQueue<AgentMessage>
+    ) : WeakReference<AgentMessage>(referent, queue) {
+        private val hash = System.identityHashCode(referent)
+        override fun hashCode(): Int = hash
+        override fun equals(other: Any?): Boolean =
+            this === other || (other is IdentityKey && get() != null && get() === other.get())
+    }
+
+    private val messageCacheQueue = ReferenceQueue<AgentMessage>()
+    private val messageTokenCache =
+        HashMap<IdentityKey, MutableMap<Int, Int>>()
+
+    private fun expungeMessageCache() {
+        while (true) {
+            val stale = messageCacheQueue.poll() ?: break
+            messageTokenCache.remove(stale)
+        }
+    }
+
+    private fun cachedMessageTokens(message: AgentMessage, charsPerToken: Int): Int? =
+        synchronized(messageTokenCache) {
+            expungeMessageCache()
+            messageTokenCache[IdentityKey(message, messageCacheQueue)]?.get(charsPerToken)
+        }
+
+    private fun cacheMessageTokens(message: AgentMessage, charsPerToken: Int, total: Int) {
+        synchronized(messageTokenCache) {
+            expungeMessageCache()
+            // 有界兜底：弱引用回收不及（历史对象被长驻引用）时整表清掉重建，
+            // 不让缓存本身成为内存增长源。
+            if (messageTokenCache.size > MAX_MESSAGE_TOKEN_CACHE_ENTRIES) {
+                messageTokenCache.clear()
+            }
+            messageTokenCache.getOrPut(IdentityKey(message, messageCacheQueue)) {
+                mutableMapOf()
+            }[charsPerToken] = total
+        }
+    }
+
+    private const val MAX_MESSAGE_TOKEN_CACHE_ENTRIES = 4096
 
     private fun toolTokenCount(tool: AgentTool, charsPerToken: Int): Int {
         val perChars = synchronized(toolTokenCache) { toolTokenCache.getOrPut(tool) { mutableMapOf() } }
@@ -59,10 +109,7 @@ object ContextTokenEstimator {
     }
 
     fun estimate(message: AgentMessage, charsPerToken: Int = ModelContextPolicy.CHARS_PER_TOKEN): Int {
-        // WeakHashMap 非线程安全：并发估算（子代理/压缩）必须加锁访问。
-        synchronized(messageTokenCache) {
-            messageTokenCache[message]?.get(charsPerToken)?.let { return it }
-        }
+        cachedMessageTokens(message, charsPerToken)?.let { return it }
         val counter = CharCountingWriter()
         val images: Int
         when (message) {
@@ -88,9 +135,7 @@ object ContextTokenEstimator {
         }
         val total = (counter.tokenCount(charsPerToken).toLong() + images * 4_096L + 12)
             .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        synchronized(messageTokenCache) {
-            messageTokenCache.getOrPut(message) { mutableMapOf() }[charsPerToken] = total
-        }
+        cacheMessageTokens(message, charsPerToken, total)
         return total
     }
 
@@ -160,10 +205,18 @@ object ContextTokenEstimator {
      * 取大会让真实 10k 的上下文被判成超预算。
      */
     fun calibrated(estimated: Int, baselineEstimate: Int, baselineUsage: Int): Int =
-        if (baselineUsage > 0) {
-            (baselineUsage.toLong() + (estimated.toLong() - baselineEstimate).coerceAtLeast(0))
-                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        } else estimated
+        when {
+            baselineUsage <= 0 -> estimated
+            baselineEstimate <= 0 -> maxOf(estimated, baselineUsage)
+            estimated >= baselineEstimate ->
+                (baselineUsage.toLong() + (estimated.toLong() - baselineEstimate))
+                    .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            else ->
+                // 历史变小（压缩/回滚/删消息）时按比例回落：此前增量钳零，
+                // 预测永远不低于旧实测，压完仍按旧体量触发压缩/瘦身。
+                (baselineUsage.toLong() * estimated / baselineEstimate)
+                    .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
 
     /** 一次调用的 token 用量解析结果；[estimated] 表示输入/输出至少一项来自本地估算。 */
     data class TokenUsageResolution(

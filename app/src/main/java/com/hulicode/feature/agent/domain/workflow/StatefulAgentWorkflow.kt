@@ -484,6 +484,9 @@ class StatefulAgentWorkflow @Inject constructor(
         var interjectionResendPending = false
         var overflowRecoveryCount = 0
         var snapshotRecoveryTried = false
+        // 已因请求失败放回队列补发过的插话 seq：每批只补发一次，
+        // 确定性错误（鉴权等）下不无界 claim→失败→放回循环。
+        val interjectionRetrySeqs = mutableSetOf<Long>()
         val maxIterationsPerRun = runCatching { runtimeSettings?.maxIterationsPerRun() }
             .getOrNull() ?: MAX_ITERATIONS_PER_RUN
 
@@ -532,6 +535,8 @@ class StatefulAgentWorkflow @Inject constructor(
                         val interjectionBaselineSeq =
                             sid?.let { interjectionQueue.currentSeq() } ?: 0L
                         val pendingInterjections = sid?.let { interjectionQueue.peek(it) }.orEmpty()
+                        var injectedInterjections: List<com.hulicode.feature.agent.domain.notification.AgentInterjection> =
+                            emptyList()
                         if (pendingInterjections.isNotEmpty()) {
                             val knownIds = state.messages.mapTo(HashSet()) { message ->
                                 when (message) {
@@ -541,6 +546,7 @@ class StatefulAgentWorkflow @Inject constructor(
                                 }
                             }
                             val fresh = pendingInterjections.filter { it.dbId !in knownIds }
+                            injectedInterjections = fresh
                             if (fresh.isNotEmpty()) {
                                 state = state.copy(
                                     messages = state.messages + fresh.map { item ->
@@ -672,6 +678,35 @@ class StatefulAgentWorkflow @Inject constructor(
                         overflowRecoveryCount = result.overflowRecoveryCount
                         snapshotRecoveryTried = result.snapshotRecoveryTried
                         hookToolCalls += result.toolCalls
+                        // 插话注入即 ack：本请求失败时队列已空、收尾补发
+                        // 无从认领，插话本轮被吞（只剩气泡）。失败时把
+                        // 本批放回队列，运行收尾补发一轮；每批只放回
+                        // 一次，确定性错误不循环。上下文类确定性错误
+                        // （预算/拦截）重发同结果，不放回。
+                        val llmError = result.nextAction as? AgentAction.LlmError
+                        if (llmError != null && sid != null &&
+                            injectedInterjections.isNotEmpty() &&
+                            llmError.reasonCode !in setOf(
+                                "CONVERSATION_BLOCKED",
+                                "model_context_too_small",
+                                "input_budget_exceeded",
+                                "model_context_window_exceeded"
+                            ) &&
+                            injectedInterjections.none { it.seq in interjectionRetrySeqs }
+                        ) {
+                            interjectionRetrySeqs.addAll(
+                                injectedInterjections.map { it.seq }
+                            )
+                            val dropped = interjectionQueue.restore(
+                                sid, injectedInterjections
+                            )
+                            FileLogger.w(
+                                TAG,
+                                "插话注入后请求失败，放回队列补发: count=" +
+                                    "${injectedInterjections.size}, dropped=$dropped, " +
+                                    "error=${llmError.error.take(120)}"
+                            )
+                        }
                         actionQueue.addLast(result.nextAction)
                         }
                     }

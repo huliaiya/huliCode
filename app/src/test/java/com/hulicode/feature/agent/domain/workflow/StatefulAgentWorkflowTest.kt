@@ -807,7 +807,7 @@ class StatefulAgentWorkflowTest {
 
     private fun compactedHistory(messages: List<AgentMessage>) = CompactionResult(
         listOf(
-            AgentMessage.UserMessage(id = "marker", content = CONTEXT_COMPACTION_MARKER),
+            AgentMessage.UserMessage(id = "marker", content = CONTEXT_COMPACTION_MARKER, isCompactionMarker = true),
             AgentMessage.AssistantMessage(id = "summary", content = "Concise handoff"),
             messages.last()
         ),

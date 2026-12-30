@@ -209,6 +209,38 @@ class MessagePersistenceUseCaseTest {
     }
 
     @Test
+    fun historyReplay_movesInterjectionAfterToolResultsAndKeepsReasoningOnly() {
+        val records = listOf(
+            AgentMessageRecord(
+                id = "a0", sessionId = "s", role = MessageRole.ASSISTANT, content = "",
+                timestamp = 0, reasoning = "only thinking"
+            ),
+            AgentMessageRecord(
+                id = "a1", sessionId = "s", role = MessageRole.ASSISTANT, content = "",
+                timestamp = 1,
+                toolCallsJson = toolCallsJson(ToolCall("c1", "read", emptyMap()))
+            ),
+            AgentMessageRecord(
+                id = "u1", sessionId = "s", role = MessageRole.USER, content = "插话",
+                timestamp = 2
+            ),
+            AgentMessageRecord(
+                id = "t1", sessionId = "s", role = MessageRole.TOOL, content = "ok",
+                timestamp = 3, toolCallId = "c1", toolName = "read"
+            )
+        )
+
+        val history = assembleHistoryMessages(records, emptyList())
+
+        // reasoning-only 轮次保留；插话挪到工具结果之后保持配对相邻。
+        assertEquals(4, history.size)
+        assertEquals("only thinking", (history[0] as AgentMessage.AssistantMessage).reasoning)
+        assertTrue(history[1] is AgentMessage.AssistantMessage)
+        assertTrue(history[2] is AgentMessage.ToolResultMessage)
+        assertEquals("插话", (history[3] as AgentMessage.UserMessage).content)
+    }
+
+    @Test
     fun historyPairing_handlesDuplicateIdsOneToOnePerAssistantRound() {
         val records = listOf(
             AgentMessageRecord(

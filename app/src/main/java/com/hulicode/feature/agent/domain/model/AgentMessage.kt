@@ -12,7 +12,13 @@ sealed class AgentMessage {
     data class UserMessage(
         val id: String = java.util.UUID.randomUUID().toString(),
         val content: String,
-        val images: List<AgentImage> = emptyList()
+        val images: List<AgentImage> = emptyList(),
+        /**
+         * 压缩标记专用标志：标记文本本身是普通英文问句，用户原样发送同一句话时
+         * 不能被误认成压缩标记而吞掉其后一条助手回复。识别一律看本标志，
+         * 不看 [content] 文本；落库对应 isCompactionMarker 列。
+         */
+        val isCompactionMarker: Boolean = false
     ) : AgentMessage()
 
     @Serializable

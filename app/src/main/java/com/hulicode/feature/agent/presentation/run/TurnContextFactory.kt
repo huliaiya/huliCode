@@ -227,7 +227,14 @@ class TurnContextFactory @Inject constructor(
             language = null,
             history = history,
             inputImages = inputImages,
-            sessionId = sessionId,
+            // 外部 id 与 Room 会话 id 分开命名空间：context.sessionId
+            // 会被插话队列、压缩计数、provider 作用域等按会话键控的
+            // 结构使用，同名即与 Room 会话串读。原始 id 在 sessionRef。
+            sessionId = when (sessionRef) {
+                is SessionRef.External ->
+                    "external:${sessionRef.owner}:${sessionRef.opaqueId}"
+                is SessionRef.Room -> sessionId
+            },
             inputMessageId = UUID.randomUUID().toString(),
             mode = mode,
             browserWorkspaceToken = browserToken,
@@ -292,32 +299,49 @@ class TurnContextFactory @Inject constructor(
         )
     }
 
-    fun forCompaction(
+    /**
+     * 手动压缩上下文：与真实轮次同口径补齐子代理定义、有效模型与
+     * 历史/实测用量。此前子代理会话手动压缩时定义为空，系统提示与
+     * 工具集按主代理全量算，固定开销虚高、保留段预算选错。
+     */
+    suspend fun forCompaction(
         session: ChatSession?,
         sessionId: String,
         workspacePath: String,
         persistence: TurnPersistence
     ): AgentContext {
         val mode = session?.mode ?: AgentMode.BUILD
+        val definition = resolveAgentDefinition(session)
+        val (providerId, model) = session?.let { effectiveRoomModel(it) }
+            ?: (null to null)
+        val history = runCatching {
+            messagePersistenceUseCase.buildHistory(
+                sessionId, SessionUseCase.PENDING_TOOL_MARKER
+            )
+        }.getOrDefault(emptyList())
         return AgentContext(
             currentFile = null,
             selectedCode = null,
             projectRoot = workspacePath,
             language = null,
+            history = history,
             sessionId = sessionId,
+            lastInputTokens = session?.lastInputTokens ?: 0,
             mode = mode,
             modeBeforePlan = session?.modeBeforePlan,
             goal = session?.goal,
             goalStatus = session?.goalStatus,
             reasoningEffort = session?.reasoningEffort?.apiValue,
             fastMode = session?.fastMode ?: false,
+            agentDefinition = definition,
             turn = WorkflowTurnContext(
                 runId = UUID.randomUUID().toString(),
                 sessionRef = SessionRef.Room(sessionId),
-                providerId = session?.providerId,
-                model = session?.model,
+                providerId = providerId,
+                model = model,
                 workflowState = session?.workflowState,
-                permissionMode = mode,
+                permissionMode = if (mode == AgentMode.PLAN) AgentMode.PLAN
+                else if (session?.goalStatus == GoalStatus.ACTIVE) AgentMode.AUTO else mode,
                 persistence = persistence
             )
         )

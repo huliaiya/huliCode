@@ -95,7 +95,7 @@ class ContextCompactorTest {
     @Test
     fun splitDoesNotSeparatePreviousSummaryPair() {
         val messages = listOf(
-            AgentMessage.UserMessage(content = com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER),
+            AgentMessage.UserMessage(content = com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER, isCompactionMarker = true),
             AgentMessage.AssistantMessage(content = "summary"),
             AgentMessage.UserMessage(content = "continue")
         )

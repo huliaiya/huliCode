@@ -139,11 +139,39 @@ private val UNICODE_ESCAPE_REGEX = Regex("""\\+u([0-9a-fA-F]{4})""")
  */
 object ContextLimitLearning {
 
-    private val limits = ConcurrentHashMap<String, Int>()
+    private data class Learned(val limit: Int, val learnedAtMs: Long)
+
+    private val limits = ConcurrentHashMap<String, Learned>()
 
     fun learnedLimit(providerId: String, baseUrl: String, model: String): Int? {
         val key = key(providerId, baseUrl, model) ?: return null
-        return limits[key]
+        val learned = limits[key] ?: return null
+        // 学到的上限会过期：渠道放宽、或当初误学偏小（把 max_tokens
+        // 上限/单条消息上限误认成上下文上限）时，只降不升会永久把
+        // 预算钉死在小值、每轮过度压缩。过期后重新按元数据走，
+        // 真超限时再学一次即可。
+        if (System.currentTimeMillis() - learned.learnedAtMs > LEARNED_LIMIT_TTL_MS) {
+            limits.remove(key, learned)
+            return null
+        }
+        return learned.limit
+    }
+
+    /**
+     * 一次成功请求实测输入已超过学到的上限，证明该上限不成立
+     * （误学或渠道已放宽）：立即撤销，不等过期。成功量未超过上限
+     * 时不调整——那只证明上限不小于本次量级，真实上限仍可能是它。
+     */
+    fun observeSuccess(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        inputTokens: Int
+    ) {
+        if (inputTokens <= 0) return
+        val key = key(providerId, baseUrl, model) ?: return
+        val learned = limits[key] ?: return
+        if (inputTokens > learned.limit) limits.remove(key, learned)
     }
 
     /** 记录一次超限失败里明示的上限；解析不到返回 null 且不学习。 */
@@ -160,12 +188,19 @@ object ContextLimitLearning {
 
     private fun observeLimit(providerId: String, baseUrl: String, model: String, limit: Int): Int? {
         val key = key(providerId, baseUrl, model) ?: return null
-        val stored = limits.merge(key, limit) { old, new -> minOf(old, new) }
+        // 过小的数字多半是误解析（输出上限、单消息上限等），只供本次
+        // 恢复参考、不跨轮学习，避免把预算钉死在几千 token。
+        if (limit < MIN_LEARNABLE_LIMIT) return limit
+        val now = System.currentTimeMillis()
+        val stored = limits.merge(key, Learned(limit, now)) { old, new ->
+            // 同一上限重复命中刷新时效；更小的新上限覆盖并重新计时。
+            if (new.limit <= old.limit) new else old.copy(learnedAtMs = now)
+        }
         while (limits.size > MAX_ENTRIES) {
             val victim = limits.keys.firstOrNull() ?: break
             limits.remove(victim)
         }
-        return stored
+        return stored.limit
     }
 
     /** 测试用：清掉全部学习结果。 */
@@ -189,4 +224,10 @@ object ContextLimitLearning {
     }
 
     private const val MAX_ENTRIES = 256
+
+    /** 学到上限的有效期：过期重新学习，防误学/渠道变更后永久钉死。 */
+    private const val LEARNED_LIMIT_TTL_MS = 30 * 60 * 1000L
+
+    /** 低于此值的「上限」不跨轮学习（多半误解析了输出/单消息上限）。 */
+    private const val MIN_LEARNABLE_LIMIT = 8_192
 }

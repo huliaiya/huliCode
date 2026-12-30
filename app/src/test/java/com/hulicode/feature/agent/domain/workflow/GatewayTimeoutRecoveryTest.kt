@@ -193,6 +193,21 @@ class GatewayTimeoutRecoveryTest {
     }
 
     @Test
+    fun fitRequestBodyBytes_hundredsOfMessagesReachesBudget() {
+        // 数百条消息时单条截断下限仍超预算，必须继续收紧并丢最旧消息。
+        val messages = (1..400).map {
+            AgentMessage.UserMessage(content = "x".repeat(4_000))
+        }
+        val (fitted, _) = GatewayTimeoutRecovery.fitRequestBodyBytes(
+            "", messages, emptyList(), budgetBytes = 100_000
+        )
+        assertTrue(
+            GatewayTimeoutRecovery.estimateRequestBytes("", fitted, emptyList()) <= 100_000
+        )
+        assertTrue(fitted.size < messages.size)
+    }
+
+    @Test
     fun fitRequestBodyBytes_smallRequestUnchanged() {
         val messages = listOf(AgentMessage.UserMessage(content = "hi"))
         val (fitted, _) = GatewayTimeoutRecovery.fitRequestBodyBytes(

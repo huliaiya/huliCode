@@ -21,14 +21,40 @@ internal class RequestQueue {
     fun find(sessionId: String, id: String): QueuedRequest? =
         _requests.value[sessionId]?.firstOrNull { it.id == id }
 
-    fun add(sessionId: String, request: QueuedRequest) {
-        _requests.update { all -> all + (sessionId to ((all[sessionId] ?: emptyList()) + request)) }
+    /**
+     * 入队；超上限拒绝并返回 false（调用方须告知用户，不静默丢）。
+     * 此前无界：插件/桥接高频注入可把队列（含图片 base64）撑爆内存。
+     */
+    fun add(sessionId: String, request: QueuedRequest): Boolean {
+        var accepted = false
+        _requests.update { all ->
+            val queue = all[sessionId] ?: emptyList()
+            val chars = queue.sumOf { requestChars(it) } + requestChars(request)
+            if (queue.size >= MAX_PER_SESSION || chars > MAX_TOTAL_CHARS) {
+                all
+            } else {
+                accepted = true
+                all + (sessionId to (queue + request))
+            }
+        }
+        return accepted
+    }
+
+    private fun requestChars(request: QueuedRequest): Long =
+        request.request.length.toLong() + request.modelRequest.length +
+            request.inputImages.sumOf { it.base64Data.length.toLong() }
+
+    private companion object {
+        const val MAX_PER_SESSION = 32
+        const val MAX_TOTAL_CHARS = 4_000_000L
     }
 
     fun remove(sessionId: String, id: String) {
         _requests.update { all ->
             val queue = all[sessionId] ?: return@update all
-            all + (sessionId to queue.filterNot { it.id == id })
+            val remaining = queue.filterNot { it.id == id }
+            if (remaining.isEmpty()) all - sessionId
+            else all + (sessionId to remaining)
         }
     }
 

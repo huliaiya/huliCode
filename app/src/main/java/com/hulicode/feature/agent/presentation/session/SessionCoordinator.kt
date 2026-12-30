@@ -795,8 +795,22 @@ class SessionCoordinator @Inject constructor(
                 repoOwnerSessionId = forkRepoPath?.let { forkId }
             )
             chatSessionRepository.upsert(fork)
+            // 副本行换新 id 后，压缩归属必须同步重映射：此前 compactedBySummaryId
+            // 仍指原会话摘要 id，分叉里查无此行，归属失效（回滚恢复逻辑会把
+            // 已压缩原文误恢复、或摘要被删时对不上）。归属摘要不在复制范围内
+            // （分叉点在摘要之前）时原文恢复为未压缩，避免无摘要顶替却消失。
+            val idMap = copied.associate { it.id to UUID.randomUUID().toString() }
             messageRepository.insertAll(
-                copied.map { it.copy(id = UUID.randomUUID().toString(), sessionId = fork.id) }
+                copied.map { record ->
+                    val mappedSummaryId = record.compactedBySummaryId?.let { idMap[it] }
+                    record.copy(
+                        id = idMap.getValue(record.id),
+                        sessionId = fork.id,
+                        compactedBySummaryId = mappedSummaryId,
+                        isCompacted = record.isCompacted &&
+                            (record.compactedBySummaryId == null || mappedSummaryId != null)
+                    )
+                }
             )
             host.leaveExternalSession()
             selectIfChanged(fork.id)

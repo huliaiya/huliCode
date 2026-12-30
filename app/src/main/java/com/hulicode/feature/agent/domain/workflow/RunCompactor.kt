@@ -46,12 +46,44 @@ class RunCompactor @Inject constructor(
         onEvent: suspend (AgentEvent) -> Unit
     ): Boolean {
         val provider = modelResolver.effectiveProvider(sessionId)
+        // 本函数装配的 provider 归本函数关闭：此前从不 close，
+        // 每次手动压缩泄漏一到两个实例（连接池/限流器）。
+        try {
+            return compactSessionWithProviders(sessionId, context, provider, onEvent)
+        } finally {
+            runCatching { provider.close() }
+        }
+    }
+
+    private suspend fun compactSessionWithProviders(
+        sessionId: String,
+        context: AgentContext?,
+        provider: AIProvider,
+        onEvent: suspend (AgentEvent) -> Unit
+    ): Boolean {
         val history = messagePersistenceUseCase.buildHistory(sessionId, "__manual_compress__")
         // 不按条数拦截：1-2 条超大消息同样要能压；是否无收益由 ContextCompactor 按估算判断。
         if (history.isEmpty()) return false
         // 同自动压缩：无专用模型时装配独立实例，不与主对话共享可变状态。
         val compactionProvider = modelResolver.compactionProvider(sessionId)
             ?: modelResolver.effectiveProvider(sessionId)
+        try {
+            return compactWithCompactionProvider(
+                sessionId, context, provider, compactionProvider, history, onEvent
+            )
+        } finally {
+            runCatching { compactionProvider.close() }
+        }
+    }
+
+    private suspend fun compactWithCompactionProvider(
+        sessionId: String,
+        context: AgentContext?,
+        provider: AIProvider,
+        compactionProvider: AIProvider,
+        history: List<AgentMessage>,
+        onEvent: suspend (AgentEvent) -> Unit
+    ): Boolean {
         // 摘要仍用专用压缩模型（尊重用户选择），但保留最近消息的窗口预算按主聊天模型算，
         // 与自动压缩一致——否则小窗口的压缩模型会让手动压缩保留的最近上下文偏少。
         // 手动压缩不受可压缩量门槛与失败退避限制：用户明确要求就压，成功后退避清零。

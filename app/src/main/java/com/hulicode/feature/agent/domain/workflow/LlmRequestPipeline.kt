@@ -162,7 +162,9 @@ class LlmRequestPipeline @Inject constructor(
         /** 上下文超限最多恢复几轮，每轮目标预算逐轮收紧，保证 InitRequest 循环有界。 */
         const val MAX_OVERFLOW_RECOVERIES = 3
         /** 等收集方落库完成信号的上限；正常落库远快于此，超时说明收集方漏完成。 */
-        const val PERSISTED_AWAIT_TIMEOUT_MS = 30_000L
+        // 收集方正常落库远快于此；8 秒仍未完成说明收集方漏信号，
+        // 不再白等 30 秒才继续（工具结果保序靠收集方顺序处理）。
+        const val PERSISTED_AWAIT_TIMEOUT_MS = 8_000L
         /** 插话部分输出发送上限：缓冲满/收集方卡住时不无界挂死整轮。 */
         const val PARTIAL_EMIT_TIMEOUT_MS = 5_000L
     }
@@ -213,7 +215,11 @@ class LlmRequestPipeline @Inject constructor(
         val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
             when (event) {
                 is AgentEvent.CompactionFailed -> compactionFailures++
-                is AgentEvent.CompactionCompleted -> compactionFailures = 0
+                // 本地兜底只进内存不落库：按失败计数，否则每轮清零、
+                // 请求前压缩每轮重跑摘要计费，退避形同虚设。
+                is AgentEvent.CompactionCompleted ->
+                    if (event.summary.usedLocalFallback) compactionFailures++
+                    else compactionFailures = 0
                 else -> Unit
             }
             sendEvent(event)
@@ -269,6 +275,10 @@ class LlmRequestPipeline @Inject constructor(
         // 不得再发同 id 部分消息覆盖已落库的 toolCalls/签名/附件。
         var finalAssistantEmitted = false
         var judgeProvider: AIProvider? = null
+        // 本轮发送包被瘦身过（字节/预瘦身/网关恢复）：返回给工作流的
+        // 插话锚点预测必须按未瘦身历史复估，不能用瘦身副本的体量——
+        // 否则插话快速通道跳过压缩、实际重发全量再撞 504。
+        var slimmedAttempt = false
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
@@ -290,6 +300,7 @@ class LlmRequestPipeline @Inject constructor(
                         "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
                 )
                 messagesToSend = byteFit.first
+                slimmedAttempt = true
             }
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
             val contextWindow = effectiveMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
@@ -365,6 +376,7 @@ class LlmRequestPipeline @Inject constructor(
                 else -> messagesToSend
             }
             var attemptPrompt = effectiveSystemPrompt
+            if (preSlim > 0) slimmedAttempt = true
             if (preSlim > 0) {
                 var preSlimEstimate =
                     ContextTokenEstimator.estimate(attemptPrompt, attemptMessages, tools)
@@ -572,6 +584,7 @@ class LlmRequestPipeline @Inject constructor(
                     currentBaselineEstimate = recoveryState.currentBaselineEstimate
                     predictedInput = recoveryState.predictedInput
                 }
+                slimmedAttempt = true
                 continue
 
             }
@@ -664,7 +677,9 @@ class LlmRequestPipeline @Inject constructor(
                     aiResponse
                 }
 
-                if (aiResponse.content.isNotBlank() || aiResponse.toolCalls.isNotEmpty() || attachments.isNotEmpty()) {
+                if (aiResponse.content.isNotBlank() || aiResponse.toolCalls.isNotEmpty() ||
+                    attachments.isNotEmpty() || stream.reasoning.isNotBlank()
+                ) {
                     val persisted = CompletableDeferred<Unit>()
                     // 提交点在 send 之前置位：send 挂起期间被第二次插话
                     // 取消时 final 元素可能已入 channel，若标志仍为 false
@@ -709,6 +724,11 @@ class LlmRequestPipeline @Inject constructor(
                     // 只由压缩成功事件清零并跨轮保留，配合退避防止每轮重试摘要。
                     overflowRecoveries = 0
                     snapshotRecoveryTriedState = false
+                    // 成功实测超过学到的上限即证明误学/渠道放宽，撤销学习。
+                    ContextLimitLearning.observeSuccess(
+                        provider.providerId, provider.baseUrl, provider.model,
+                        aiResponse.inputTokens
+                    )
                 }
             }
         } catch (interrupted: InterjectionInterrupt) {
@@ -803,7 +823,9 @@ class LlmRequestPipeline @Inject constructor(
                 if (changedIds.isNotEmpty()) {
                     snapshotRecoveryTriedState = true
                     currentState = currentState.copy(messages = stripped)
-                    context.sessionId?.let { sessionId ->
+                    // 只清 Room 会话的快照：外部会话 id 与 Room 共用
+                    // id 空间时，按外部 id 清会串到同名 Room 会话。
+                    roomSessionId?.let { sessionId ->
                         runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
                     }
                     callError = error.message
@@ -820,7 +842,9 @@ class LlmRequestPipeline @Inject constructor(
             } else {
                 learnedContextLimit
             }
-            if (nextAction == null && noPartialOutput &&
+            // 已吐字后超限同样恢复：部分输出先落库并带进压缩后上下文
+            // 续跑，此前直接报错整轮结束、用户只能手动重发再撞一次。
+            if (nextAction == null &&
                 overflowRecoveries < MAX_OVERFLOW_RECOVERIES && isContextOverflowError(error)
             ) {
                 overflowRecoveries++
@@ -839,11 +863,50 @@ class LlmRequestPipeline @Inject constructor(
                     )
                 )
                 if (recovery.compacted) {
-                    currentState = currentState.copy(messages = recovery.messages)
+                    val partial = stream.text.toString()
+                    val partialReasoning = stream.reasoning.toString()
+                    val resumed = if (partial.isNotEmpty() || partialReasoning.isNotBlank()) {
+                        // 部分气泡落库（与续跑上下文同 id），模型从断点续写。
+                        val messageUsage = resolveUsageForMessage(
+                            reported = stream.finalResponse,
+                            status = "error",
+                            content = partial,
+                            reasoning = partialReasoning,
+                            toolCalls = emptyList(),
+                            systemPrompt = effectiveSystemPrompt,
+                            messages = compactedMessages,
+                            tools = tools,
+                            provider = provider
+                        )
+                        messageUsageForEvent = messageUsage
+                        messageUsageStatus = "error"
+                        finalAssistantEmitted = true
+                        sendEvent(
+                            AgentEvent.AssistantText(
+                                partial,
+                                emptyList(),
+                                partialReasoning,
+                                inputTokens = messageUsage.inputTokens,
+                                outputTokens = messageUsage.outputTokens,
+                                messageId = responseMessageId
+                            )
+                        )
+                        recovery.messages + AgentMessage.AssistantMessage(
+                            id = responseMessageId,
+                            content = partial,
+                            reasoning = partialReasoning
+                        ) + AgentMessage.UserMessage(
+                            content = "上一回复因上下文超限中断，历史已压缩。" +
+                                "请保留已完成的工作，从中断处继续，不要重复已说过的内容。"
+                        )
+                    } else {
+                        recovery.messages
+                    }
+                    currentState = currentState.copy(messages = resumed)
                     currentBaselineUsage = 0
                     currentBaselineEstimate = 0
                     callError = error.message
-                    nextAction = AgentAction.InitRequest(recovery.messages)
+                    nextAction = AgentAction.InitRequest(resumed)
                 }
             }
             // 仅当错误体明确指向历史结构（thinking 签名、工具/快照结构字段）才全量剥快照并清库重发一次；
@@ -856,7 +919,9 @@ class LlmRequestPipeline @Inject constructor(
                 if (changedIds.isNotEmpty()) {
                     snapshotRecoveryTriedState = true
                     currentState = currentState.copy(messages = stripped)
-                    context.sessionId?.let { sessionId ->
+                    // 只清 Room 会话的快照：外部会话 id 与 Room 共用
+                    // id 空间时，按外部 id 清会串到同名 Room 会话。
+                    roomSessionId?.let { sessionId ->
                         runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
                     }
                     callError = error.message
@@ -901,6 +966,7 @@ class LlmRequestPipeline @Inject constructor(
             // 插话打断/异常路径此前不关 judgeProvider，每次插话泄漏一个
             // 实例（连接池/限流器），第二次插话再建易资源耗尽闪退。
             runCatching { judgeProvider?.close() }
+            runCatching { prep.closeCompactionProvider() }
             recordRequestFinished(
                 stream = stream,
                 context = context,
@@ -920,6 +986,18 @@ class LlmRequestPipeline @Inject constructor(
             )
         }
 
+        val anchorPredicted = if (slimmedAttempt) {
+            maxOf(
+                predictedInput,
+                withContext(Dispatchers.Default) {
+                    ContextTokenEstimator.estimate(
+                        effectiveSystemPrompt, compactedMessages, tools
+                    )
+                }
+            )
+        } else {
+            predictedInput
+        }
         return LlmCallResult(
             currentState,
             currentBaselineEstimate,
@@ -929,7 +1007,7 @@ class LlmRequestPipeline @Inject constructor(
             hookToolCalls,
             checkNotNull(nextAction),
             snapshotRecoveryTried = snapshotRecoveryTriedState,
-            predictedInputTokens = predictedInput
+            predictedInputTokens = anchorPredicted
         )
     }
 
@@ -964,7 +1042,9 @@ class LlmRequestPipeline @Inject constructor(
         val requestEstimate: Int,
         val predictedInput: Int,
         val gatewayOriginalPredicted: Int,
-        val compactionProvider: suspend () -> AIProvider
+        val compactionProvider: suspend () -> AIProvider,
+        /** 关闭懒装配的压缩 provider（未装配时无操作）；call 结束时调用。 */
+        val closeCompactionProvider: suspend () -> Unit
     )
 
     private sealed interface PrepareOutcome {
@@ -1044,6 +1124,13 @@ class LlmRequestPipeline @Inject constructor(
             compactionProviderCache ?: (modelResolver.compactionProvider(context.sessionId)
                 ?: modelResolver.effectiveProvider(context))
                 .also { compactionProviderCache = it }
+        // 装配出的独立实例归本流水线关闭：此前从不 close，每轮压缩/
+        // 恢复泄漏一个实例。Early 返回在此关闭，Ready 移交 call 关闭。
+        suspend fun closeCompactionProvider() {
+            val cached = compactionProviderCache ?: return
+            compactionProviderCache = null
+            runCatching { cached.close() }
+        }
         val roomSessionId = when (val turn = context.turn) {
             null -> context.sessionId
             else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
@@ -1081,7 +1168,11 @@ class LlmRequestPipeline @Inject constructor(
         val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
             when (event) {
                 is AgentEvent.CompactionFailed -> compactionFailures++
-                is AgentEvent.CompactionCompleted -> compactionFailures = 0
+                // 本地兜底只进内存不落库：按失败计数，否则每轮清零、
+                // 请求前压缩每轮重跑摘要计费，退避形同虚设。
+                is AgentEvent.CompactionCompleted ->
+                    if (event.summary.usedLocalFallback) compactionFailures++
+                    else compactionFailures = 0
                 else -> Unit
             }
             sendEvent(event)
@@ -1096,6 +1187,7 @@ class LlmRequestPipeline @Inject constructor(
         if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
             val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
             sendEvent(AgentEvent.ContextUsage(inputBudget, inputBudget, true))
+            closeCompactionProvider()
             return PrepareOutcome.Early(LlmCallResult(
                 currentState,
                 currentBaselineEstimate,
@@ -1138,6 +1230,7 @@ class LlmRequestPipeline @Inject constructor(
             val detail = "fixed_overhead_exceeds_budget: fixedOverhead=$fixedOverhead, " +
                 "inputBudget=$inputBudget, contextTokens=$configuredContext"
             sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
+            closeCompactionProvider()
             return PrepareOutcome.Early(LlmCallResult(
                 currentState,
                 currentBaselineEstimate,
@@ -1243,6 +1336,7 @@ class LlmRequestPipeline @Inject constructor(
         if (predictedInput >= inputBudget) {
             val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, " +
                 "contextTokens=$configuredContext, fixedOverhead=$fixedOverhead"
+            closeCompactionProvider()
             return PrepareOutcome.Early(LlmCallResult(
                 currentState,
                 currentBaselineEstimate,
@@ -1326,7 +1420,8 @@ class LlmRequestPipeline @Inject constructor(
                 requestEstimate = requestEstimate,
                 predictedInput = predictedInput,
                 gatewayOriginalPredicted = gatewayOriginalPredicted,
-                compactionProvider = { compactionProvider() }
+                compactionProvider = { compactionProvider() },
+                closeCompactionProvider = { closeCompactionProvider() }
             )
         )
     }
@@ -1504,6 +1599,25 @@ class LlmRequestPipeline @Inject constructor(
      * 网关/参数错误恢复：纠正或瘦身后返回（调用方 continue 重发），
      * 不可恢复时原样抛出 [gatewayError]。可变状态经 [state] 进出。
      */
+    /**
+     * 恢复重发前复检：压缩/瘦身产出的新包此前不再做视觉剥离与字节
+     * 守卫，非多模态模型会收到图片、或包仍超 16 MiB 被本地守卫
+     * 直接拒绝且无恢复。重发前统一剥图（多模态已剥时按不支持处理）
+     * 并按字节预算瘦身副本。
+     */
+    private fun refitRecoveryAttempt(
+        state: GatewayRecoveryState,
+        attemptPrompt: String,
+        tools: List<AgentTool>,
+        supportsVision: Boolean
+    ) {
+        val vision = supportsVision && !state.multimodalStripped
+        val sanitized = sanitizeImagesForModel(state.attemptMessages, vision)
+        state.attemptMessages = GatewayTimeoutRecovery.fitRequestBodyBytes(
+            attemptPrompt, sanitized, tools
+        ).first
+    }
+
     private suspend fun recoverFromGatewayError(
         gatewayError: Exception,
         state: GatewayRecoveryState,
@@ -1617,7 +1731,11 @@ class LlmRequestPipeline @Inject constructor(
             val afterBytes = GatewayTimeoutRecovery.estimateRequestBytes(
                 attemptPrompt, fitted.first, tools
             )
-            if (afterBytes >= fitted.second) throw gatewayError
+            // 瘦身后仍超本地 16 MiB 守卫（系统提示+工具 schema 本身
+            // 不可约时）：重发注定被本地拒绝，不再逐级消耗重试次数。
+            if (afterBytes >= fitted.second ||
+                afterBytes > 16L * 1024 * 1024
+            ) throw gatewayError
             state.attemptMessages = fitted.first
             state.messagesToSend = GatewayTimeoutRecovery.fitRequestBodyBytes(
                 attemptPrompt, state.messagesToSend, tools, budgetBytes
@@ -1698,6 +1816,7 @@ class LlmRequestPipeline @Inject constructor(
                     "${GatewayTimeoutRecovery.MAX_RECOVERIES}): effort=${state.attemptEffort}, " +
                     "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
             )
+            refitRecoveryAttempt(state, attemptPrompt, tools, supportsVision)
             stream.onChunk(
                 AIStreamChunk.Retrying(
                     state.retriesConsumed, userMaxRetries,
@@ -1818,6 +1937,7 @@ class LlmRequestPipeline @Inject constructor(
             // 削减不足：不发送本级包，直接跳下一级（不计用户次数）。
             beforeSlimEstimate = afterSlimEstimate
         }
+        refitRecoveryAttempt(state, attemptPrompt, tools, supportsVision)
         // 瘦身重发不计入用户总次数：展示序号把瘦身级数单列在总盘
         // 之外，避免 UI 显示已用满而实际压缩级数才刚开始。
         stream.onChunk(

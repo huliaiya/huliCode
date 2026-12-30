@@ -287,7 +287,17 @@ class AgentRunManager @Inject constructor(
 
     fun started(sessionId: String) = agentRunStateStore.started(sessionId)
 
-    fun isSessionRunning(sessionId: String): Boolean = sessionJobs[sessionId]?.isActive == true
+    /**
+     * 外部会话的运行登记键：外部 id 由插件给出，与 Room 会话 id
+     * 共用一张 sessionJobs 表时同名即串话（误判忙、停错运行）。
+     * 登记键加命名空间；界面状态仍按原始 id 展示。
+     */
+    private fun externalRunKey(externalSessionId: String): String =
+        "external:$externalSessionId"
+
+    fun isSessionRunning(sessionId: String): Boolean =
+        sessionJobs[sessionId]?.isActive == true ||
+            sessionJobs[externalRunKey(sessionId)]?.isActive == true
 
     fun hasActiveSessions(sessionIds: Collection<String>): Boolean =
         sessionIds.any { sessionJobs[it]?.isActive == true }
@@ -416,7 +426,11 @@ class AgentRunManager @Inject constructor(
             persistUserMessage = persistUserMessage,
             loopGuard = loopGuard
         )
-        requestQueue.add(sid, req)
+        if (!requestQueue.add(sid, req)) {
+            FileLogger.w(TAG, "请求队列已满，拒绝入队: sid=$sid")
+            showInterjectionToast(R.string.group_chat_queue_full)
+            return
+        }
         // 入队期间阻塞方可能刚好结束并已走完消费队列的步骤，这里复查一次避免请求滞留。
         processNextInQueue(sid)
     }
@@ -668,6 +682,16 @@ class AgentRunManager @Inject constructor(
             step("queue") { processNextInQueue(sessionId) }
     }
 
+    /**
+     * 标记待压缩并防迟到滞留：标记与占用结束的 flush 竞态时
+     * （占用刚结束、flush 已走过压缩步，标记才落下），标记会滞留
+     * 到下一次占用结束才执行。落标记后复查空闲，空闲即立即接续。
+     */
+    private fun markPendingCompaction(sessionId: String) {
+        pendingCompactionSessions.add(sessionId)
+        if (!isSessionBusy(sessionId)) flushPendingWork(sessionId)
+    }
+
     private fun tryStartPendingCompaction(sessionId: String): Boolean {
         if (sessionId !in pendingCompactionSessions) return false
         if (isSessionBusy(sessionId)) return false
@@ -843,7 +867,7 @@ class AgentRunManager @Inject constructor(
     /** /compress：手动压缩当前会话上下文；忙时排队等占用结束后执行，不静默丢弃；结束后续跑队列。 */
     fun compactSession(sessionId: String) {
         if (isSessionBusy(sessionId)) {
-            pendingCompactionSessions.add(sessionId)
+            markPendingCompaction(sessionId)
             return
         }
         scope.launch {
@@ -867,8 +891,9 @@ class AgentRunManager @Inject constructor(
                 }
             }
             if (!startCommand(sessionId, job)) {
-                // 解析上下文期间会话被占用：转待压缩，占用结束时由 flushPendingWork 拉起。
-                pendingCompactionSessions.add(sessionId)
+                // 解析上下文期间会话被占用：转待压缩，占用结束时由 flushPendingWork 拉起；
+                // 占用恰已结束时 markPendingCompaction 立即接续，不滞留。
+                markPendingCompaction(sessionId)
             }
         }
     }
@@ -982,9 +1007,11 @@ class AgentRunManager @Inject constructor(
 
     fun stopAgentSession(sessionId: String) {
         if (sessionId in rewindingSessions.value) return
-        val job = sessionJobs[sessionId] ?: return
+        val job = sessionJobs[sessionId]
+            ?: sessionJobs[externalRunKey(sessionId)] ?: return
         if (!job.isActive) return
-        val isExternal = sessionId in externalSessionIds
+        val isExternal = sessionId in externalSessionIds ||
+            externalRunKey(sessionId) in externalSessionIds
         if (!isExternal && subAgentEventBus.release(sessionId)) {
             scope.launch {
                 val sub = sessionUseCase.getSessionById(sessionId)
@@ -1054,7 +1081,10 @@ class AgentRunManager @Inject constructor(
           }
         }
         synchronized(sessionJobs) {
-            if (sessionId in rewindingSessions.value || sessionJobs[sessionId] !== job) {
+            if (sessionId in rewindingSessions.value ||
+                (sessionJobs[sessionId] !== job &&
+                    sessionJobs[externalRunKey(sessionId)] !== job)
+            ) {
                 settlement?.cancel()
                 return
             }
@@ -1186,11 +1216,16 @@ class AgentRunManager @Inject constructor(
         val jobsToCancel = synchronized(sessionJobs) {
             val sessionJob = sessionJobs[sessionId]
             if (sessionJob != null) sessionJobs.remove(sessionId, sessionJob)
+            val externalJob = sessionJobs[externalRunKey(sessionId)]
+            if (externalJob != null) {
+                sessionJobs.remove(externalRunKey(sessionId), externalJob)
+            }
             val commandJob = commandJobs[sessionId]
             if (commandJob != null) commandJobs.remove(sessionId, commandJob)
-            listOfNotNull(sessionJob, commandJob)
+            listOfNotNull(sessionJob, externalJob, commandJob).distinct()
         }
         externalSessionIds.remove(sessionId)
+        externalSessionIds.remove(externalRunKey(sessionId))
         jobsToCancel.forEach { it.cancel() }
         _runningCommandSessions.update { it - sessionId }
         _cancellingSessions.update { it - sessionId }
@@ -1352,18 +1387,9 @@ class AgentRunManager @Inject constructor(
         val sessionId = targetSessionId ?: return null
         // 会话忙时保持原有「入队」语义，等占用方结束后再解析固定的工作区上下文。
         if (isSessionBusy(sessionId)) return null
-        if (persistUserMessage) {
-            lastTurnRequests[sessionId] = LastTurnRequest(
-                request = request,
-                modelRequest = modelRequest,
-                currentFile = currentFile,
-                selectedCode = selectedCode,
-                projectRoot = projectRoot,
-                inputImages = inputImages,
-                inputAttachments = inputAttachments
-            )
-            stream.clearLoopInterruption(sessionId)
-        }
+        // lastTurnRequests 只在准入登记成功时写（见下方同步段）：
+        // 此前准入前就写，竞态下被拒的请求会污染防循环重试的复用参数，
+        // 重试时重发的是没被接受的那条而不是真正运行的那条。
         val resolvedCommand = if (
             !isAutoTrigger && persistUserMessage && notificationSeqs.isEmpty() &&
             request.trimStart().startsWith("/")
@@ -1669,6 +1695,18 @@ class AgentRunManager @Inject constructor(
             }
             sessionJobs[sessionId] = job
             trackLocalJob(sessionId, job)
+            if (persistUserMessage) {
+                lastTurnRequests[sessionId] = LastTurnRequest(
+                    request = request,
+                    modelRequest = modelRequest,
+                    currentFile = currentFile,
+                    selectedCode = selectedCode,
+                    projectRoot = projectRoot,
+                    inputImages = inputImages,
+                    inputAttachments = inputAttachments
+                )
+                stream.clearLoopInterruption(sessionId)
+            }
             // 新轮登记即清掉上一次停止标记：本轮若被非用户路径取消，
             // 收尾不能凭旧标记补发插话复活。
             stoppedAtMs.remove(sessionId)
@@ -1726,14 +1764,15 @@ class AgentRunManager @Inject constructor(
         onCommittedEvent: suspend (AgentEvent) -> Unit = {},
         onFinished: suspend (succeeded: Boolean) -> Unit = {}
     ): Job {
+        val runKey = externalRunKey(externalSessionId)
         // LAZY job 启动前 isActive=false：以未完成判定占用，防登记空档登记第二个运行互相覆盖。
-        sessionJobs[externalSessionId]?.takeIf { !it.isCompleted }?.let { return it }
+        sessionJobs[runKey]?.takeIf { !it.isCompleted }?.let { return it }
         val runToken = Any()
         val runContext = runContextResolver.resolveExternal(workspacePath, workspaceId, backendId)
             ?: return rejectRun(externalSessionId)
         val job: Job = synchronized(sessionJobs) {
-            sessionJobs[externalSessionId]?.takeIf { !it.isCompleted }?.let { return it }
-            externalSessionIds.add(externalSessionId)
+            sessionJobs[runKey]?.takeIf { !it.isCompleted }?.let { return it }
+            externalSessionIds.add(runKey)
             stream.startRun(externalSessionId, runToken)
             stream.setState(externalSessionId, AgentUIState.Streaming)
             runKeepalive.acquire()
@@ -1784,7 +1823,7 @@ class AgentRunManager @Inject constructor(
                 } catch (e: CancellationException) {
                     turnSucceeded = false
                     val cancelledState = stream.stateOf(externalSessionId)
-                    val isOwnJob = sessionJobs[externalSessionId] == coroutineContext[Job]
+                    val isOwnJob = sessionJobs[runKey] == coroutineContext[Job]
                     if (isOwnJob && (cancelledState is AgentUIState.Loading || cancelledState is AgentUIState.Streaming)) {
                         stream.setState(externalSessionId, AgentUIState.Idle)
                         stream.unmarkCompleted(externalSessionId)
@@ -1800,10 +1839,10 @@ class AgentRunManager @Inject constructor(
                     stream.unmarkCompleted(externalSessionId)
                 } finally {
                     val isOwnJob = synchronized(sessionJobs) {
-                        val own = sessionJobs[externalSessionId] == coroutineContext[Job]
+                        val own = sessionJobs[runKey] == coroutineContext[Job]
                         if (own) {
-                            sessionJobs.remove(externalSessionId)
-                            externalSessionIds.remove(externalSessionId)
+                            sessionJobs.remove(runKey)
+                            externalSessionIds.remove(runKey)
                         }
                         own
                     }
@@ -1836,7 +1875,7 @@ class AgentRunManager @Inject constructor(
                     }
                 }
             }.also { created ->
-                sessionJobs[externalSessionId] = created
+                sessionJobs[runKey] = created
                 created.invokeOnCompletion {
                     stream.finishRun(externalSessionId, runToken)
                     runKeepalive.release()
