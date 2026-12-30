@@ -137,7 +137,7 @@ internal class SettingsLogViewer(
         val current = _logViewerState.value
         if (current.source != LogSourceTab.AI || seq in current.aiBlockDetails) return
         val fileName = current.selectedFileName ?: return
-        val block = current.aiBlocks.firstOrNull { it.seq == seq } ?: return
+        val block = current.aiBlocks.firstOrNull { it.id == seq } ?: return
 
         scope.launch {
             val detail = withContext(Dispatchers.IO) {

@@ -61,6 +61,9 @@ data class LogFileItem(
  * 只有用户展开某张卡片或查看详情时，才按 [byteRanges] 从文件按需读取正文。
  */
 data class AiLogBlock(
+    /** 文件内出现次序唯一 id：旧日志序号可重复（进程重启从 1 重来），
+     * 展开/详情状态必须以 id 为键，不能只用 seq。 */
+    val id: Int = 0,
     val seq: Int,
     val requestTime: String,
     val providerModel: String,
@@ -225,14 +228,23 @@ internal object LogViewerHelper {
                 }
             }
 
-            // 仅在必要时统计总行数（纯 byte 扫描，无 String 分配）
             if (tailStartPos == 0L) {
-                // 已经扫到文件头，不必再扫一遍
-                val tailBytes = ByteArray(len.toInt())
-                raf.seek(0L)
+                // 尾读字节封顶：超长单行/无换行大文件不整段读入
+                // （len.toInt 对 >2GB 还会溢出）。只读末尾上限字节，
+                // 丢弃首个残行，行数按可见行计、hasMore 标记还有更早。
+                val cap = 8L * 1024 * 1024
+                val start = (len - cap).coerceAtLeast(0L)
+                val tailBytes = ByteArray((len - start).toInt())
+                raf.seek(start)
                 raf.readFully(tailBytes)
-                val lines = String(tailBytes, Charsets.UTF_8).trimEnd('\n').split('\n')
-                return TailLinesResult(lines, lines.size, false)
+                var lines = String(tailBytes, Charsets.UTF_8).trimEnd('\n').split('\n')
+                if (start > 0L && lines.isNotEmpty()) lines = lines.drop(1)
+                val visible = lines.takeLast(maxLines)
+                return TailLinesResult(
+                    visible,
+                    if (start > 0L) visible.size + 1 else lines.size,
+                    start > 0L || lines.size > visible.size
+                )
             } else {
                 // 从头到 tailStartPos 统计 '\n' 数量，计算准确总行数
                 raf.seek(0L)
@@ -246,11 +258,15 @@ internal object LogViewerHelper {
                     }
                     remaining -= n
                 }
-                val tailLen = (len - tailStartPos).toInt()
-                val tailBytes = ByteArray(tailLen)
-                raf.seek(tailStartPos)
+                // 尾部字节同样封顶（单行超长时 tail 区间可达数十 MB）。
+                val capStart = maxOf(tailStartPos, len - 8L * 1024 * 1024)
+                val tailBytes = ByteArray((len - capStart).toInt())
+                raf.seek(capStart)
                 raf.readFully(tailBytes)
-                val tailLines = String(tailBytes, Charsets.UTF_8).trimEnd('\n').split('\n')
+                var tailLines = String(tailBytes, Charsets.UTF_8).trimEnd('\n').split('\n')
+                if (capStart > tailStartPos && tailLines.isNotEmpty()) {
+                    tailLines = tailLines.drop(1).takeLast(maxLines)
+                }
                 val totalLines = totalNewlines + tailLines.size
                 return TailLinesResult(
                     visibleLines = tailLines,
@@ -303,7 +319,9 @@ internal object LogViewerHelper {
             }
         }
 
-        val blocks = LinkedHashMap<Int, MutableIndex>()
+        // 重复序号各自成块：此前以 seq 为键合并，重启后新 #1 的
+        // REQUEST 会覆盖旧块头部、RESPONSE 串到旧块上。
+        val blocks = ArrayList<MutableIndex>()
         var activeBlock: MutableIndex? = null
 
         BufferedInputStream(FileInputStream(file), 64 * 1024).use { input ->
@@ -337,7 +355,7 @@ internal object LogViewerHelper {
                     if (reqMatch != null) {
                         activeBlock?.flushSpan()
                         val seq = reqMatch.groupValues[2].toIntOrNull() ?: 0
-                        val idx = blocks.getOrPut(seq) { MutableIndex(seq) }
+                        val idx = MutableIndex(seq).also { blocks.add(it) }
                         idx.requestTime = reqMatch.groupValues[1]
                         idx.providerModel = reqMatch.groupValues[3]
                         idx.expectMethodUrl = true
@@ -350,7 +368,9 @@ internal object LogViewerHelper {
                         activeBlock?.flushSpan()
                         val kind = respMatch.groupValues[2]
                         val seq = respMatch.groupValues[3].toIntOrNull() ?: 0
-                        val idx = blocks.getOrPut(seq) { MutableIndex(seq) }
+                        // 响应配给最近一个同序号且尚无响应的块；没有则新建。
+                        val idx = blocks.lastOrNull { it.seq == seq && it.responseTime == null }
+                            ?: MutableIndex(seq).also { blocks.add(it) }
                         idx.responseTime = respMatch.groupValues[1]
                         idx.responseHeader = respMatch.groupValues[4]
                         idx.isError = kind == "ERROR"
@@ -380,33 +400,37 @@ internal object LogViewerHelper {
                 }
             }
 
+            // 分块扫描：此前逐字节 read() 扫 20MB 文件明显卡顿。
+            val chunk = ByteArray(64 * 1024)
             while (true) {
-                val b = input.read()
-                if (b < 0) {
+                val n = input.read(chunk)
+                if (n < 0) {
                     if (lineBytes.size() > 0) {
                         processLine(lineBytes.toByteArray(), offset)
                     }
                     break
                 }
-                offset++
-                if (b == '\n'.code) {
-                    processLine(lineBytes.toByteArray(), offset)
-                    lineBytes.reset()
-                    lineStart = offset
-                } else {
-                    // 头部行与分隔线都不超过 2KB，单行超长时只需继续跳过直到换行，不必把几十 KB SSE 放进 ByteArrayOutputStream
-                    if (lineBytes.size() < 2048) {
+                for (i in 0 until n) {
+                    val b = chunk[i].toInt() and 0xFF
+                    offset++
+                    if (b == '\n'.code) {
+                        processLine(lineBytes.toByteArray(), offset)
+                        lineBytes.reset()
+                        lineStart = offset
+                    } else if (lineBytes.size() < 2048) {
+                        // 头部行与分隔线都不超过 2KB，超长行只跳过不缓存。
                         lineBytes.write(b)
                     }
                 }
             }
         }
 
-        blocks.values.forEach { it.flushSpan() }
+        blocks.forEach { it.flushSpan() }
 
-        return blocks.values.map { b ->
+        return blocks.mapIndexed { index, b ->
             val approx = b.ranges.sumOf { (it.last - it.first + 1).coerceAtLeast(0L) }
             AiLogBlock(
+                id = index,
                 seq = b.seq,
                 requestTime = b.requestTime.ifEmpty { b.responseTime.orEmpty() },
                 providerModel = b.providerModel,
@@ -436,11 +460,13 @@ internal object LogViewerHelper {
         }
         val raw = buildString {
             RandomAccessFile(file, "r").use { raf ->
+                var budget = 4L * 1024 * 1024
                 for (range in block.byteRanges) {
                     val len = (range.last - range.first + 1).coerceAtLeast(0L)
-                    if (len <= 0L) continue
-                    // 单块保护上限 2MB，避免极端单轮 SSE 撑爆视图
-                    val capped = minOf(len, 2L * 1024 * 1024).toInt()
+                    if (len <= 0L || budget <= 0L) continue
+                    // 单 range 2MB 且总量 4MB 封顶，避免多 range 累加撑爆视图
+                    val capped = minOf(len, 2L * 1024 * 1024, budget).toInt()
+                    budget -= capped
                     val buf = ByteArray(capped)
                     raf.seek(range.first)
                     raf.readFully(buf)
@@ -502,13 +528,28 @@ internal object LogViewerHelper {
     ): String {
         if (!file.exists()) return ""
         if (file.name.endsWith(".pb", ignoreCase = true)) {
-            val bytes = file.readBytes()
+            val bytes = readFileHead(file, 4L * 1024 * 1024)
             return TombstoneParser.parse(bytes)
                 ?: extractPrintableSummary(bytes)
                 ?: tombstoneFailure(file.name, bytes.size)
         }
-        return file.readText(Charsets.UTF_8)
+        // 文本追踪只读尾部 2MB，不整文件读入。
+        val tail = readFileTail(file, 2L * 1024 * 1024)
+        return String(tail, Charsets.UTF_8)
     }
+
+    private fun readFileHead(file: File, cap: Long): ByteArray =
+        RandomAccessFile(file, "r").use { raf ->
+            val size = minOf(file.length(), cap).toInt()
+            ByteArray(size).also { raf.readFully(it) }
+        }
+
+    private fun readFileTail(file: File, cap: Long): ByteArray =
+        RandomAccessFile(file, "r").use { raf ->
+            val start = (file.length() - cap).coerceAtLeast(0L)
+            raf.seek(start)
+            ByteArray((file.length() - start).toInt()).also { raf.readFully(it) }
+        }
 
     private fun extractPrintableSummary(bytes: ByteArray): String? {
         val sb = StringBuilder()
@@ -557,15 +598,31 @@ internal object LogViewerHelper {
         val shareDir = prepareShareDir(context)
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val zipFile = File(shareDir, "hulicode-logs-$stamp.zip")
+        // 导出总量封顶 50MB：AI 日志单会话 20MB×归档×多会话此前
+        // 无上限打包，zip 可达数百 MB 分享必失败。超限文件只带尾部
+        // 并在包内清单说明截断。
+        var budget = EXPORT_TOTAL_CAP_BYTES
+        val notes = mutableListOf<String>()
         ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-            appLogs.forEach { writeZipEntry(zos, "app/${it.name}", it) }
-            aiLogs.forEach { writeZipEntry(zos, "ai/${it.name}", it) }
-            jankLogs.forEach { writeZipEntry(zos, "jank/${it.name}", it) }
+            fun add(entryName: String, file: File) {
+                if (budget <= 0L) {
+                    notes += "$entryName 已省略（导出总量上限）"
+                    return
+                }
+                val written = writeZipEntry(zos, entryName, file, minOf(budget, EXPORT_FILE_CAP_BYTES))
+                budget -= written
+                if (file.length() > EXPORT_FILE_CAP_BYTES) {
+                    notes += "$entryName 仅含尾部 ${EXPORT_FILE_CAP_BYTES / 1024 / 1024}MB"
+                }
+            }
+            appLogs.forEach { add("app/${it.name}", it) }
+            aiLogs.forEach { add("ai/${it.name}", it) }
+            jankLogs.forEach { add("jank/${it.name}", it) }
             crashLogs.forEach { file ->
                 // .pb 是原生崩溃转储，可能含进程内存里的令牌：只分享脱敏后的解析文本，
                 // 原始二进制不进分享包；普通文本追踪逐行脱敏后写入。
                 if (!file.name.endsWith(".pb", ignoreCase = true)) {
-                    writeZipEntry(zos, "crash/${file.name}", file)
+                    add("crash/${file.name}", file)
                 }
                 if (file.name.endsWith(".pb", ignoreCase = true)) {
                     val parsed = runCatching { readCrashTraceText(file) }.getOrNull()
@@ -576,6 +633,11 @@ internal object LogViewerHelper {
                         zos.closeEntry()
                     }
                 }
+            }
+            if (notes.isNotEmpty()) {
+                zos.putNextEntry(ZipEntry("导出说明.txt"))
+                zos.write(notes.joinToString("\n").toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
             }
         }
         return createShareIntent(context, zipFile, "application/zip", zipFile.name)
@@ -590,10 +652,13 @@ internal object LogViewerHelper {
         return dir
     }
 
-    /** 分享用脱敏副本：逐行脱敏，避免整文件驻留内存。 */
+    /** 分享用脱敏副本：逐行脱敏；超大文件只带尾部并注明截断。 */
     private fun writeRedactedCopy(source: File, target: File) {
-        BufferedReader(InputStreamReader(FileInputStream(source), Charsets.UTF_8)).use { reader ->
-            target.bufferedWriter(Charsets.UTF_8).use { writer ->
+        target.bufferedWriter(Charsets.UTF_8).use { writer ->
+            if (source.length() > EXPORT_FILE_CAP_BYTES) {
+                writer.write("[仅含尾部 ${EXPORT_FILE_CAP_BYTES / 1024 / 1024}MB，完整文件请在应用内查看]\n")
+            }
+            openTailReader(source, EXPORT_FILE_CAP_BYTES).use { reader ->
                 reader.forEachLine { line ->
                     writer.write(LogRedactor.redact(line))
                     writer.newLine()
@@ -602,19 +667,54 @@ internal object LogViewerHelper {
         }
     }
 
-    private fun writeZipEntry(zos: ZipOutputStream, entryName: String, file: File) {
-        if (!file.exists() || !file.isFile) return
+    /** 打开文件尾部 [cap] 字节的逐行 reader，跳过首个残行。 */
+    private fun openTailReader(file: File, cap: Long): BufferedReader {
+        val stream = FileInputStream(file)
+        val skip = (file.length() - cap).coerceAtLeast(0L)
+        if (skip > 0L) {
+            var remaining = skip
+            while (remaining > 0L) {
+                val skipped = stream.skip(remaining)
+                if (skipped <= 0L) break
+                remaining -= skipped
+            }
+        }
+        val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8))
+        if (skip > 0L) reader.readLine()
+        return reader
+    }
+
+    /** 写一个脱敏 zip 条目，返回写入字节数；异常时也关条目不毁整个包。 */
+    private fun writeZipEntry(
+        zos: ZipOutputStream,
+        entryName: String,
+        file: File,
+        cap: Long
+    ): Long {
+        if (!file.exists() || !file.isFile) return 0L
+        var written = 0L
         runCatching {
             zos.putNextEntry(ZipEntry(entryName))
-            BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8)).use { reader ->
-                reader.forEachLine { line ->
-                    zos.write(LogRedactor.redact(line).toByteArray(Charsets.UTF_8))
-                    zos.write("\n".toByteArray(Charsets.UTF_8))
+            try {
+                openTailReader(file, cap).use { reader ->
+                    reader.forEachLine { line ->
+                        if (written < cap) {
+                            val bytes = (LogRedactor.redact(line) + "\n")
+                                .toByteArray(Charsets.UTF_8)
+                            zos.write(bytes)
+                            written += bytes.size
+                        }
+                    }
                 }
+            } finally {
+                runCatching { zos.closeEntry() }
             }
-            zos.closeEntry()
         }
+        return written
     }
+
+    private const val EXPORT_TOTAL_CAP_BYTES = 50L * 1024 * 1024
+    private const val EXPORT_FILE_CAP_BYTES = 10L * 1024 * 1024
 
     private fun createShareIntent(context: Context, file: File, mimeType: String, subject: String): Intent {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)

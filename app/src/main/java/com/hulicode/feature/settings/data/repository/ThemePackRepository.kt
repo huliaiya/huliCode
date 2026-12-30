@@ -453,7 +453,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         p.lineHeightScale?.let { prefs[FONT_LINE_HEIGHT_SCALE_KEY] = it.coerceIn(0.9f, 1.5f) }
         // backgroundAlpha 只作用于个人背景图（见 ThemePackPersonalization 注释）：
         // 不能写进主题包背景槽位的 opacity 覆盖包自带值，否则整套判定与包背景都被改掉。
-        p.backgroundAlpha?.let { prefs[BACKGROUND_ALPHA_KEY] = it.coerceIn(0f, 0.2f) }
+        p.backgroundAlpha?.let { prefs[BACKGROUND_ALPHA_KEY] = it.coerceIn(0f, 1f) }
         // 生效优先级：主题包 App 色板 > 动态取色 > 配色方案/自定义四色。
         // 同时应用 App 槽位时，包内 presetId / dynamicColor=true 不落盘，
         // 免得日后移除 App 槽位时旧方案突然生效；四色只存下供日后切自定义时用。
