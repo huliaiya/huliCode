@@ -2,6 +2,8 @@
 
 "Settings → Storage" shows HuliCode's space usage on this device by category, with entry points to clean temporary data.
 
+If you install an older version whose supported database version is lower than your existing database, the app shows a friendly blocking page and keeps the original database untouched — nothing is deleted or rebuilt; reinstalling a newer version restores access to your data. The same blocking applies if the pre-upgrade backup or snapshot fails: data stays untouched and you can retry after fixing the cause.
+
 ## Overview
 
 The page top shows total app usage, a composition bar, and device free space. The bar's full width represents total app usage; colors match the dots beside categories below. A fixed "Clean selected" button with the selected data size sits at the page bottom, operable while scrolling the list.

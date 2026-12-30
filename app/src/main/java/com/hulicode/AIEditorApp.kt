@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Process
 import androidx.work.Configuration
 import androidx.hilt.work.HiltWorkerFactory
+import com.hulicode.core.db.DatabaseBlockedException
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.ui.ThumbnailCache
 import com.hulicode.core.util.AILogger
@@ -100,6 +101,19 @@ class AIEditorApp : Application(), Configuration.Provider {
         private const val KEY_PENDING_SCREEN = "pending_screen"
         private const val KEY_PENDING_MODE = "pending_mode"
         private const val KEY_PENDING_MEMORY = "pending_memory"
+        private const val KEY_PENDING_BLOCKED = "pending_blocked"
+
+        /** 因果链里找数据库友好阻断（降级/备份/快照失败），返回其说明文案。 */
+        internal fun blockedMessageOf(throwable: Throwable): String? {
+            var current: Throwable? = throwable
+            var depth = 0
+            while (current != null && depth < 8) {
+                if (current is DatabaseBlockedException) return current.message
+                current = current.cause
+                depth++
+            }
+            return null
+        }
 
         /**
          * 取走后台崩溃的待展示报告并组装错误页 Intent；无待展示报告返回 null。
@@ -115,11 +129,12 @@ class AIEditorApp : Application(), Configuration.Provider {
                 putExtra(CrashActivity.EXTRA_SCREEN, prefs.getString(KEY_PENDING_SCREEN, null))
                 putExtra(CrashActivity.EXTRA_WORKSPACE_MODE, prefs.getString(KEY_PENDING_MODE, null))
                 putExtra(CrashActivity.EXTRA_MEMORY, prefs.getString(KEY_PENDING_MEMORY, null))
+                putExtra(CrashActivity.EXTRA_BLOCKED_MESSAGE, prefs.getString(KEY_PENDING_BLOCKED, null))
             }
             prefs.edit()
                 .remove(KEY_PENDING_THREAD).remove(KEY_PENDING_STACK)
                 .remove(KEY_PENDING_SCREEN).remove(KEY_PENDING_MODE)
-                .remove(KEY_PENDING_MEMORY)
+                .remove(KEY_PENDING_MEMORY).remove(KEY_PENDING_BLOCKED)
                 .commit()
             return intent
         }
@@ -561,6 +576,7 @@ class AIEditorApp : Application(), Configuration.Provider {
                         .putString(KEY_PENDING_SCREEN, currentRoute)
                         .putString(KEY_PENDING_MODE, currentWorkspaceMode)
                         .putString(KEY_PENDING_MEMORY, memorySummary())
+                        .putString(KEY_PENDING_BLOCKED, blockedMessageOf(throwable))
                         .commit()
                 }
                 Process.killProcess(Process.myPid())
@@ -585,6 +601,7 @@ class AIEditorApp : Application(), Configuration.Provider {
                         putExtra(CrashActivity.EXTRA_SCREEN, currentRoute)
                         putExtra(CrashActivity.EXTRA_WORKSPACE_MODE, currentWorkspaceMode)
                         putExtra(CrashActivity.EXTRA_MEMORY, memorySummary())
+                        putExtra(CrashActivity.EXTRA_BLOCKED_MESSAGE, blockedMessageOf(throwable))
                     }
                 )
             } catch (t: Throwable) {

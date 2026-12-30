@@ -245,29 +245,40 @@ interface ChatSessionDao {
     ): Int
 
     /**
-     * SSH 实例身份收敛为持久 profile id 之前的旧会话救援：旧身份形如
-     * `builtin:remote-ssh:<profileId>\u0000host\u0000port\u0000账号\u0000远程路径`
-     * （未配置时为 `builtin:remote-ssh:unconfigured:<profileId>`），且工作区
-     * UUID 按实例 id 分开存，身份一变新工作区拿到全新 workspaceId。只按
-     * workspaceId 匹配的 [migrateBackendInstanceId] 因此迁不动这些会话，
-     * 列表只剩更新后新建的会话。这里按「同 profile 旧身份 + 同工作区路径」
-     * 匹配，同时改挂当前实例与当前 workspaceId；其他 profile 的会话
-     * （profileId 不同）不会被抢。旧身份里的 NUL 分隔符用 instr 定位，
-     * 避开 LIKE/length 对 NUL 的截断。
+     * SSH 旧会话救援候选：旧身份形如
+     * `builtin:remote-ssh:<profileId>\u0000host\u0000port\u0000账号\u0000远程路径`，
+     * 调用方按当前 profile 的 host/port/账号/远程路径四段构造期望旧身份
+     * 列表（[expectedOldInstanceIds]，含大小写/尾斜杠归一变体），这里只
+     * 精确匹配四段全一致的旧身份——同 profile 改过 host 的旧会话不匹配、
+     * 不救援，绝不按 profile 前缀误绑到新服务器。无四段的 unconfigured
+     * 旧身份无法校验，同样不自动救援（数据仍在库里）。
+     */
+    @Query(
+        "SELECT * FROM chat_sessions WHERE workspacePath = :workspacePath " +
+            "AND backendInstanceId IN (:expectedOldInstanceIds)"
+    )
+    suspend fun getLegacyProfileRescueCandidates(
+        workspacePath: String,
+        expectedOldInstanceIds: List<String>
+    ): List<ChatSessionEntity>
+
+    /**
+     * 把四段校验通过的旧会话改挂当前实例与当前 workspaceId。UPDATE
+     * 再次以期望旧身份为条件，候选查询与改挂之间身份被改动的行不会
+     * 被误绑。调用方必须先备份候选的原 backendInstanceId/workspaceId
+     * （可回滚记录），备份失败不得调用本方法。
      */
     @Query(
         "UPDATE chat_sessions SET backendInstanceId = :newInstanceId, workspaceId = :newWorkspaceId " +
             "WHERE workspacePath = :workspacePath " +
-            "AND backendInstanceId IS NOT NULL AND backendInstanceId != :newInstanceId " +
-            "AND ((substr(backendInstanceId, 1, length(:newInstanceId)) = :newInstanceId " +
-            "AND instr(backendInstanceId, char(0)) = length(:newInstanceId) + 1) " +
-            "OR backendInstanceId = :legacyUnconfiguredInstanceId)"
+            "AND backendInstanceId IN (:expectedOldInstanceIds) " +
+            "AND backendInstanceId != :newInstanceId"
     )
     suspend fun rescueLegacyProfileSessions(
         workspacePath: String,
         newWorkspaceId: String,
         newInstanceId: String,
-        legacyUnconfiguredInstanceId: String
+        expectedOldInstanceIds: List<String>
     ): Int
 
     /** 指定父会话的全部子会话（子代理），按最近更新降序。 */

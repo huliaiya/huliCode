@@ -87,15 +87,27 @@ interface ChatSessionRepository {
     ): Int = 0
 
     /**
-     * 救援 SSH 身份收敛前的旧会话：同 profile 旧身份、同工作区路径的会话
-     * 改挂当前实例与当前 workspaceId（工作区 UUID 随身份变化而换新，
-     * 只按 workspaceId 匹配迁不动）。默认不救援（测试替身），Room 实现覆写。
+     * SSH 旧会话救援候选：旧身份四段（host/port/账号/远程路径）与
+     * 当前 profile 一致的期望旧身份精确匹配才返回，供调用方救援前
+     * 备份原 backendInstanceId/workspaceId。默认无候选（测试替身）。
+     */
+    suspend fun legacyProfileRescueCandidates(
+        workspacePath: String,
+        expectedOldInstanceIds: List<String>
+    ): List<ChatSession> = emptyList()
+
+    /**
+     * 救援 SSH 身份收敛前的旧会话：仅旧身份四段校验通过（期望旧身份
+     * 精确匹配）、同工作区路径的会话改挂当前实例与当前 workspaceId
+     * （工作区 UUID 随身份变化而换新，只按 workspaceId 匹配迁不动）。
+     * 同 profile 改 host 的旧会话不匹配、不救援。调用方必须先备份
+     * 候选原身份。默认不救援（测试替身），Room 实现覆写。
      */
     suspend fun rescueLegacyProfileSessions(
         workspacePath: String,
         newWorkspaceId: String,
         newInstanceId: String,
-        legacyUnconfiguredInstanceId: String
+        expectedOldInstanceIds: List<String>
     ): Int = 0
 
     /** 同路径是否存在已绑定到其他 workspace/后端实例的会话，供 legacy 准入 fail-closed。 */

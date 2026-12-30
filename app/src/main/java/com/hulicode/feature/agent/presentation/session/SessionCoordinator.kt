@@ -36,8 +36,10 @@ import com.hulicode.feature.backup.domain.BackupManager
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
 import com.hulicode.feature.agent.data.repository.ModelReasoningEffortRepository
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
+import com.hulicode.feature.execution.domain.RemoteSshConnection
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -89,6 +91,7 @@ class SessionCoordinator @Inject constructor(
     private val agentRunManager: AgentRunManager,
     private val activeSessionStore: ActiveSessionStore,
     private val sessionRepoStore: SessionRepoStore,
+    private val remoteSshConnection: RemoteSshConnection,
     @param:ApplicationContext private val context: Context
 ) {
     /** 协调器需要聊天页承接的动作：切区后清搜索状态、跳到指定消息、离开或重置外部会话、清理已删会话的草稿。 */
@@ -459,7 +462,25 @@ class SessionCoordinator @Inject constructor(
         // 同路径多个工作区时按路径救援会串组，只救援路径唯一的工作区。
         val uniquePaths = visible.groupBy { it.path }
             .filterValues { it.size == 1 }.keys
-        val legacyUnconfigured = legacyUnconfiguredInstanceId(scope.instanceId)
+        val isSsh = legacyUnconfiguredInstanceId(scope.instanceId) != null
+        // 救援期望旧身份：当前 profile 四段（host/port/账号/远程路径）
+        // 构造的旧身份精确匹配才救援；同 profile 改过 host 的旧会话
+        // 四段不一致，不救援（数据仍在库里），绝不按 profile 前缀误绑。
+        // 当前 SSH 配置未就绪（未连接）时四段未知，本轮不救援且不标记
+        // 已迁移，配置就绪后下次进入工作区再试。
+        val expectedOldIds = if (isSsh) {
+            remoteSshConnection.config?.let { cfg ->
+                legacySshInstanceIdCandidates(
+                    instanceId = scope.instanceId,
+                    host = cfg.host,
+                    port = cfg.port,
+                    username = cfg.username,
+                    remoteRoot = cfg.remoteWorkspacePath
+                )
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
         for (workspace in visible) {
             val key = scope.instanceId + "\u0000" + workspace.id
             if (!migratedScopeKeys.add(key)) continue
@@ -472,25 +493,72 @@ class SessionCoordinator @Inject constructor(
                 )
                 // SSH 身份收敛为 profile id 后，工作区 UUID 按实例 id 分开存，
                 // 同一工作区换了新 workspaceId，上面按 workspaceId 匹配迁不动
-                // 旧会话（更新后列表只剩新会话）。再按同 profile 旧身份 +
-                // 同路径救援，改挂当前实例与当前 workspaceId。
-                if (legacyUnconfigured != null && workspace.path in uniquePaths) {
-                    moved += chatSessionRepository.rescueLegacyProfileSessions(
-                        workspacePath = workspace.path,
-                        newWorkspaceId = workspace.id,
-                        newInstanceId = scope.instanceId,
-                        legacyUnconfiguredInstanceId = legacyUnconfigured
-                    )
+                // 旧会话（更新后列表只剩新会话）。再按四段校验通过的旧身份 +
+                // 同路径救援，改挂当前实例与当前 workspaceId；救援前先把
+                // 候选原身份备份落盘（可回滚记录），备份失败不救援。
+                if (isSsh && workspace.path in uniquePaths) {
+                    if (expectedOldIds.isEmpty()) {
+                        migratedScopeKeys.remove(key)
+                    } else {
+                        val candidates = chatSessionRepository.legacyProfileRescueCandidates(
+                            workspacePath = workspace.path,
+                            expectedOldInstanceIds = expectedOldIds
+                        )
+                        if (candidates.isNotEmpty()) {
+                            check(writeSessionRescueBackup(candidates, workspace, scope.instanceId)) {
+                                "救援备份落盘失败，不改挂旧会话"
+                            }
+                            moved += chatSessionRepository.rescueLegacyProfileSessions(
+                                workspacePath = workspace.path,
+                                newWorkspaceId = workspace.id,
+                                newInstanceId = scope.instanceId,
+                                expectedOldInstanceIds = expectedOldIds
+                            )
+                        }
+                    }
                 }
                 moved
             }.onSuccess { moved ->
                 if (moved > 0) FileLogger.i(TAG, "迁移 $moved 个旧实例会话到当前后端实例，工作区 ${workspace.path}")
             }.onFailure {
                 migratedScopeKeys.remove(key)
+                if (it is CancellationException) throw it
                 FileLogger.w(TAG, "迁移旧实例会话失败，下次进入重试: ${it.message}")
             }
         }
     }
+
+    /**
+     * 救援前备份：把将被改挂会话的原 backendInstanceId/workspaceId
+     * 追加写入 filesDir/session-rescue-backup.jsonl 并 fsync，误绑时
+     * 可按记录回滚。写失败返回 false，调用方不得救援（fail-closed）。
+     */
+    private fun writeSessionRescueBackup(
+        candidates: List<ChatSession>,
+        workspace: Workspace,
+        newInstanceId: String
+    ): Boolean = runCatching {
+        val file = java.io.File(context.filesDir, "session-rescue-backup.jsonl")
+        java.io.FileOutputStream(file, true).use { out ->
+            candidates.forEach { session ->
+                val line = org.json.JSONObject()
+                    .put("sessionId", session.id)
+                    .put("workspacePath", workspace.path)
+                    .put("oldBackendInstanceId", session.workspaceRef?.backendInstanceId ?: org.json.JSONObject.NULL)
+                    .put("oldWorkspaceId", session.workspaceRef?.workspaceId ?: org.json.JSONObject.NULL)
+                    .put("newBackendInstanceId", newInstanceId)
+                    .put("newWorkspaceId", workspace.id)
+                    .put("rescuedAtMs", System.currentTimeMillis())
+                    .toString()
+                out.write((line + "\n").toByteArray(Charsets.UTF_8))
+            }
+            out.flush()
+            out.fd.sync()
+        }
+        true
+    }.onFailure {
+        FileLogger.w(TAG, "救援备份落盘失败，不改挂旧会话: ${it.message}")
+    }.getOrDefault(false)
 
     /** 订阅当前工作区：首屏按配置决定是立即落地还是等调用方配置后再落地。 */
     suspend fun observeCurrentWorkspace(host: Host) {
@@ -1005,6 +1073,40 @@ internal fun legacyUnconfiguredInstanceId(instanceId: String): String? {
     val profileId = instanceId.removePrefix(prefix)
     if (profileId.isBlank() || profileId.contains('\u0000')) return null
     return prefix + "unconfigured:" + profileId
+}
+
+/**
+ * 按当前 SSH profile 四段构造期望旧身份列表，供救援精确匹配：
+ * `builtin:remote-ssh:<profileId>\0<host>\0<port>\0<账号>\0<远程路径>`。
+ * host 大小写、远程路径尾斜杠做归一变体；账号大小写敏感原样。
+ * 任一段缺失/非法（空、含 NUL、端口越界）返回空表——四段校验不了
+ * 就不救援，绝不退化为按 profile 前缀匹配。
+ */
+internal fun legacySshInstanceIdCandidates(
+    instanceId: String,
+    host: String,
+    port: Int,
+    username: String,
+    remoteRoot: String
+): List<String> {
+    val prefix = "builtin:remote-ssh:"
+    if (!instanceId.startsWith(prefix)) return emptyList()
+    val profileId = instanceId.removePrefix(prefix)
+    if (profileId.isBlank() || profileId.contains('\u0000')) return emptyList()
+    val cleanHost = host.trim()
+    val cleanUser = username.trim()
+    val cleanRoot = remoteRoot.trim()
+    if (cleanHost.isEmpty() || cleanUser.isEmpty() || cleanRoot.isEmpty()) return emptyList()
+    if (port !in 1..65535) return emptyList()
+    if (listOf(cleanHost, cleanUser, cleanRoot).any { it.contains('\u0000') }) return emptyList()
+    val hosts = listOf(cleanHost, cleanHost.lowercase()).distinct()
+    val rootTrimmed = cleanRoot.trimEnd('/').ifBlank { "/" }
+    val roots = listOf(cleanRoot, rootTrimmed, "$rootTrimmed/").distinct()
+    return hosts.flatMap { h ->
+        roots.map { r ->
+            listOf(instanceId, h, port.toString(), cleanUser, r).joinToString("\u0000")
+        }
+    }.distinct()
 }
 
 /** 启动时落到哪个会话：待跟进 > 焦点抖动恢复 > 恢复上次选中 > 运行中的上次会话 > 按启动模式选最近/空会话，都没有则新建。 */

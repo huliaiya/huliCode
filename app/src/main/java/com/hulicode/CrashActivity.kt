@@ -82,6 +82,7 @@ class CrashActivity : ComponentActivity() {
         val screen = intent.getStringExtra(EXTRA_SCREEN)
         val mode = intent.getStringExtra(EXTRA_WORKSPACE_MODE)
         val memory = intent.getStringExtra(EXTRA_MEMORY)
+        val blockedMessage = intent.getStringExtra(EXTRA_BLOCKED_MESSAGE)
         val logDir = resolveLogDir()
         val appVersion = resolveAppVersion()
         val device = "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
@@ -96,6 +97,7 @@ class CrashActivity : ComponentActivity() {
                     screen = screen,
                     mode = mode,
                     memory = memory,
+                    blockedMessage = blockedMessage,
                     logDir = logDir,
                     appVersion = appVersion,
                     device = device,
@@ -188,6 +190,7 @@ class CrashActivity : ComponentActivity() {
         const val EXTRA_SCREEN = "screen"
         const val EXTRA_WORKSPACE_MODE = "workspace_mode"
         const val EXTRA_MEMORY = "memory"
+        const val EXTRA_BLOCKED_MESSAGE = "blocked_message"
     }
 }
 
@@ -199,6 +202,7 @@ private fun CrashScreen(
     screen: String?,
     mode: String?,
     memory: String?,
+    blockedMessage: String?,
     logDir: String,
     appVersion: String,
     device: String,
@@ -288,14 +292,26 @@ private fun CrashScreen(
                         Spacer(Modifier.width(Spacing.xs))
                         Text(stringResource(R.string.crash_copy), maxLines = 1)
                     }
+                    // 数据库友好阻断（降级/备份/快照失败）重启只会再次
+                    // 撞上同一阻断、形成崩溃页循环：只给退出，处理后
+                    // 由用户重新打开。
                     Button(
-                        onClick = onRestart,
+                        onClick = if (blockedMessage != null) onExit else onRestart,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Icon(FeatherIcons.RefreshCw, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            if (blockedMessage != null) FeatherIcons.X else FeatherIcons.RefreshCw,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(Modifier.width(Spacing.xs))
-                        Text(stringResource(R.string.crash_restart), maxLines = 1)
+                        Text(
+                            stringResource(
+                                if (blockedMessage != null) R.string.crash_exit else R.string.crash_restart
+                            ),
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -331,14 +347,21 @@ private fun CrashScreen(
                     Spacer(Modifier.width(Spacing.md))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(R.string.crash_banner_title),
+                            text = stringResource(
+                                if (blockedMessage != null) R.string.crash_blocked_title
+                                else R.string.crash_banner_title
+                            ),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(Spacing.xs))
                         Text(
-                            text = stringResource(R.string.crash_message),
+                            text = if (blockedMessage != null) {
+                                stringResource(R.string.crash_blocked_message) + "\n" + blockedMessage
+                            } else {
+                                stringResource(R.string.crash_message)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -72,6 +72,25 @@ internal fun compactionSummaryPreview(text: String, maxChars: Int = COMPACTION_S
     return text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ").take(maxChars)
 }
 
+/** 压缩结果的退避记账口径（纯判定，供单测）。 */
+internal enum class CompactionOutcome { SUCCESS, FAILURE }
+
+/**
+ * 模型摘要成功但本应落库却没落成（落库抛错、无持久化锚点、头部无可
+ * 标记行）时按失败记退避：历史原样留在库里，清退避会让下一轮对同一
+ * 历史重跑一遍模型摘要、重复计费。内存态会话（不落库）与已落库成功
+ * 才清退避；本地兜底恒按失败记。
+ */
+internal fun compactionOutcome(
+    usedLocalFallback: Boolean,
+    commitExpected: Boolean,
+    committed: Boolean
+): CompactionOutcome = when {
+    usedLocalFallback -> CompactionOutcome.FAILURE
+    commitExpected && !committed -> CompactionOutcome.FAILURE
+    else -> CompactionOutcome.SUCCESS
+}
+
 /**
  * 上下文压缩：目标是任何情况下都能压下去、切模型不卡死。
  *
@@ -614,11 +633,21 @@ class ContextCompactor @Inject constructor(
                     )
                 )
             }
-            // 结果记账：模型摘要成功清退避；本地兜底（不落库）记一次失败进入退避，
-            // 防止下一轮又重试模型摘要。已在冷却期时不重复记账，避免冷却被无限延长、
-            // 模型摘要永远等不到重试机会。
-            fun noteOutcome() {
-                if (usedLocalFallback) {
+            // 结果记账：模型摘要成功且已落库（或本就是内存态会话）才清退避；
+            // 本地兜底、以及模型摘要成功但落库失败/无锚点没落成时记一次
+            // 失败进入退避——历史原样留在库里，清退避会让下一轮对同一
+            // 历史重跑模型摘要、重复计费。已在冷却期时不重复记账，避免
+            // 冷却被无限延长、模型摘要永远等不到重试机会。
+            fun noteOutcome(committed: Boolean) {
+                val outcome = compactionOutcome(
+                    usedLocalFallback = usedLocalFallback,
+                    commitExpected = commitToHistory && sessionId != null,
+                    committed = committed
+                )
+                if (outcome == CompactionOutcome.FAILURE) {
+                    if (!usedLocalFallback) {
+                        FileLogger.i(TAG, "模型摘要未落库，按失败记退避防下一轮重复摘要计费")
+                    }
                     if (!coolingDown) backoff.recordFailure(sessionId, clock(), historyTokens, fixedTokens)
                 } else {
                     backoff.recordSuccess(sessionId)
@@ -648,7 +677,8 @@ class ContextCompactor @Inject constructor(
             if (!force && compactedTokens > inputBudget) {
                 FileLogger.i(TAG, "自动压缩仍超预算（$estimatedTotal → $compactedTokens），保留原历史")
                 if (!aggressive) return unchanged
-                noteOutcome()
+                // 内存态恢复结果未落库：按未落库记账，防下一轮同历史重跑摘要计费。
+                noteOutcome(committed = false)
                 emitCompleted()
                 return CompactionResult(compacted, compacted = true)
             }
@@ -691,7 +721,8 @@ class ContextCompactor @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    // 落库失败不整轮失败：内存态结果照样能让本轮请求发出去，下轮再重试落库。
+                    // 落库失败不整轮失败：内存态结果照样能让本轮请求发出去；
+                    // 记账按失败进退避（noteOutcome），冷却后才重试，避免每轮重复摘要计费。
                     FileLogger.w(TAG, "压缩落库失败，改走内存态结果: ${e.message ?: e.javaClass.simpleName}")
                 }
             }
@@ -704,7 +735,7 @@ class ContextCompactor @Inject constructor(
                 "上下文压缩完成：$estimatedTotal → $compactedTokens tokens" +
                     "（本地兜底=$usedLocalFallback，落库=$committed，保留段截断=$tailTransformed）"
             )
-            noteOutcome()
+            noteOutcome(committed)
             emitCompleted(committed)
             return CompactionResult(compacted, compacted = true, committed = committed)
         } catch (e: CancellationException) {

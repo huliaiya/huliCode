@@ -136,14 +136,24 @@ class RoomChatSessionRepository @Inject constructor(
         newInstanceId: String
     ): Int = dao.migrateBackendInstanceId(workspaceId, workspacePath, instancePrefix, newInstanceId)
 
+    override suspend fun legacyProfileRescueCandidates(
+        workspacePath: String,
+        expectedOldInstanceIds: List<String>
+    ): List<ChatSession> =
+        if (expectedOldInstanceIds.isEmpty()) emptyList()
+        else dao.getLegacyProfileRescueCandidates(workspacePath, expectedOldInstanceIds)
+            .toDomainList()
+
     override suspend fun rescueLegacyProfileSessions(
         workspacePath: String,
         newWorkspaceId: String,
         newInstanceId: String,
-        legacyUnconfiguredInstanceId: String
-    ): Int = dao.rescueLegacyProfileSessions(
-        workspacePath, newWorkspaceId, newInstanceId, legacyUnconfiguredInstanceId
-    )
+        expectedOldInstanceIds: List<String>
+    ): Int =
+        if (expectedOldInstanceIds.isEmpty()) 0
+        else dao.rescueLegacyProfileSessions(
+            workspacePath, newWorkspaceId, newInstanceId, expectedOldInstanceIds
+        )
 
     override suspend fun hasConflictingWorkspaceOnPath(
         path: String,

@@ -907,6 +907,7 @@
     <string name="chat_read_file_failed">Cannot read the selected file</string>
     <string name="chat_camera_file_failed">Cannot create camera file</string>
     <string name="chat_workspace_unavailable">Workspace unavailable</string>
+    <string name="chat_run_start_failed">Failed to start; queued/interjected messages are kept, please retry shortly</string>
     <string name="chat_interjection_queue_full">Interjection queue is full; this message could not be inserted into the current turn (saved to the conversation for the next turn)</string>
     <string name="chat_interjection_persist_failed">Could not save the interjection to conversation history; this turn will still read it, but it may be missing from history</string>
     <string name="chat_interjection_too_large">This interjection is too large to insert into the current turn (saved to the conversation for the next turn)</string>
@@ -2704,6 +2705,8 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="crash_screen_git">Git</string>
     <string name="crash_screen_unknown">Unknown</string>
     <string name="crash_banner_title">Application Error</string>
+    <string name="crash_blocked_title">Your data is preserved; the app cannot open yet</string>
+    <string name="crash_blocked_message">To protect your data, the app stopped before opening the database and did not delete or change anything. Follow the note below, then reopen the app.</string>
     <string name="crash_section_environment">Environment &amp; Runtime</string>
     <string name="crash_section_stack">Exception Stack Trace</string>
     <string name="crash_field_workspace_mode">Workspace Mode</string>

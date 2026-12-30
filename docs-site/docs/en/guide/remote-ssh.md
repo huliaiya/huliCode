@@ -32,6 +32,8 @@ Confirming the backend switch stops running AI tasks and closes terminal tabs. S
 
 When the AI switches the remote environment via tool, the approval shows the target host/port/user/workspace and execution re-checks them: if the configuration changed after approval (host/user/workspace mismatch), execution is refused and must be re-confirmed.
 
+Legacy SSH sessions are only auto-rescued into the current workspace when all four segments of the old identity (host/port/username/remote path) exactly match the current configuration, and the original assignment is backed up first; sessions from before a host change on the same profile are never mis-bound to the new server (their data stays in the database, just not auto-shown).
+
 After a successful switch:
 
 - The container name shows in theme color, tagged "SSH" in the list.

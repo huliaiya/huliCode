@@ -234,6 +234,17 @@ class MigrationTest {
                     "proxyHost = '127.0.0.1', proxyPort = 7890, " +
                     "proxyPassword = 'enc-proxy' WHERE id = 'paid-aiapi'"
             )
+            // 无 Key 边角行：同址选中 huli-free、带脚本/代理/鉴权头，
+            // 73/74/77 会清附带字段，靠边角快照 + 78 号恢复。
+            insertProvider(
+                this, "edge-no-key", "https://aiapi.huliaiya.icu", "", null,
+                customHeaders = "enc-edge-headers", model = "huli-free"
+            )
+            execSQL(
+                "UPDATE ai_providers SET scriptParams = 'enc-edge-script', proxyEnabled = 1, " +
+                    "proxyHost = '127.0.0.1', proxyPort = 7891, userAgent = 'edge-ua', " +
+                    "proxyPassword = 'enc-edge-proxy' WHERE id = 'edge-no-key'"
+            )
             // 仿冒主机 + 令牌：不动。
             insertProvider(
                 this, "lookalike", "https://gateway.huliaiya.icu.evil.com", "enc-token", null
@@ -244,7 +255,8 @@ class MigrationTest {
         val rescued = PaidProviderRescue.snapshotBeforeFrozenCleanup(
             context.getDatabasePath(dbName), currentVersion = 72
         )
-        assertEquals("应快照到 1 条 aiapi 付费供应商", 1, rescued)
+        assertEquals("应快照到 1 条 aiapi 付费供应商", 1, rescued.paidRows)
+        assertEquals("应快照到 1 条无 Key 边角行", 1, rescued.edgeRows)
 
         val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
             .addMigrations(*MigrationLoader.loadMigrations(context))
@@ -253,7 +265,7 @@ class MigrationTest {
         db.openHelper.writableDatabase.query(
             "SELECT id, name, apiKey, baseUrl, defaultModel, models, selectedModel, " +
                 "customHeaders, vendor_profile_id, maxConcurrentRequests, scriptParams, " +
-                "proxyEnabled, proxyHost, proxyPort, proxyPassword FROM ai_providers"
+                "proxyEnabled, proxyHost, proxyPort, proxyPassword, userAgent FROM ai_providers"
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 rows[cursor.getString(0)] = mapOf(
@@ -270,7 +282,8 @@ class MigrationTest {
                     "proxyEnabled" to cursor.getInt(11).toString(),
                     "proxyHost" to cursor.getString(12),
                     "proxyPort" to cursor.getInt(13).toString(),
-                    "proxyPassword" to cursor.getString(14)
+                    "proxyPassword" to cursor.getString(14),
+                    "userAgent" to cursor.getString(15)
                 )
             }
         }
@@ -304,6 +317,15 @@ class MigrationTest {
         assertEquals("7890", rows.getValue("paid-aiapi")["proxyPort"])
         assertEquals("enc-proxy", rows.getValue("paid-aiapi")["proxyPassword"])
         assertEquals(null, rows.getValue("paid-aiapi")["vendor"])
+        // 边角行附带字段由 78 号按快照恢复，档案保持原样（不转自定义/不钉扎）。
+        assertEquals("", rows.getValue("edge-no-key")["apiKey"])
+        assertEquals("enc-edge-script", rows.getValue("edge-no-key")["scriptParams"])
+        assertEquals("enc-edge-headers", rows.getValue("edge-no-key")["customHeaders"])
+        assertEquals("edge-ua", rows.getValue("edge-no-key")["userAgent"])
+        assertEquals("1", rows.getValue("edge-no-key")["proxyEnabled"])
+        assertEquals("7891", rows.getValue("edge-no-key")["proxyPort"])
+        assertEquals("enc-edge-proxy", rows.getValue("edge-no-key")["proxyPassword"])
+        assertEquals(null, rows.getValue("edge-no-key")["vendor"])
         assertEquals("old-model", rows.getValue("pinned-free")["defaultModel"])
         assertEquals("enc-token", rows.getValue("lookalike")["apiKey"])
         assertEquals(
@@ -329,7 +351,7 @@ class MigrationTest {
         val rescued = PaidProviderRescue.snapshotBeforeFrozenCleanup(
             context.getDatabasePath(dbName), currentVersion = 73
         )
-        assertEquals("73 起点应快照到重新填的付费供应商", 1, rescued)
+        assertEquals("73 起点应快照到重新填的付费供应商", 1, rescued.paidRows)
 
         val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
             .addMigrations(*MigrationLoader.loadMigrations(context))
@@ -366,7 +388,10 @@ class MigrationTest {
         val rescued = PaidProviderRescue.snapshotBeforeFrozenCleanup(
             context.getDatabasePath(dbName), currentVersion = 74
         )
-        assertEquals("74 起点误清已发生，不应快照", 0, rescued)
+        assertEquals(
+            "74 起点误清已发生，不应快照",
+            PaidProviderRescue.SnapshotOutcome.NOT_NEEDED, rescued.outcome
+        )
 
         val db = Room.databaseBuilder(context, AgentDatabase::class.java, dbName)
             .addMigrations(*MigrationLoader.loadMigrations(context))
@@ -382,5 +407,24 @@ class MigrationTest {
         db.close()
         assertEquals("", apiKey)
         assertTrue("76 号空操作后不应留快照表", !rescueTableLeft)
+    }
+
+    /** fail-closed 判定：快照失败/版本未知阻断迁移，已越过 73 不阻断。 */
+    @Test
+    fun paidRescueSnapshotFailureBlocksMigrationFailClosed() {
+        val failed = PaidProviderRescue.SnapshotResult(
+            PaidProviderRescue.SnapshotOutcome.FAILED
+        )
+        val ok = PaidProviderRescue.SnapshotResult(
+            PaidProviderRescue.SnapshotOutcome.SNAPSHOT_OK, paidRows = 1
+        )
+        assertTrue(PaidProviderRescue.shouldBlockMigration(72, failed))
+        assertTrue(PaidProviderRescue.shouldBlockMigration(73, failed))
+        // 版本读不出（=0）不能假设已越过误清窗口，同样阻断。
+        assertTrue(PaidProviderRescue.shouldBlockMigration(0, failed))
+        assertTrue(!PaidProviderRescue.shouldBlockMigration(72, ok))
+        // 已在 74+ 误清已发生、救不回，不阻断正常打开。
+        assertTrue(!PaidProviderRescue.shouldBlockMigration(74, failed))
+        assertTrue(!PaidProviderRescue.shouldBlockMigration(75, failed))
     }
 }

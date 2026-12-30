@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.presentation.run
 import com.hulicode.feature.agent.presentation.QueuedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RequestQueueTest {
@@ -64,5 +65,26 @@ class RequestQueueTest {
 
         queue.updateText("s", "a", "   ")
         assertEquals("hi", queue.find("s", "a")?.request)
+    }
+
+    @Test
+    fun concurrentAddNeverReportsAcceptedForDroppedRequest() {
+        // CAS 竞争下 accepted 必须与实际入队一致：此前 update lambda
+        // 内写外部变量会误报 accepted、静默丢请求。
+        val queue = RequestQueue()
+        val accepted = java.util.concurrent.atomic.AtomicInteger(0)
+        val threads = (1..16).map { t ->
+            Thread {
+                repeat(10) { i ->
+                    if (queue.add("s", request("r-$t-$i", "x"))) accepted.incrementAndGet()
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+        val queued = queue.requests.value["s"].orEmpty()
+        assertEquals(queued.size, accepted.get())
+        assertTrue(queued.size <= 32)
+        assertEquals(queued.size, queued.map { it.id }.distinct().size)
     }
 }

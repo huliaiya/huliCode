@@ -323,10 +323,17 @@ interface AgentMessageDao {
         val sessionIds = localFallbackSummarySessionIds(prefix)
         if (sessionIds.isEmpty()) return 0
         var reassigned = 0
-        while (true) {
+        // 改挂必须有界：兜底摘要互相 compactedBy 成环（A 吞 B、B 吞 A，
+        // 数据损坏/旧版 bug 可造成）时每轮都 moved>0，无上限 while(true)
+        // 会在冷启动死循环。正常链深远小于上限；到顶仍未收敛说明成环，
+        // 跳出后走下方 restoreCompactedByLocalFallback 把原文直接恢复
+        // 回放、再删兜底行，数据不丢且必然终止。
+        var rounds = 0
+        while (rounds < MAX_FALLBACK_REASSIGN_ROUNDS) {
             val moved = reassignCompactedBySwallowedLocalFallback(prefix)
             if (moved == 0) break
             reassigned += moved
+            rounds++
         }
         val restored = restoreCompactedByLocalFallback(prefix)
         deleteLocalFallbackSummaries(prefix)
@@ -616,5 +623,10 @@ interface AgentMessageDao {
         """
     )
     suspend fun sessionStorageUsage(limit: Int): List<SessionStorageUsage>
+
+    companion object {
+        /** 兜底摘要链式改挂的轮次上限，防 compactedBy 成环冷启动死循环。 */
+        const val MAX_FALLBACK_REASSIGN_ROUNDS = 128
+    }
 }
 

@@ -82,6 +82,7 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Named
 import javax.inject.Singleton
 
+import com.hulicode.core.db.DatabaseBlockedException
 import com.hulicode.core.db.DatabaseOpenGuard
 import com.hulicode.core.db.MigrationLoader
 import com.hulicode.core.db.PaidProviderRescue
@@ -166,8 +167,8 @@ object AgentModule {
                     // busy = 还有读者占着 WAL，未并入的事务只在 -wal 里；
                     // 此时分开拷贝主文件与 -wal 会得到不一致的备份对。
                     // 阻断本次迁移（原库未动），下次启动重试 checkpoint。
-                    throw IllegalStateException(
-                        "数据库升级前 wal_checkpoint 未完成（WAL 被占用），已阻断打开以免备份不一致（原库未动）"
+                    throw DatabaseBlockedException(
+                        "数据库升级前 wal_checkpoint 未完成（WAL 被占用），已阻断打开以免备份不一致（原库未动），请稍后重新打开应用重试"
                     )
                 }
             }
@@ -177,8 +178,8 @@ object AgentModule {
                     dbFile, currentVersion, AgentDatabase.SCHEMA_VERSION
                 )
             ) {
-                throw IllegalStateException(
-                    "数据库升级前备份失败，已阻断打开以免无备份迁移（原库未动）"
+                throw DatabaseBlockedException(
+                    "数据库升级前备份失败，已阻断打开以免无备份迁移（原库未动），请确认存储空间充足后重新打开应用重试"
                 )
             }
             if (currentVersion > AgentDatabase.SCHEMA_VERSION) {
@@ -188,15 +189,25 @@ object AgentModule {
                 // 用户看到的是会话全没了。备份已在上面完成，此处在打开
                 // 前阻断、原库一字不动，装回新版即可继续用原数据。
                 // 代价是旧版进不去（上抛），但绝不拿会话数据换能打开。
-                throw IllegalStateException(
+                throw DatabaseBlockedException(
                     "数据库版本 v$currentVersion 高于本版支持的 " +
                         "v${AgentDatabase.SCHEMA_VERSION}（降级安装），" +
-                        "已保留原库未做任何删除，请装回较新版本"
+                        "已保留原库未做任何删除，请装回较新版本后即可继续使用原数据"
                 )
             }
             // 已发布迁移 73/74 会误清 aiapi 付费条目的 Key（文件冻结不可改）：
-            // 备份完成后、Room 触发迁移前快照付费行，76 号迁移恢复。
-            PaidProviderRescue.snapshotBeforeFrozenCleanup(dbFile, currentVersion)
+            // 备份完成后、Room 触发迁移前快照付费行，76/78 号迁移恢复。
+            // fail-closed：快照失败或版本读不出（=0）时绝不放行迁移，
+            // 无快照跑 73/74 会清掉付费 Key；阻断打开、原库未动，
+            // 下次启动重试快照。已在 74+ 的设备误清已发生、救不回，
+            // 不阻断（shouldBlockMigration 已按版本判定）。
+            val rescue = PaidProviderRescue.snapshotBeforeFrozenCleanup(dbFile, currentVersion)
+            if (PaidProviderRescue.shouldBlockMigration(currentVersion, rescue)) {
+                throw DatabaseBlockedException(
+                    "升级前付费供应商快照失败，已阻断打开以免迁移误清付费 Key" +
+                        "（原库未动），请重新打开应用重试；反复失败请保留数据并反馈"
+                )
+            }
         }
         // 强制打开以在此处触发迁移。瞬时错误（磁盘满/锁/IO）绝不隔离重建：
         // 有限重试后上抛，原库完好保留，下次启动环境恢复即可自愈；只有确定性

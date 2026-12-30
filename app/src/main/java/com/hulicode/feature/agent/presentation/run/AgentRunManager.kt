@@ -626,11 +626,18 @@ class AgentRunManager @Inject constructor(
             // 停止/回滚后水位已越过这批 seq，restore 会自行过滤，不复活。
             onRejectedBeforeStart = { restoreInterjections(sessionId, items) }
             )
+        } catch (e: CancellationException) {
+            // 取消必须原样上抛（结构化并发），但已 claim 的插话先放回，
+            // 不能随取消被吞。
+            restoreInterjections(sessionId, items)
+            throw e
         } catch (e: Exception) {
             // 准入同步段抛错不能逃逸到投递/finally/invoke 接续里闪退；
-            // 已 claim 的插话原序放回，等下一次外部触发再补发。
+            // 已 claim 的插话原序放回，等下一次外部触发再补发，并把
+            // 失败显式报到会话状态，不静默滞留。
             FileLogger.w(TAG, "插话补发启动失败: sid=$sessionId", e)
             restoreInterjections(sessionId, items)
+            stream.setState(sessionId, AgentUIState.Error(context.getString(R.string.chat_run_start_failed)))
             return false
         }
         if (job == null) {
@@ -643,19 +650,35 @@ class AgentRunManager @Inject constructor(
     private fun processNextInQueue(sessionId: String): Boolean = synchronized(sessionJobs) {
         val next = requestQueue.head(sessionId) ?: return@synchronized false
         // 先准入再出队：会话仍被占用时请求留在队列里，由占用方结束时的 finally/finishCommand 继续消费。
-        executeAgentRequestStream(
-            request = next.request,
-            modelRequest = next.modelRequest,
-            currentFile = next.currentFile,
-            selectedCode = next.selectedCode,
-            projectRoot = next.projectRoot,
-            inputImages = next.inputImages,
-            inputAttachments = next.inputAttachments,
-            targetSessionId = sessionId,
-            isAutoTrigger = next.isAutoTrigger,
-            persistUserMessage = next.persistUserMessage,
-            loopGuard = next.loopGuard
-        ) ?: return@synchronized false
+        try {
+            executeAgentRequestStream(
+                request = next.request,
+                modelRequest = next.modelRequest,
+                currentFile = next.currentFile,
+                selectedCode = next.selectedCode,
+                projectRoot = next.projectRoot,
+                inputImages = next.inputImages,
+                inputAttachments = next.inputAttachments,
+                targetSessionId = sessionId,
+                isAutoTrigger = next.isAutoTrigger,
+                persistUserMessage = next.persistUserMessage,
+                loopGuard = next.loopGuard
+            ) ?: return@synchronized false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 启动后抛错（job 已登记/已启动）时请求已被消费：必须出队，
+            // 否则占用结束接续会把同一请求再启动一遍（队列重放、重复
+            // 计费）。启动前抛错则保留队首等下次触发，不静默丢；两种
+            // 情况都把失败报到会话状态，不静默滞留。
+            FileLogger.w(TAG, "排队请求启动失败: sid=$sessionId", e)
+            stream.setState(sessionId, AgentUIState.Error(context.getString(R.string.chat_run_start_failed)))
+            if (isSessionBusy(sessionId)) {
+                requestQueue.remove(sessionId, next.id)
+                return@synchronized true
+            }
+            return@synchronized false
+        }
         requestQueue.remove(sessionId, next.id)
         true
     }
@@ -672,8 +695,13 @@ class AgentRunManager @Inject constructor(
     private fun flushPendingWork(sessionId: String, includeInterjections: Boolean = true): Boolean {
         fun step(name: String, block: () -> Boolean): Boolean = try {
             block()
+        } catch (e: CancellationException) {
+            // 取消不是接续失败：原样上抛给协程调用方，不吞成 false
+            // 让上层误以为只是没接续上。
+            throw e
         } catch (e: Exception) {
             FileLogger.w(TAG, "接续 $name 失败: sid=$sessionId", e)
+            stream.setState(sessionId, AgentUIState.Error(context.getString(R.string.chat_run_start_failed)))
             false
         }
         return (includeInterjections && step("interjections") { flushPendingInterjections(sessionId) }) ||
@@ -695,8 +723,20 @@ class AgentRunManager @Inject constructor(
     private fun tryStartPendingCompaction(sessionId: String): Boolean {
         if (sessionId !in pendingCompactionSessions) return false
         if (isSessionBusy(sessionId)) return false
-        pendingCompactionSessions.remove(sessionId)
-        compactSession(sessionId)
+        // 先启动成功再摘标记：启动同步抛错时标记保留，下次占用结束
+        // 接续重试，不静默丢失待压缩请求；失败同时报到会话状态。
+        val launched = try {
+            compactSession(sessionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w(TAG, "启动待压缩失败，保留标记待重试: sid=$sessionId", e)
+            stream.setState(sessionId, AgentUIState.Error(context.getString(R.string.chat_run_start_failed)))
+            return false
+        }
+        // compactSession 忙时已转待压缩标记（返回 false），标记保留；
+        // 已启动异步解析才摘标记，解析失败会在其 catch 里重新标记。
+        if (launched) pendingCompactionSessions.remove(sessionId)
         return true
     }
 
@@ -864,38 +904,53 @@ class AgentRunManager @Inject constructor(
         }
     }
 
-    /** /compress：手动压缩当前会话上下文；忙时排队等占用结束后执行，不静默丢弃；结束后续跑队列。 */
-    fun compactSession(sessionId: String) {
+    /**
+     * /compress：手动压缩当前会话上下文；忙时排队等占用结束后执行，不静默丢弃；
+     * 结束后续跑队列。返回是否已启动异步解析（false = 已转待压缩标记）。
+     */
+    fun compactSession(sessionId: String): Boolean {
         if (isSessionBusy(sessionId)) {
             markPendingCompaction(sessionId)
-            return
+            return false
         }
         scope.launch {
-            val runContext = runContextResolver.resolve(sessionId)
-            if (runContext == null) {
-                rejectRun(sessionId)
-                return@launch
-            }
-            val job = scope.launch(
-                context = BackendExecutionContext.bind(runContext.backend, runContext.workspace),
-                start = CoroutineStart.LAZY
-            ) {
-                var cancelled = false
-                try {
-                    compactionRunner.run(sessionId)
-                } catch (e: CancellationException) {
-                    cancelled = true
-                    throw e
-                } finally {
-                    finishCommand(sessionId, cancelled, followUp = null, owner = requireNotNull(coroutineContext[Job]))
+            try {
+                val runContext = runContextResolver.resolve(sessionId)
+                if (runContext == null) {
+                    rejectRun(sessionId)
+                    return@launch
                 }
-            }
-            if (!startCommand(sessionId, job)) {
-                // 解析上下文期间会话被占用：转待压缩，占用结束时由 flushPendingWork 拉起；
-                // 占用恰已结束时 markPendingCompaction 立即接续，不滞留。
-                markPendingCompaction(sessionId)
+                val job = scope.launch(
+                    context = BackendExecutionContext.bind(runContext.backend, runContext.workspace),
+                    start = CoroutineStart.LAZY
+                ) {
+                    var cancelled = false
+                    try {
+                        compactionRunner.run(sessionId)
+                    } catch (e: CancellationException) {
+                        cancelled = true
+                        throw e
+                    } finally {
+                        finishCommand(sessionId, cancelled, followUp = null, owner = requireNotNull(coroutineContext[Job]))
+                    }
+                }
+                if (!startCommand(sessionId, job)) {
+                    // 解析上下文期间会话被占用：转待压缩，占用结束时由 flushPendingWork 拉起；
+                    // 占用恰已结束时 markPendingCompaction 立即接续，不滞留。
+                    markPendingCompaction(sessionId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 启动段抛错（上下文解析等）不能逃逸 launch 闪退，也不能
+                // 静默丢掉压缩请求：报到会话状态并转待压缩标记，下次
+                // 占用结束接续重试（空闲时标记滞留到下轮结束，不空转）。
+                FileLogger.w(TAG, "压缩启动失败，转待压缩待重试: sid=$sessionId", e)
+                stream.setState(sessionId, AgentUIState.Error(context.getString(R.string.chat_run_start_failed)))
+                pendingCompactionSessions.add(sessionId)
             }
         }
+        return true
     }
 
     /** /usage：输出今日与累计调用次数、token 用量与预估费用。 */
@@ -1077,7 +1132,7 @@ class AgentRunManager @Inject constructor(
             FileLogger.w(TAG, "停止结算失败: sid=$sessionId", e)
           } finally {
             runCatching { processNextInQueue(sessionId) }
-                .onFailure { FileLogger.w(TAG, "停止结算接续队列失败: sid=$sessionId", it) }
+                .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "停止结算接续队列失败: sid=$sessionId", it) }
           }
         }
         synchronized(sessionJobs) {
@@ -1655,13 +1710,13 @@ class AgentRunManager @Inject constructor(
                     false
                 } else {
                     runCatching { flushPendingInterjections(sessionId) }
-                        .onFailure { FileLogger.w(TAG, "收尾补发插话失败: sid=$sessionId", it) }
+                        .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "收尾补发插话失败: sid=$sessionId", it) }
                         .getOrDefault(false)
                 }
                 if (!interjectionFlushed) {
                     if (notificationSeqs.isEmpty() || agentNotificationCenter.peek(sessionId).none { it.seq in notificationSeqs }) {
                         runCatching { flushPendingNotifications(sessionId) }
-                            .onFailure { FileLogger.w(TAG, "收尾补发通知失败: sid=$sessionId", it) }
+                            .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "收尾补发通知失败: sid=$sessionId", it) }
                     }
                     if (turnSucceeded) {
                         runCatching { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
@@ -1676,11 +1731,11 @@ class AgentRunManager @Inject constructor(
                         }
                     }
                     val compactionStarted = runCatching { tryStartPendingCompaction(sessionId) }
-                        .onFailure { FileLogger.w(TAG, "收尾启动待压缩失败: sid=$sessionId", it) }
+                        .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "收尾启动待压缩失败: sid=$sessionId", it) }
                         .getOrDefault(false)
                     if (!compactionStarted) {
                         runCatching { processNextInQueue(sessionId) }
-                            .onFailure { FileLogger.w(TAG, "收尾消费队列失败: sid=$sessionId", it) }
+                            .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "收尾消费队列失败: sid=$sessionId", it) }
                     }
                 }
             }
@@ -1731,8 +1786,14 @@ class AgentRunManager @Inject constructor(
                             includeInterjections = !rejectedBeforeStart.get()
                         )
                     }
+                } catch (e: CancellationException) {
+                    // 完成回调不在协程里、无可取消的当前 job，重抛只会
+                    // 变未捕获异常闪退；记录并保留队列/插话原状，等下次
+                    // 外部触发接续。协程内的取消已在各接续入口原样上抛。
+                    FileLogger.w(TAG, "运行完成回调被取消: sid=$sessionId", e)
                 } catch (e: Exception) {
                     FileLogger.w(TAG, "运行完成回调失败: sid=$sessionId", e)
+                    stream.setState(sessionId, AgentUIState.Error(context.getString(R.string.chat_run_start_failed)))
                 } finally {
                     runKeepalive.release()
                 }

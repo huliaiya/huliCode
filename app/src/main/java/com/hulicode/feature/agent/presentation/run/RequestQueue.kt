@@ -26,18 +26,17 @@ internal class RequestQueue {
      * 此前无界：插件/桥接高频注入可把队列（含图片 base64）撑爆内存。
      */
     fun add(sessionId: String, request: QueuedRequest): Boolean {
-        var accepted = false
-        _requests.update { all ->
+        // CAS 循环原子判定：不能在 StateFlow.update 的 lambda 里写外部
+        // accepted 变量——CAS 竞争时 lambda 会以新值重试，先前一轮写入的
+        // true 不会回滚，超限被拒也误报 accepted，请求静默丢失。
+        // 这里只有 compareAndSet 真正成功才返回 true，被拒当场返回 false。
+        while (true) {
+            val all = _requests.value
             val queue = all[sessionId] ?: emptyList()
             val chars = queue.sumOf { requestChars(it) } + requestChars(request)
-            if (queue.size >= MAX_PER_SESSION || chars > MAX_TOTAL_CHARS) {
-                all
-            } else {
-                accepted = true
-                all + (sessionId to (queue + request))
-            }
+            if (queue.size >= MAX_PER_SESSION || chars > MAX_TOTAL_CHARS) return false
+            if (_requests.compareAndSet(all, all + (sessionId to (queue + request)))) return true
         }
-        return accepted
     }
 
     private fun requestChars(request: QueuedRequest): Long =

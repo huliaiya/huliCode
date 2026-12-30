@@ -50,4 +50,26 @@ class CompactionBackoffTest {
         assertEquals(0, backoff.recordFailure(null, nowMs = 0, historyTokens = 1_000, fixedTokens = 1_000))
         assertFalse(backoff.isCoolingDown(null, nowMs = 0, historyTokens = 1_000, fixedTokens = 1_000))
     }
+
+    @Test
+    fun modelSuccessWithoutCommitRecordsFailureOutcome() {
+        // 落库失败/无锚点：成功不清退避，防下一轮同历史重跑摘要计费。
+        assertEquals(
+            CompactionOutcome.FAILURE,
+            compactionOutcome(usedLocalFallback = false, commitExpected = true, committed = false)
+        )
+        assertEquals(
+            CompactionOutcome.SUCCESS,
+            compactionOutcome(usedLocalFallback = false, commitExpected = true, committed = true)
+        )
+        // 内存态会话不落库是预期，不记失败。
+        assertEquals(
+            CompactionOutcome.SUCCESS,
+            compactionOutcome(usedLocalFallback = false, commitExpected = false, committed = false)
+        )
+        assertEquals(
+            CompactionOutcome.FAILURE,
+            compactionOutcome(usedLocalFallback = true, commitExpected = false, committed = false)
+        )
+    }
 }
