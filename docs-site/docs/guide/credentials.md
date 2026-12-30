@@ -4,7 +4,7 @@
 
 ## Git 平台凭据
 
-- 按平台分组添加：GitHub、Gitee、GitLab、GitCode、Bitbucket、Coding、自建 Gitea/Forgejo 与通用（任意域名）。GitHub/GitLab 一键设备码授权、Gitee 一键授权码授权（代换走自有域名与 workers.dev 双入口轮换重试，网络抖动自动换入口；换到令牌后验证遇网络不通也会先保存为未验证，不用重走授权），其他平台给官方「创建令牌」入口与步骤；手动令牌保留。
+- 按平台分组添加：GitHub、Gitee、GitLab、GitCode、Bitbucket、Coding、自建 Gitea/Forgejo 与通用（任意域名）。GitHub/GitLab 一键设备码授权、Gitee 一键授权码授权（代换走自有域名与 workers.dev 双入口轮换重试，且代理与直连两条路由交替尝试：全局代理连不上代换域名/Gitee 时自动换直连，不再把重试全耗在同一条死路上；GitLab 设备码申请、令牌刷新与取用户名同理交替；换到令牌后验证遇网络不通也会先保存为未验证，不用重走授权），其他平台给官方「创建令牌」入口与步骤；手动令牌保留。
 - GitHub 一键授权是 GitHub App（hulicode-app）设备码流：令牌权限 = App 细粒度权限 ∩ 安装时选中的仓库。浏览器打开时设备码已预填，确认即可；授权后软件立刻体检安装（没装/只选部分仓库/缺写权限会当场引导补齐），安装建议选 **All repositories**；App 权限需开 Contents、Workflows、Repository creation（最小权限，旧 Administration 也可）Read and write，改完权限要在安装设置里接受。维护者配置见[部署板块](/deploy/github-auth)。AI 拿不到令牌明文，建仓走内置 `githubRepo` 工具在宿主侧完成，`git push` 凭据自动注入；建仓/push 报 403/404 多半是没装 App、仓库不在安装范围或权限没开，让 AI 先用 `githubRepo` 的 status 查看。
 - 支持生成新 SSH 密钥对或导入已有私钥；保存前「测试连接」校验令牌有效性、权限与网络，区分令牌错误、权限不足、网络不通。
 - 同一平台可存多账号；克隆/推送按远程地址匹配平台与账号，多个匹配时让你选，不串用其他平台令牌。令牌只显示末尾掩码、加密保存，不进日志/截图/明文导出。

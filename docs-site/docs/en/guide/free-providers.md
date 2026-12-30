@@ -12,6 +12,8 @@ Up to **1000 calls per day, subject to server-side rate limiting** (the server m
 
 The free entry defaults to a concurrency of 2, with excess requests queued; when the gateway rate-limits, the app will suggest waiting or using your own key.
 
+The server proxy enforces anti-abuse rate limits (counting only keyless free generation requests; paid requests with your own key are not counted): 20 per minute and 1000 per day per IP (Asia/Shanghai), plus a global cap of 20000 per day, returning 429 when exceeded; `max_tokens` is clamped to 640k, each request generates a single completion, and tool count and request-body size are capped too. Counts are stored precisely in D1, so people sharing one egress IP share that IP quota — wait and retry, or use your own key.
+
 ## Dual channel on the same gateway (SVIP and other paid keys)
 
 Entering a paid API key (e.g. SVIP) on the same gateway address (`aiapi.huliaiya.icu`) switches that entry to the **paid channel** with more models:
