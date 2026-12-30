@@ -452,16 +452,33 @@ class SessionCoordinator @Inject constructor(
         val prefix = builtinInstancePrefix(scope.instanceId) ?: return
         val visible = workspaceRepository.workspaces.value
             .filter { it.ref.backendInstanceId == scope.instanceId }
+        // 同路径多个工作区时按路径救援会串组，只救援路径唯一的工作区。
+        val uniquePaths = visible.groupBy { it.path }
+            .filterValues { it.size == 1 }.keys
+        val legacyUnconfigured = legacyUnconfiguredInstanceId(scope.instanceId)
         for (workspace in visible) {
             val key = scope.instanceId + "\u0000" + workspace.id
             if (!migratedScopeKeys.add(key)) continue
             runCatching {
-                chatSessionRepository.migrateBackendInstanceId(
+                var moved = chatSessionRepository.migrateBackendInstanceId(
                     workspaceId = workspace.id,
                     workspacePath = workspace.path,
                     instancePrefix = prefix,
                     newInstanceId = scope.instanceId
                 )
+                // SSH 身份收敛为 profile id 后，工作区 UUID 按实例 id 分开存，
+                // 同一工作区换了新 workspaceId，上面按 workspaceId 匹配迁不动
+                // 旧会话（更新后列表只剩新会话）。再按同 profile 旧身份 +
+                // 同路径救援，改挂当前实例与当前 workspaceId。
+                if (legacyUnconfigured != null && workspace.path in uniquePaths) {
+                    moved += chatSessionRepository.rescueLegacyProfileSessions(
+                        workspacePath = workspace.path,
+                        newWorkspaceId = workspace.id,
+                        newInstanceId = scope.instanceId,
+                        legacyUnconfiguredInstanceId = legacyUnconfigured
+                    )
+                }
+                moved
             }.onSuccess { moved ->
                 if (moved > 0) FileLogger.i(TAG, "迁移 $moved 个旧实例会话到当前后端实例，工作区 ${workspace.path}")
             }.onFailure {
@@ -958,6 +975,18 @@ internal fun builtinInstancePrefix(instanceId: String): String? = when {
     instanceId.startsWith("builtin:remote-ssh:") -> "builtin:remote-ssh:"
     instanceId.startsWith("builtin:local-proot:") -> "builtin:local-proot:"
     else -> null
+}
+
+/**
+ * SSH 身份收敛前「未配置」旧身份（`builtin:remote-ssh:unconfigured:<profileId>`），
+ * 供旧会话救援匹配；非 SSH 实例或 profileId 为空返回 null，不救援。
+ */
+internal fun legacyUnconfiguredInstanceId(instanceId: String): String? {
+    val prefix = "builtin:remote-ssh:"
+    if (!instanceId.startsWith(prefix)) return null
+    val profileId = instanceId.removePrefix(prefix)
+    if (profileId.isBlank() || profileId.contains('\u0000')) return null
+    return prefix + "unconfigured:" + profileId
 }
 
 /** 启动时落到哪个会话：待跟进 > 焦点抖动恢复 > 恢复上次选中 > 运行中的上次会话 > 按启动模式选最近/空会话，都没有则新建。 */

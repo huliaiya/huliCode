@@ -244,6 +244,32 @@ interface ChatSessionDao {
         newInstanceId: String
     ): Int
 
+    /**
+     * SSH 实例身份收敛为持久 profile id 之前的旧会话救援：旧身份形如
+     * `builtin:remote-ssh:<profileId>\u0000host\u0000port\u0000账号\u0000远程路径`
+     * （未配置时为 `builtin:remote-ssh:unconfigured:<profileId>`），且工作区
+     * UUID 按实例 id 分开存，身份一变新工作区拿到全新 workspaceId。只按
+     * workspaceId 匹配的 [migrateBackendInstanceId] 因此迁不动这些会话，
+     * 列表只剩更新后新建的会话。这里按「同 profile 旧身份 + 同工作区路径」
+     * 匹配，同时改挂当前实例与当前 workspaceId；其他 profile 的会话
+     * （profileId 不同）不会被抢。旧身份里的 NUL 分隔符用 instr 定位，
+     * 避开 LIKE/length 对 NUL 的截断。
+     */
+    @Query(
+        "UPDATE chat_sessions SET backendInstanceId = :newInstanceId, workspaceId = :newWorkspaceId " +
+            "WHERE workspacePath = :workspacePath " +
+            "AND backendInstanceId IS NOT NULL AND backendInstanceId != :newInstanceId " +
+            "AND ((substr(backendInstanceId, 1, length(:newInstanceId)) = :newInstanceId " +
+            "AND instr(backendInstanceId, char(0)) = length(:newInstanceId) + 1) " +
+            "OR backendInstanceId = :legacyUnconfiguredInstanceId)"
+    )
+    suspend fun rescueLegacyProfileSessions(
+        workspacePath: String,
+        newWorkspaceId: String,
+        newInstanceId: String,
+        legacyUnconfiguredInstanceId: String
+    ): Int
+
     /** 指定父会话的全部子会话（子代理），按最近更新降序。 */
     @Query("SELECT * FROM chat_sessions WHERE parentId = :parentId ORDER BY updatedAt DESC")
     fun getSubSessionsByParent(parentId: String): Flow<List<ChatSessionEntity>>

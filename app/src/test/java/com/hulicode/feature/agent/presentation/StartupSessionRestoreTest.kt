@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.presentation
 
 import com.hulicode.feature.agent.presentation.session.builtinInstancePrefix
+import com.hulicode.feature.agent.presentation.session.legacyUnconfiguredInstanceId
 import com.hulicode.feature.agent.presentation.session.resolveStartupSessionId
 import com.hulicode.feature.settings.domain.model.StartupSessionMode
 import org.junit.Assert.assertEquals
@@ -146,5 +147,16 @@ class StartupSessionRestoreTest {
         assertEquals("builtin:local-proot:", builtinInstancePrefix("builtin:local-proot:profile-1"))
         assertNull(builtinInstancePrefix("plugin:backend:instance"))
         assertNull(builtinInstancePrefix(""))
+    }
+
+    @Test
+    fun legacyUnconfiguredInstanceIdOnlyForSshProfile() {
+        assertEquals(
+            "builtin:remote-ssh:unconfigured:profile-1",
+            legacyUnconfiguredInstanceId("builtin:remote-ssh:profile-1")
+        )
+        assertNull(legacyUnconfiguredInstanceId("builtin:local-proot:profile-1"))
+        assertNull(legacyUnconfiguredInstanceId("builtin:remote-ssh:"))
+        assertNull(legacyUnconfiguredInstanceId("plugin:backend:instance"))
     }
 }

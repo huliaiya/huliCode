@@ -86,6 +86,18 @@ interface ChatSessionRepository {
         newInstanceId: String
     ): Int = 0
 
+    /**
+     * 救援 SSH 身份收敛前的旧会话：同 profile 旧身份、同工作区路径的会话
+     * 改挂当前实例与当前 workspaceId（工作区 UUID 随身份变化而换新，
+     * 只按 workspaceId 匹配迁不动）。默认不救援（测试替身），Room 实现覆写。
+     */
+    suspend fun rescueLegacyProfileSessions(
+        workspacePath: String,
+        newWorkspaceId: String,
+        newInstanceId: String,
+        legacyUnconfiguredInstanceId: String
+    ): Int = 0
+
     /** 同路径是否存在已绑定到其他 workspace/后端实例的会话，供 legacy 准入 fail-closed。 */
     suspend fun hasConflictingWorkspaceOnPath(path: String, instanceId: String, id: String): Boolean
 
