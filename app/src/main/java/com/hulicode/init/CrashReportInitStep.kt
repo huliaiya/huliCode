@@ -154,10 +154,11 @@ class CrashReportInitStep(
         val dir = FileLogger.logDirectory()?.let { File(it, "crash-traces").apply { mkdirs() } }
         val rawPath = dir?.let { d ->
             // 带毫秒时间戳，同秒两次崩溃不互相覆盖。
-            File(d, "tombstone-$stamp-$timestamp.pb").also { f ->
-                runCatching { f.writeBytes(bytes) }
-                    .onFailure { FileLogger.w(AIEditorApp.TAG, "落盘原始 tombstone 失败", it) }
-            }.absolutePath
+            // 写失败不返回路径，避免报告里指向不存在的文件。
+            val target = File(d, "tombstone-$stamp-$timestamp.pb")
+            runCatching { target.writeBytes(bytes) }
+                .onFailure { FileLogger.w(AIEditorApp.TAG, "落盘原始 tombstone 失败", it) }
+                .getOrNull()?.let { target.absolutePath }
         }
         pruneCrashTraces(dir)
         val body = TombstoneParser.parse(bytes)
@@ -172,7 +173,7 @@ class CrashReportInitStep(
         if (dir == null) return
         runCatching {
             val files = dir.listFiles { f -> f.isFile && f.name.startsWith("tombstone-") }
-                ?.sortedByDescending { it.lastModified() }
+                ?.sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
                 ?: return
             if (files.size <= MAX_CRASH_TRACE_FILES) return
             files.drop(MAX_CRASH_TRACE_FILES).forEach { it.delete() }

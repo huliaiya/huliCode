@@ -184,9 +184,9 @@ internal fun AiLogsViewport(
             contentPadding = PaddingValues(start = Spacing.sm, end = Spacing.sm, top = Spacing.sm, bottom = 76.dp),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
-            items(blocks.reversed(), key = { it.seq }) { block ->
-                val expanded = block.seq in expandedSeqs
-                val detail = state.aiBlockDetails[block.seq]
+            items(blocks.reversed(), key = { it.id }) { block ->
+                val expanded = block.id in expandedSeqs
+                val detail = state.aiBlockDetails[block.id]
                 AiLogBlockCard(
                     block = block,
                     detail = detail,
@@ -194,15 +194,15 @@ internal fun AiLogsViewport(
                     expanded = expanded,
                     onToggleExpand = {
                         val next = !expanded
-                        expandedSeqs = if (next) expandedSeqs + block.seq else expandedSeqs - block.seq
+                        expandedSeqs = if (next) expandedSeqs + block.id else expandedSeqs - block.id
                         if (next && detail == null) {
-                            onLoadDetail(block.seq)
+                            onLoadDetail(block.id)
                         }
                     },
                     onCopy = { copyText(it) },
                     onOpenDetail = {
-                        if (detail == null) onLoadDetail(block.seq)
-                        detailSeq = block.seq
+                        if (detail == null) onLoadDetail(block.id)
+                        detailSeq = block.id
                     }
                 )
             }

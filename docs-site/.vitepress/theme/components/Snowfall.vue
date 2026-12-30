@@ -3,6 +3,14 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 const STORAGE_KEY = 'hulicode-docs-snowfall'
 const enabled = ref(true)
+const isEnglish = ref(false)
+const toggleLabel = ref('关闭雪花特效')
+function refreshToggleLabel() {
+  isEnglish.value = document.documentElement.lang?.toLowerCase().startsWith('en') ?? false
+  toggleLabel.value = isEnglish.value
+    ? (enabled.value ? 'Turn off snowfall effect' : 'Turn on snowfall effect')
+    : (enabled.value ? '关闭雪花特效' : '开启雪花特效')
+}
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 
 interface Flake {
@@ -38,7 +46,13 @@ let observer: MutationObserver | null = null
 
 function flakeCount() {
   const base = Math.round(width / 22)
-  return width < 640 ? Math.min(36, Math.max(18, base)) : Math.min(72, Math.max(34, base))
+  let count = width < 640 ? Math.min(36, Math.max(18, base)) : Math.min(72, Math.max(34, base))
+  // 省流量/低核设备减半雪花数，降低每帧描边开销。
+  const nav = navigator as Navigator & { connection?: { saveData?: boolean } }
+  if (nav.connection?.saveData || (navigator.hardwareConcurrency || 8) <= 4) {
+    count = Math.max(10, Math.round(count / 2))
+  }
+  return count
 }
 
 function makeFlake(randomY: boolean): Flake {
@@ -114,6 +128,13 @@ function frame(time: number) {
   rafId = requestAnimationFrame(frame)
 }
 
+let resizeTimer = 0
+function onResize() {
+  // resize 防抖：拖窗口时不每帧重建画布与雪花数组。
+  window.clearTimeout(resizeTimer)
+  resizeTimer = window.setTimeout(resize, 150)
+}
+
 function start() {
   cancelAnimationFrame(rafId)
   lastTime = performance.now()
@@ -139,6 +160,7 @@ function toggle() {
 }
 
 watch(enabled, (on) => {
+  refreshToggleLabel()
   if (on) {
     resize()
     start()
@@ -156,12 +178,13 @@ onMounted(() => {
   else if (stored !== 'on' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     enabled.value = false
   }
+  refreshToggleLabel()
   dark = document.documentElement.classList.contains('dark')
   observer = new MutationObserver(() => {
     dark = document.documentElement.classList.contains('dark')
   })
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-  window.addEventListener('resize', resize)
+  window.addEventListener('resize', onResize)
   document.addEventListener('visibilitychange', onVisibility)
   resize()
   if (enabled.value) start()
@@ -170,7 +193,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   stop()
   observer?.disconnect()
-  window.removeEventListener('resize', resize)
+  window.removeEventListener('resize', onResize)
+  window.clearTimeout(resizeTimer)
   document.removeEventListener('visibilitychange', onVisibility)
 })
 </script>
@@ -182,8 +206,8 @@ onBeforeUnmount(() => {
     class="snowfall-toggle"
     :class="{ 'is-off': !enabled }"
     :aria-pressed="enabled"
-    :aria-label="enabled ? '关闭雪花特效' : '开启雪花特效'"
-    :title="enabled ? '关闭雪花特效' : '开启雪花特效'"
+    :aria-label="toggleLabel"
+    :title="toggleLabel"
     @click="toggle"
   >
     <!-- Lucide Icons snowflake -->

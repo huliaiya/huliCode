@@ -322,7 +322,7 @@ internal fun AppearanceSettingsSection(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            // 背景不透明度口径：0% 完全透明、100% 最浓（实际 alpha 上限 20%）。
+                            // 背景不透明度口径：百分比即实际不透明度，0% 完全透明、100% 背景图完全显示。
                             text = "${backgroundSliderPercent.toInt()}%",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,

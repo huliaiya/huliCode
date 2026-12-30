@@ -114,7 +114,7 @@ internal fun LogViewerSection(
     val copyPayload = remember(state.source, filteredEntries, filteredAiBlocks, state.aiBlockDetails, query) {
         when (state.source) {
             LogSourceTab.AI -> filteredAiBlocks.joinToString("\n\n") { block ->
-                state.aiBlockDetails[block.seq]?.rawText
+                state.aiBlockDetails[block.id]?.rawText
                     ?: "#${block.seq} [${block.providerModel}] ${block.requestTime} ${block.methodUrl}"
             }
             LogSourceTab.APP, LogSourceTab.CRASH, LogSourceTab.JANK -> {
