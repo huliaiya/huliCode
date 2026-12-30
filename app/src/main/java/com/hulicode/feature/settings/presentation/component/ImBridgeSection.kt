@@ -53,6 +53,7 @@ import com.hulicode.core.ui.SettingsGroup
 import com.hulicode.core.ui.SettingsGroupHeader
 import com.hulicode.core.ui.SettingsRow
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
+import com.hulicode.core.ui.SecureOverlayWindowEffect
 import com.hulicode.core.ui.dialogTextFieldColors
 import com.hulicode.feature.imbridge.domain.AccountStatus
 import com.hulicode.feature.imbridge.domain.AccountView
@@ -60,6 +61,7 @@ import com.hulicode.feature.imbridge.domain.AllowList
 import com.hulicode.feature.imbridge.domain.ChannelAccount
 import com.hulicode.feature.imbridge.domain.ChannelKind
 import com.hulicode.feature.imbridge.domain.ImBridgeSnapshot
+import com.hulicode.feature.imbridge.domain.PendingQrConfirmation
 import com.hulicode.feature.imbridge.domain.ReplyMode
 import com.hulicode.feature.imbridge.domain.SessionChoice
 import com.hulicode.feature.settings.presentation.ImBridgeViewModel
@@ -434,6 +436,103 @@ internal fun ImBridgeSection() {
             onDismiss = { qrAccountId = null }
         )
     }
+    // 扫码拿到凭据后必须机主确认才生效；确认框独立于扫码框，
+    // 关掉扫码框也不会绕过确认，未确认凭据过期自动丢弃。
+    snapshot.pendingQrConfirmation?.let { pending ->
+        QrConfirmDialog(
+            pending = pending,
+            onConfirm = { viewModel.confirmQrLogin(pending.accountId) },
+            onReject = { viewModel.rejectQrLogin(pending.accountId) }
+        )
+    }
+}
+
+@Composable
+private fun qrPlatformLabel(kind: ChannelKind): String = stringResource(
+    when (kind) {
+        ChannelKind.QQ -> R.string.im_bridge_kind_qq
+        ChannelKind.WEIXIN -> R.string.im_bridge_kind_weixin
+        ChannelKind.WECOMBOT -> R.string.im_bridge_kind_wecombots
+        ChannelKind.FEISHU -> R.string.im_bridge_kind_feishu
+        else -> R.string.im_bridge_accounts_title
+    }
+)
+
+/**
+ * 扫码授权机主确认：显示平台、账号名、机器人 ID 与创建者 open_id
+ * （均脱敏）、是否覆盖已有凭据、是否加入白名单并启用。
+ * 确认前凭据不保存/不覆盖/不加白/不启用；取消丢弃新凭据。
+ * 凭据相关弹层接禁止截屏保护。
+ */
+@Composable
+private fun QrConfirmDialog(
+    pending: PendingQrConfirmation,
+    onConfirm: () -> Unit,
+    onReject: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onReject,
+        title = { Text(stringResource(R.string.im_bridge_qr_confirm_title)) },
+        text = {
+            SecureOverlayWindowEffect()
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Text(
+                    text = stringResource(
+                        R.string.im_bridge_qr_confirm_platform,
+                        qrPlatformLabel(pending.kind),
+                        pending.accountLabel
+                    ),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = stringResource(R.string.im_bridge_qr_confirm_bot_id, pending.botIdMasked),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (pending.ownerIdMasked.isNotBlank()) {
+                    Text(
+                        text = stringResource(
+                            R.string.im_bridge_qr_confirm_owner_id,
+                            pending.ownerIdMasked
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                if (pending.willOverwrite) {
+                    Text(
+                        text = stringResource(R.string.im_bridge_qr_confirm_overwrite),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        when {
+                            pending.willAllowList -> R.string.im_bridge_qr_confirm_allowlist
+                            pending.kind == ChannelKind.WEIXIN ->
+                                R.string.im_bridge_qr_confirm_weixin_owner
+                            else -> R.string.im_bridge_qr_confirm_enable_only
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = stringResource(R.string.im_bridge_qr_confirm_cancel_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text(stringResource(R.string.im_bridge_qr_confirm_action))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onReject) {
+                Text(stringResource(R.string.im_bridge_cancel))
+            }
+        }
+    )
 }
 
 @Composable

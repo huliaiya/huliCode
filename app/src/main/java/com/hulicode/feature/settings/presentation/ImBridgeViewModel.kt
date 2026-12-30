@@ -59,6 +59,12 @@ class ImBridgeViewModel @Inject constructor(
 
     fun cancelLogin(accountId: String) = manager.cancelLogin(accountId)
 
+    /** 机主确认扫码凭据后才保存/覆盖/加白名单/启用。 */
+    fun confirmQrLogin(accountId: String) = action { manager.confirmQrLogin(accountId) }
+
+    /** 机主取消扫码确认：丢弃新凭据，旧配置不动。 */
+    fun rejectQrLogin(accountId: String) = action { manager.rejectQrLogin(accountId) }
+
     fun logoutAccount(accountId: String) = action { manager.logoutAccount(accountId) }
 
     fun saveQqCredential(accountId: String, appId: String, appSecret: String) =

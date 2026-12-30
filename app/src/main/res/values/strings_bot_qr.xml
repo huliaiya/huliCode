@@ -2,5 +2,15 @@
 <resources>
     <string name="im_bridge_wecombots_create_qr">扫码创建企业微信机器人</string>
     <string name="im_bridge_feishu_create_qr">扫码创建飞书机器人</string>
-    <string name="im_bridge_bot_create_qr_hint">扫码确认后自动保存凭据，不用手填</string>
+    <string name="im_bridge_bot_create_qr_hint">扫码后需在本机确认，确认后才保存凭据</string>
+    <string name="im_bridge_qr_confirm_title">确认扫码授权</string>
+    <string name="im_bridge_qr_confirm_platform">平台：%1$s（账号「%2$s」）</string>
+    <string name="im_bridge_qr_confirm_bot_id">机器人/应用 ID：%1$s</string>
+    <string name="im_bridge_qr_confirm_owner_id">扫码创建者 open_id：%1$s</string>
+    <string name="im_bridge_qr_confirm_overwrite">该账号已有凭据，确认将覆盖现有凭据，旧机器人将失效。</string>
+    <string name="im_bridge_qr_confirm_allowlist">确认后将保存凭据、把创建者加入发送者白名单（所有者），并启用该账号开始连接。</string>
+    <string name="im_bridge_qr_confirm_weixin_owner">确认后将保存凭据、把扫码人设为该账号所有者，并启用该账号开始连接。</string>
+    <string name="im_bridge_qr_confirm_enable_only">确认后将保存凭据并启用该账号开始连接。该平台扫码不返回创建者，白名单需另行填写。</string>
+    <string name="im_bridge_qr_confirm_cancel_hint">如果不是你本人扫码，请点取消：新凭据会被丢弃，现有配置不会改动。未确认的凭据 5 分钟后自动过期丢弃。</string>
+    <string name="im_bridge_qr_confirm_action">确认保存并启用</string>
 </resources>

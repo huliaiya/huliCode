@@ -43,8 +43,89 @@ data class IncomingMessage(
 data class AllowList(
     val allowAll: Boolean = false,
     val qqUsers: List<String> = emptyList(),
-    val channelUsers: Map<String, List<String>> = emptyMap()
+    val channelUsers: Map<String, List<String>> = emptyMap(),
+    /**
+     * 扫码确认时加入白名单的来源记录（机主在确认弹窗点确认才写入）。
+     * 撤销（退出登录/删除账号）只清掉该账号这条记录对应的白名单条目；
+     * 同一 ID 若还被其他机器人扫码记录引用、或扫码前已是手动白名单条目
+     * （[QrAllowGrant.wasManualEntry]），条目保留，不误删手动/共用条目。
+     * 旧版本扫码加入、无来源记录的条目无法与手动条目区分，按手动条目
+     * 保留（机主可在白名单里手动删除）。
+     */
+    val qrGrants: List<QrAllowGrant> = emptyList()
 )
+
+/** 一次扫码确认加入白名单的来源：哪个账号、哪个通道、哪个创建者 ID。 */
+@Serializable
+data class QrAllowGrant(
+    val accountId: String,
+    /** [ChannelKind] 名。 */
+    val kind: String,
+    val userId: String,
+    /** 扫码确认前该 ID 已在白名单里且无扫码来源记录，即手动条目，撤销时保留。 */
+    val wasManualEntry: Boolean = false
+)
+
+/** 该通道白名单里是否已有 [userId]（QQ 查 qqUsers，其余查 channelUsers）。 */
+fun AllowList.containsUser(kind: ChannelKind, userId: String): Boolean =
+    if (kind == ChannelKind.QQ) userId in qqUsers
+    else userId in channelUsers[kind.name].orEmpty()
+
+/**
+ * 机主确认扫码后把创建者加入白名单并记来源。同一账号重复扫码只留一条
+ * 记录；wasManualEntry 只在「条目已存在且没有任何扫码记录引用它」时为真，
+ * 这样先手动添加再扫码的条目撤销时保留，而两个机器人扫码共用的条目
+ * 在最后一个机器人撤销时才清掉（引用计数）。
+ */
+fun AllowList.withQrGrant(accountId: String, kind: ChannelKind, userId: String): AllowList {
+    val clean = userId.trim()
+    if (clean.isEmpty()) return this
+    val referencedByQr = qrGrants.any { it.kind == kind.name && it.userId == clean }
+    val wasManual = containsUser(kind, clean) && !referencedByQr
+    val grant = QrAllowGrant(accountId, kind.name, clean, wasManual)
+    val grants = qrGrants.filterNot { it.accountId == accountId } + grant
+    return if (kind == ChannelKind.QQ) {
+        copy(qqUsers = (qqUsers + clean).distinct(), qrGrants = grants)
+    } else {
+        val existing = channelUsers[kind.name].orEmpty()
+        copy(
+            channelUsers = channelUsers + (kind.name to (existing + clean).distinct()),
+            qrGrants = grants
+        )
+    }
+}
+
+/**
+ * 撤销某账号（退出登录/删除/凭证失效）时清掉它扫码加入的白名单条目。
+ * 条目仍被其他账号的扫码记录引用、或扫码前就是手动条目时保留条目，
+ * 只删本账号的来源记录。
+ */
+fun AllowList.withoutQrGrantsForAccount(accountId: String): AllowList {
+    val mine = qrGrants.filter { it.accountId == accountId }
+    if (mine.isEmpty()) return this
+    var result = copy(qrGrants = qrGrants.filterNot { it.accountId == accountId })
+    for (grant in mine) {
+        val kind = ChannelKind.entries.firstOrNull { it.name == grant.kind } ?: continue
+        val stillReferenced = result.qrGrants.any {
+            it.kind == grant.kind && it.userId == grant.userId
+        }
+        if (stillReferenced || grant.wasManualEntry) continue
+        result = if (kind == ChannelKind.QQ) {
+            result.copy(qqUsers = result.qqUsers.filterNot { it == grant.userId })
+        } else {
+            val remaining = result.channelUsers[kind.name].orEmpty()
+                .filterNot { it == grant.userId }
+            result.copy(
+                channelUsers = if (remaining.isEmpty()) {
+                    result.channelUsers - kind.name
+                } else {
+                    result.channelUsers + (kind.name to remaining)
+                }
+            )
+        }
+    }
+    return result
+}
 
 /**
  * 桥接发送者策略：全通道默认拒绝，只有所有者（账号 ownerId 或白名单显式 ID）
@@ -263,6 +344,26 @@ data class AccountView(
     val botQr: QrFlowState = QrFlowState()
 )
 
+/**
+ * 扫码已拿到凭据、等待机主确认的脱敏摘要（凭据本身只在管理器内存里，
+ * 不进快照/不落盘）。机主确认前不保存、不覆盖、不加白名单、不启用；
+ * 取消或过期直接丢弃新凭据，旧配置不动。
+ */
+data class PendingQrConfirmation(
+    val accountId: String,
+    val kind: ChannelKind,
+    /** 账号名称（机主自己起的名字，非平台返回）。 */
+    val accountLabel: String,
+    /** 机器人/应用 ID 脱敏形态，如 cli_***9f2。 */
+    val botIdMasked: String,
+    /** 扫码创建者 open_id 脱敏形态；平台不返回创建者时为空。 */
+    val ownerIdMasked: String = "",
+    /** 该账号已有凭据，确认将覆盖现有凭据。 */
+    val willOverwrite: Boolean = false,
+    /** 确认后创建者将加入发送者白名单（QQ/飞书）；微信为设为该账号所有者。 */
+    val willAllowList: Boolean = false
+)
+
 data class ImBridgeSnapshot(
     val status: String = "idle",
     val error: String = "",
@@ -270,7 +371,9 @@ data class ImBridgeSnapshot(
     val allowList: AllowList = AllowList(),
     val replyMode: ReplyModeConfig = ReplyModeConfig(),
     val typingHint: Boolean = false,
-    val pendingApprovals: Int = 0
+    val pendingApprovals: Int = 0,
+    /** 待机主确认的扫码凭据摘要；无待确认时为 null。 */
+    val pendingQrConfirmation: PendingQrConfirmation? = null
 )
 
 data class SessionChoice(val id: String, val title: String, val occupiedBy: String = "")
@@ -421,7 +524,21 @@ fun BridgeConfig.sanitized(): BridgeConfig {
             channelUsers = allowList.channelUsers
                 .filterKeys { key -> ChannelKind.entries.any { it.name == key } }
                 .mapValues { (_, ids) -> ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
-                .filterValues { it.isNotEmpty() }
+                .filterValues { it.isNotEmpty() },
+            // 来源记录只保留仍对应现存账号/通道/条目的，账号已删的孤儿记录
+            // 不留（条目本身按手动条目保留，不因记录清理被删）。
+            qrGrants = allowList.qrGrants
+                .map { it.copy(userId = it.userId.trim()) }
+                .filter { grant ->
+                    grant.userId.isNotEmpty() &&
+                        normalizedAccounts.any { it.id == grant.accountId } &&
+                        ChannelKind.entries.any { it.name == grant.kind } &&
+                        allowList.containsUser(
+                            ChannelKind.entries.first { it.name == grant.kind },
+                            grant.userId
+                        )
+                }
+                .distinctBy { it.accountId }
         )
     )
 }

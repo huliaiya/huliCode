@@ -80,10 +80,14 @@ import com.hulicode.feature.imbridge.domain.ImBridgeSnapshot
 import com.hulicode.feature.imbridge.domain.IncomingMessage
 import com.hulicode.feature.imbridge.domain.MAX_ACCOUNTS_PER_KIND
 import com.hulicode.feature.imbridge.domain.PeerBinding
+import com.hulicode.feature.imbridge.domain.PendingQrConfirmation
 import com.hulicode.feature.imbridge.domain.QrFlowState
 import com.hulicode.feature.imbridge.domain.ReplyMode
 import com.hulicode.feature.imbridge.domain.ReplyModeConfig
 import com.hulicode.feature.imbridge.domain.SessionChoice
+import com.hulicode.feature.imbridge.domain.WeixinCredential
+import com.hulicode.feature.imbridge.domain.withQrGrant
+import com.hulicode.feature.imbridge.domain.withoutQrGrantsForAccount
 import com.hulicode.feature.imbridge.domain.makePeerId
 import com.hulicode.feature.imbridge.domain.normalizeIdList
 import com.hulicode.feature.imbridge.domain.parsePeerId
@@ -164,6 +168,25 @@ class ImBridgeManager @Inject constructor(
     private val qqBinds = ConcurrentHashMap<String, QrFlowState>()
     private val botQrLogins = ConcurrentHashMap<String, QrFlowState>()
     private val loginJobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * 扫码拿到、等待机主确认的凭据（仅内存，不落盘、不进日志）。
+     * 机主在确认弹窗点确认前不保存/不覆盖/不加白名单/不启用；
+     * 取消、过期、退出登录、删除、禁用或重新扫码都会丢弃。
+     */
+    private val pendingQrCredentials = ConcurrentHashMap<String, PendingQrCredential>()
+
+    private data class PendingQrCredential(
+        val accountId: String,
+        val kind: ChannelKind,
+        val botId: String,
+        val secret: String,
+        val ownerId: String,
+        val weixinCredential: WeixinCredential?,
+        /** 确认弹窗已向机主明示「将覆盖已有凭据」。 */
+        val overwriteShown: Boolean,
+        val receivedAtMs: Long
+    )
     /** 每账号入站处理并发计数：平台洪泛/重复回调时有界丢弃，不无界堆协程吃内存。 */
     private val inboundInFlight = ConcurrentHashMap<String, AtomicInteger>()
     private val replyLocks = ConcurrentHashMap<String, Mutex>()
@@ -298,10 +321,179 @@ class ImBridgeManager @Inject constructor(
             allowList = config.allowList,
             replyMode = config.replyMode,
             typingHint = config.typingHint,
-            pendingApprovals = pending
+            pendingApprovals = pending,
+            pendingQrConfirmation = pendingQrView()
         )
         // 内容未变不重发：通道状态回调再频繁也不能靠新对象高频触发全 UI 重组。
         if (_snapshot.value != next) _snapshot.value = next
+    }
+
+    /** 脱敏 ID：只露首尾各 3 位，确认弹窗与快照都不出现完整 open_id/AppID。 */
+    private fun maskId(id: String): String {
+        val clean = id.trim()
+        if (clean.isEmpty()) return ""
+        if (clean.length <= 6) return "***"
+        return clean.take(3) + "***" + clean.takeLast(3)
+    }
+
+    private fun qrFlowStore(kind: ChannelKind): ConcurrentHashMap<String, QrFlowState> =
+        when (kind) {
+            ChannelKind.QQ -> qqBinds
+            ChannelKind.WECOMBOT, ChannelKind.FEISHU -> botQrLogins
+            else -> weixinLogins
+        }
+
+    /** 最早一份未过期的待确认扫码凭据的脱敏摘要；过期凭据顺手丢弃。 */
+    private fun pendingQrView(): PendingQrConfirmation? {
+        val now = System.currentTimeMillis()
+        pendingQrCredentials.entries.removeIf { now - it.value.receivedAtMs > PENDING_QR_TTL_MS }
+        val pending = pendingQrCredentials.values.minByOrNull { it.receivedAtMs } ?: return null
+        val account = config.accounts.firstOrNull { it.id == pending.accountId } ?: return null
+        return PendingQrConfirmation(
+            accountId = pending.accountId,
+            kind = pending.kind,
+            accountLabel = account.label,
+            botIdMasked = maskId(pending.botId),
+            ownerIdMasked = maskId(pending.ownerId),
+            willOverwrite = pending.overwriteShown,
+            willAllowList = pending.ownerId.isNotBlank() &&
+                (pending.kind == ChannelKind.QQ || pending.kind == ChannelKind.FEISHU)
+        )
+    }
+
+    /** 该账号当前是否已有同平台凭据（确认将覆盖）。 */
+    private suspend fun hasExistingCredential(account: ChannelAccount): Boolean =
+        when (account.kind) {
+            ChannelKind.QQ ->
+                account.externalId.isNotBlank() || store.loadQqSecret(account.id).isNotBlank()
+            ChannelKind.WEIXIN ->
+                account.externalId.isNotBlank() || store.loadWeixinCredential(account.id) != null
+            ChannelKind.WECOMBOT ->
+                store.loadWecomBot(account.id).let { it.first.isNotBlank() || it.second.isNotBlank() }
+            ChannelKind.FEISHU ->
+                store.loadFeishu(account.id).let { it.first.isNotBlank() || it.second.isNotBlank() }
+            else -> false
+        }
+
+    /**
+     * 扫码拿到凭据后只暂存内存并等机主确认，绝不直接保存/覆盖/加白/
+     * 启用/启动。谁扫的码不重要，机主在弹窗里核对平台、机器人 ID 与
+     * 创建者（均脱敏）后点确认才生效；取消则丢弃，旧配置不动。
+     */
+    private suspend fun stagePendingQrCredential(
+        account: ChannelAccount,
+        botId: String,
+        secret: String,
+        ownerId: String,
+        weixinCredential: WeixinCredential? = null
+    ) {
+        // 扫码期间账号被删除/禁用后凭据才回来：直接丢弃，不挂确认弹窗。
+        val current = config.accounts.firstOrNull { it.id == account.id }
+        if (current == null || current.kind != account.kind) return
+        pendingQrCredentials[account.id] = PendingQrCredential(
+            accountId = account.id,
+            kind = account.kind,
+            botId = botId,
+            secret = secret,
+            ownerId = ownerId,
+            weixinCredential = weixinCredential,
+            overwriteShown = hasExistingCredential(account),
+            receivedAtMs = System.currentTimeMillis()
+        )
+        updateFlow(
+            qrFlowStore(account.kind), account.id,
+            QrFlowState(active = false, phase = "awaiting_confirmation", message = "扫码成功，等待机主确认后才保存并启用")
+        )
+        publish()
+    }
+
+    /** 机主确认扫码凭据：此刻才保存/覆盖、加白名单（记来源）、启用并连接。 */
+    suspend fun confirmQrLogin(accountId: String): Pair<Boolean, String> {
+        val pending = pendingQrCredentials[accountId]
+            ?: return false to "没有待确认的扫码凭据，可能已过期或已取消，请重新扫码"
+        if (System.currentTimeMillis() - pending.receivedAtMs > PENDING_QR_TTL_MS) {
+            pendingQrCredentials.remove(accountId)
+            publish()
+            restartOldAccountIfEnabled(accountId)
+            return false to "扫码确认已过期，新凭据已丢弃，请重新扫码"
+        }
+        val account = config.accounts.firstOrNull { it.id == accountId }
+        if (account == null || account.kind != pending.kind) {
+            pendingQrCredentials.remove(accountId)
+            publish()
+            return false to "账号已变更，新凭据已丢弃，请重新扫码"
+        }
+        // 暂存期间机主手填了凭据：覆盖提示没向机主明示过，先刷新弹窗再确认一次。
+        if (!pending.overwriteShown && hasExistingCredential(account)) {
+            pendingQrCredentials[accountId] = pending.copy(overwriteShown = true)
+            publish()
+            return false to "该账号已有凭据，确认将覆盖现有凭据，请核对后再次确认"
+        }
+        pendingQrCredentials.remove(accountId)
+        when (pending.kind) {
+            ChannelKind.QQ -> store.saveQqSecret(accountId, pending.secret)
+            ChannelKind.WEIXIN -> pending.weixinCredential?.let {
+                store.saveWeixinCredential(accountId, it)
+            }
+            ChannelKind.WECOMBOT -> store.saveWecomBot(accountId, pending.botId, pending.secret)
+            ChannelKind.FEISHU -> store.saveFeishu(accountId, pending.botId, pending.secret)
+            else -> Unit
+        }
+        config = store.updateConfig { current ->
+            // 先清掉本账号上一次扫码的白名单来源（换创建者时旧创建者
+            // 不再留白名单，手动/共用条目保留），再记本次来源。
+            var allowList = current.allowList.withoutQrGrantsForAccount(accountId)
+            if (pending.ownerId.isNotBlank() &&
+                (pending.kind == ChannelKind.QQ || pending.kind == ChannelKind.FEISHU)
+            ) {
+                allowList = allowList.withQrGrant(accountId, pending.kind, pending.ownerId)
+            }
+            current.copy(
+                accounts = current.accounts.map {
+                    if (it.id == accountId) {
+                        it.copy(
+                            enabled = true,
+                            externalId = pending.botId,
+                            ownerId = pending.ownerId.ifBlank { it.ownerId }
+                        )
+                    } else {
+                        it
+                    }
+                },
+                allowList = allowList
+            )
+        }
+        refreshRuntimeFlags(accountId)
+        updateFlow(
+            qrFlowStore(pending.kind), accountId,
+            QrFlowState(active = false, phase = "confirmed", message = "已确认，正在连接")
+        )
+        publish()
+        val fresh = config.accounts.firstOrNull { it.id == accountId }
+        if (fresh != null) startAccount(fresh)
+        return true to "扫码凭据已确认，正在连接"
+    }
+
+    /** 机主取消扫码确认：丢弃新凭据，旧凭据/白名单/启用状态一律不动。 */
+    suspend fun rejectQrLogin(accountId: String): Pair<Boolean, String> {
+        val pending = pendingQrCredentials.remove(accountId)
+            ?: return false to "没有待确认的扫码凭据"
+        updateFlow(
+            qrFlowStore(pending.kind), accountId,
+            QrFlowState(active = false, phase = "rejected", message = "已取消，新凭据已丢弃，旧配置未改动")
+        )
+        publish()
+        restartOldAccountIfEnabled(accountId)
+        return true to "已取消扫码授权，新凭据已丢弃"
+    }
+
+    /**
+     * 扫码开始时旧通道被停掉等新凭据；机主取消/确认过期后，若旧账号
+     * 本来启用着，把旧凭据的连接恢复起来，取消不等于断开旧机器人。
+     */
+    private suspend fun restartOldAccountIfEnabled(accountId: String) {
+        val account = config.accounts.firstOrNull { it.id == accountId } ?: return
+        if (account.enabled) startAccount(account)
     }
 
     // ── 账号管理 ──────────────────────────────────────────────────────────
@@ -394,7 +586,11 @@ class ImBridgeManager @Inject constructor(
         store.clearWhatsApp(accountId)
         store.removeBindingsByAccount(accountId)
         config = store.updateConfig { current ->
-            current.copy(accounts = current.accounts.filter { it.id != accountId })
+            current.copy(
+                accounts = current.accounts.filter { it.id != accountId },
+                // 删除机器人同时清掉它扫码加入的白名单条目（手动/共用条目保留）。
+                allowList = current.allowList.withoutQrGrantsForAccount(accountId)
+            )
         }
         runtimes.remove(accountId)
         publish()
@@ -493,9 +689,14 @@ class ImBridgeManager @Inject constructor(
             ChannelKind.QQ -> store.saveQqSecret(accountId, "")
         }
         config = store.updateConfig { current ->
-            current.copy(accounts = current.accounts.map {
-                if (it.id == accountId) it.copy(enabled = false, externalId = "", ownerId = "", botName = "") else it
-            })
+            current.copy(
+                accounts = current.accounts.map {
+                    if (it.id == accountId) it.copy(enabled = false, externalId = "", ownerId = "", botName = "") else it
+                },
+                // 退出登录清掉该机器人扫码加入的白名单条目（手动/共用条目保留），
+                // 被撤销的创建者不能永久留白名单。
+                allowList = current.allowList.withoutQrGrantsForAccount(accountId)
+            )
         }
         refreshRuntimeFlags(accountId)
         updateRuntime(accountId) { it.copy(status = AccountStatus.IDLE, error = "", connected = false, running = false) }
@@ -933,10 +1134,14 @@ class ImBridgeManager @Inject constructor(
 
     private suspend fun onWeixinCredentialExpired(accountId: String) {
         store.clearWeixinCredential(accountId)
+        pendingQrCredentials.remove(accountId)
         config = store.updateConfig { current ->
-            current.copy(accounts = current.accounts.map {
-                if (it.id == accountId) it.copy(enabled = false, externalId = "", ownerId = "") else it
-            })
+            current.copy(
+                accounts = current.accounts.map {
+                    if (it.id == accountId) it.copy(enabled = false, externalId = "", ownerId = "") else it
+                },
+                allowList = current.allowList.withoutQrGrantsForAccount(accountId)
+            )
         }
         stopAccount(accountId)
         refreshRuntimeFlags(accountId)
@@ -976,6 +1181,8 @@ class ImBridgeManager @Inject constructor(
         }
         val existing = flowStore[accountId]
         if (existing?.active == true) return true to "二维码已就绪，请扫码"
+        // 重新扫码作废上一份未确认凭据，避免旧凭据还挂在确认弹窗里。
+        pendingQrCredentials.remove(accountId)
         loginJobs.remove(accountId)?.cancel()
         stopAccount(accountId)
         updateFlow(flowStore, accountId, QrFlowState(active = true, phase = "starting", message = "正在申请二维码"))
@@ -989,22 +1196,12 @@ class ImBridgeManager @Inject constructor(
                         updateFlow(qqBinds, accountId, QrFlowState(active = true, qrcode = qr, phase = phase, message = msg))
                     })
                     if (credential != null) {
-                        store.saveQqSecret(accountId, credential.appSecret)
-                        config = store.updateConfig { current ->
-                            val users = credential.userOpenId?.let {
-                                normalizeIdList((current.allowList.qqUsers + it).joinToString(","))
-                            } ?: current.allowList.qqUsers
-                            current.copy(
-                                accounts = current.accounts.map {
-                                    if (it.id == accountId) it.copy(enabled = true, externalId = credential.appId) else it
-                                },
-                                allowList = current.allowList.copy(qqUsers = users)
-                            )
-                        }
-                        refreshRuntimeFlags(accountId)
-                        updateFlow(qqBinds, accountId, QrFlowState(active = false, phase = "confirmed", message = "绑定成功，正在连接"))
-                        val fresh = config.accounts.firstOrNull { it.id == accountId }
-                        if (fresh != null) startAccount(fresh)
+                        stagePendingQrCredential(
+                            account = account,
+                            botId = credential.appId,
+                            secret = credential.appSecret,
+                            ownerId = credential.userOpenId.orEmpty()
+                        )
                     }
                 } else if (account.kind == ChannelKind.WECOMBOT || account.kind == ChannelKind.FEISHU) {
                     val isWecomBot = account.kind == ChannelKind.WECOMBOT
@@ -1034,38 +1231,12 @@ class ImBridgeManager @Inject constructor(
                         )
                     }
                     if (credential != null) {
-                        if (isWecomBot) {
-                            store.saveWecomBot(accountId, credential.id, credential.secret)
-                        } else {
-                            store.saveFeishu(accountId, credential.id, credential.secret)
-                        }
-                        config = store.updateConfig { current ->
-                            val channelUsers = if (!isWecomBot && credential.ownerId.isNotBlank()) {
-                                val existing = current.allowList.channelUsers[ChannelKind.FEISHU.name].orEmpty()
-                                current.allowList.channelUsers +
-                                    (ChannelKind.FEISHU.name to (existing + credential.ownerId).distinct())
-                            } else {
-                                current.allowList.channelUsers
-                            }
-                            current.copy(
-                                accounts = current.accounts.map {
-                                    if (it.id == accountId) {
-                                        it.copy(
-                                            enabled = true,
-                                            externalId = credential.id,
-                                            ownerId = credential.ownerId.ifBlank { it.ownerId }
-                                        )
-                                    } else {
-                                        it
-                                    }
-                                },
-                                allowList = current.allowList.copy(channelUsers = channelUsers)
-                            )
-                        }
-                        refreshRuntimeFlags(accountId)
-                        updateFlow(botQrLogins, accountId, QrFlowState(active = false, phase = "confirmed", message = "扫码创建成功，正在连接"))
-                        val fresh = config.accounts.firstOrNull { it.id == accountId }
-                        if (fresh != null) startAccount(fresh)
+                        stagePendingQrCredential(
+                            account = account,
+                            botId = credential.id,
+                            secret = credential.secret,
+                            ownerId = credential.ownerId
+                        )
                     }
                 } else {
                     val credential = loginWeixinWithQrcode(
@@ -1081,16 +1252,13 @@ class ImBridgeManager @Inject constructor(
                         }
                     )
                     if (credential != null) {
-                        store.saveWeixinCredential(accountId, credential)
-                        config = store.updateConfig { current ->
-                            current.copy(accounts = current.accounts.map {
-                                if (it.id == accountId) it.copy(enabled = true, externalId = credential.botId, ownerId = credential.userId) else it
-                            })
-                        }
-                        refreshRuntimeFlags(accountId)
-                        updateFlow(weixinLogins, accountId, QrFlowState(active = false, phase = "confirmed", message = "登录成功，正在连接"))
-                        val fresh = config.accounts.firstOrNull { it.id == accountId }
-                        if (fresh != null) startAccount(fresh)
+                        stagePendingQrCredential(
+                            account = account,
+                            botId = credential.botId,
+                            secret = credential.botToken,
+                            ownerId = credential.userId,
+                            weixinCredential = credential
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -1108,6 +1276,8 @@ class ImBridgeManager @Inject constructor(
     }
 
     fun cancelLogin(accountId: String) {
+        // 取消扫码/禁用/退出/删除都作废未确认凭据，不能事后再生效。
+        pendingQrCredentials.remove(accountId)
         loginJobs.remove(accountId)?.cancel()
         weixinLogins.remove(accountId)
         qqBinds.remove(accountId)
@@ -3107,12 +3277,25 @@ class ImBridgeManager @Inject constructor(
     }
 
     suspend fun saveAllowList(allowAll: Boolean, qqUsersText: String, channelUsersText: String = "") {
+        val qqUsers = normalizeIdList(qqUsersText)
+        val channelUsers = BridgeSenderPolicy.parseChannelUsers(channelUsersText)
         config = store.updateConfig { current ->
             current.copy(
                 allowList = AllowList(
                     allowAll = allowAll,
-                    qqUsers = normalizeIdList(qqUsersText),
-                    channelUsers = BridgeSenderPolicy.parseChannelUsers(channelUsersText)
+                    qqUsers = qqUsers,
+                    channelUsers = channelUsers,
+                    // 手动保存白名单不把扫码来源条目转成手动条目：仍在名单里的
+                    // 保留来源记录（撤销机器人时照常清理），被机主手动删掉的
+                    // 条目连同来源记录一起去掉。想在撤销后保留某 ID，
+                    // 撤销后再手动添加一次即可。
+                    qrGrants = current.allowList.qrGrants.filter { grant ->
+                        if (grant.kind == ChannelKind.QQ.name) {
+                            grant.userId in qqUsers
+                        } else {
+                            grant.userId in channelUsers[grant.kind].orEmpty()
+                        }
+                    }
                 )
             )
         }
@@ -3146,6 +3329,8 @@ class ImBridgeManager @Inject constructor(
 
     private companion object {
         const val TAG = "ImBridgeManager"
+        /** 扫码凭据等待机主确认的最长时限，过期丢弃不生效。 */
+        const val PENDING_QR_TTL_MS = 5 * 60_000L
         /** 单账号同时处理的入站消息上限，超出丢弃防洪泛堆积。 */
         const val MAX_INBOUND_IN_FLIGHT = 64
         const val MAX_BRIDGE_ATTACHMENTS = 10

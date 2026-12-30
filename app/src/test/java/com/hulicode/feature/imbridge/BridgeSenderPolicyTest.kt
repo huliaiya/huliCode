@@ -6,6 +6,8 @@ import com.hulicode.feature.imbridge.domain.BridgeSenderPolicy
 import com.hulicode.feature.imbridge.domain.ChannelAccount
 import com.hulicode.feature.imbridge.domain.ChannelKind
 import com.hulicode.feature.imbridge.domain.sanitized
+import com.hulicode.feature.imbridge.domain.withQrGrant
+import com.hulicode.feature.imbridge.domain.withoutQrGrantsForAccount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -83,6 +85,53 @@ class BridgeSenderPolicyTest {
             autoAllowTools = listOf("Bash", "readFile", "memory", "appControl", "search")
         ).sanitized()
         assertEquals(listOf("readFile", "search"), config.autoAllowTools)
+    }
+
+    @Test
+    fun qrGrant_revokeClearsAllowListEntry() {
+        val granted = AllowList().withQrGrant("qq-1", ChannelKind.QQ, "openid1")
+        assertEquals(listOf("openid1"), granted.qqUsers)
+        val revoked = granted.withoutQrGrantsForAccount("qq-1")
+        assertEquals(emptyList<String>(), revoked.qqUsers)
+        assertEquals(0, revoked.qrGrants.size)
+
+        val feishu = AllowList().withQrGrant("fs-1", ChannelKind.FEISHU, "ou_1")
+        assertEquals(listOf("ou_1"), feishu.channelUsers["FEISHU"])
+        assertEquals(
+            emptyMap<String, List<String>>(),
+            feishu.withoutQrGrantsForAccount("fs-1").channelUsers
+        )
+    }
+
+    @Test
+    fun qrGrant_manualEntrySurvivesRevoke() {
+        // 扫码前已手动添加的条目，撤销机器人时不误删。
+        val manual = AllowList(qqUsers = listOf("openid1"))
+            .withQrGrant("qq-1", ChannelKind.QQ, "openid1")
+        val revoked = manual.withoutQrGrantsForAccount("qq-1")
+        assertEquals(listOf("openid1"), revoked.qqUsers)
+        assertEquals(0, revoked.qrGrants.size)
+    }
+
+    @Test
+    fun qrGrant_sharedByTwoBots_refCounted() {
+        // 同一 open_id 被两个机器人扫码共用：撤一个保留，撤完才清。
+        val both = AllowList()
+            .withQrGrant("qq-1", ChannelKind.QQ, "openid1")
+            .withQrGrant("qq-2", ChannelKind.QQ, "openid1")
+        val oneLeft = both.withoutQrGrantsForAccount("qq-1")
+        assertEquals(listOf("openid1"), oneLeft.qqUsers)
+        val noneLeft = oneLeft.withoutQrGrantsForAccount("qq-2")
+        assertEquals(emptyList<String>(), noneLeft.qqUsers)
+    }
+
+    @Test
+    fun qrGrant_rescanSameAccount_replacesCreator() {
+        val first = AllowList().withQrGrant("qq-1", ChannelKind.QQ, "openid-old")
+        val rescanned = first.withoutQrGrantsForAccount("qq-1")
+            .withQrGrant("qq-1", ChannelKind.QQ, "openid-new")
+        assertEquals(listOf("openid-new"), rescanned.qqUsers)
+        assertEquals(1, rescanned.qrGrants.size)
     }
 
     @Test

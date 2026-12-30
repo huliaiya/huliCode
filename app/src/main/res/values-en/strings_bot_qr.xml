@@ -2,5 +2,15 @@
 <resources>
     <string name="im_bridge_wecombots_create_qr">Create WeCom bot by QR scan</string>
     <string name="im_bridge_feishu_create_qr">Create Feishu bot by QR scan</string>
-    <string name="im_bridge_bot_create_qr_hint">Credentials are saved automatically after you confirm the scan</string>
+    <string name="im_bridge_bot_create_qr_hint">After scanning, confirm on this device before credentials are saved</string>
+    <string name="im_bridge_qr_confirm_title">Confirm QR authorization</string>
+    <string name="im_bridge_qr_confirm_platform">Platform: %1$s (account \"%2$s\")</string>
+    <string name="im_bridge_qr_confirm_bot_id">Bot/app ID: %1$s</string>
+    <string name="im_bridge_qr_confirm_owner_id">Creator open_id from the scan: %1$s</string>
+    <string name="im_bridge_qr_confirm_overwrite">This account already has credentials. Confirming will overwrite them and the old bot will stop working.</string>
+    <string name="im_bridge_qr_confirm_allowlist">Confirming saves the credentials, adds the creator to the sender allowlist (owner), and enables this account to connect.</string>
+    <string name="im_bridge_qr_confirm_weixin_owner">Confirming saves the credentials, makes the person who scanned the owner of this account, and enables this account to connect.</string>
+    <string name="im_bridge_qr_confirm_enable_only">Confirming saves the credentials and enables this account to connect. This platform does not return the creator, so fill in the allowlist separately.</string>
+    <string name="im_bridge_qr_confirm_cancel_hint">If you did not scan this yourself, tap Cancel: the new credentials are discarded and your current setup is unchanged. Unconfirmed credentials expire and are discarded after 5 minutes.</string>
+    <string name="im_bridge_qr_confirm_action">Save and enable</string>
 </resources>
