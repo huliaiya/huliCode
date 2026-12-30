@@ -72,7 +72,7 @@ The 1.14.0 release does not detect such conflicts on save. When you and the AI e
 
 To just re-read disk content, first decide how to handle unsaved changes, then close the tab and reopen. Tapping the same file in the tree only switches back to the current tab; it does not refresh the draft. Manually switching workspace also checks unsaved files.
 
-The editor does not open files over 2 MB, nor edit binary files.
+The editor does not open files over 2 MB, nor edit binary files. Images, video, audio, and PDF open in a read-only preview inside the editor: images support pinch zoom and double-tap zoom (portrait photos follow EXIF orientation; GIF and animated WebP play as animation), video and audio play with scrubbing (audio focus is requested and playback pauses when interrupted), and PDF pages can be turned, zoomed, and retried after a render failure. Missing or wrong extensions are detected from the file header, and external open/share also uses the real content type. Media over 256 MB is not previewed; in remote SSH mode the file is downloaded to local cache first.
 
 ## Where Workspace Files Live on the Phone
 
