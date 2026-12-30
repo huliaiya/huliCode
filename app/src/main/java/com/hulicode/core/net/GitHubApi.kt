@@ -86,7 +86,7 @@ class GitHubApi @Inject constructor(
                 }
             }
             var lastError: IOException? = null
-            var previous: Attempt? = null
+            var previous: Attempt.Failed? = null
             for ((attemptClient, withToken) in plan) {
                 if (withToken && tokenRejected) continue
                 val prev = previous
