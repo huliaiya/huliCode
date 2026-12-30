@@ -270,10 +270,16 @@ fun AppNavigation(
             drawerState.snapTo(DrawerValue.Closed)
         }
     }
-    // 打开动画中（current 仍 Closed、target 已 Open）返回也要先关抽屉；
-    // 关闭动画中 target 已 Closed，不再吞返回。
-    BackHandler(enabled = rightDrawerState.isOpenOrOpening) {
-        scope.launch { rightDrawerState.close() }
+    // 右抽屉返回键由 EndModalDrawer 在 content() 之后注册、优先于页面返回
+    // 先关抽屉；这里再兜底：只要离开对话页（切 tab、进工具详情等），
+    // 立即收起右抽屉，状态不跨页面残留盖到别的页面上。从工具详情返回
+    // 时 returnFromToolDetail 会按 reopen 标记重新打开，不受影响。
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != null && currentRoute != "chat" &&
+            rightDrawerState.isOpenOrOpening
+        ) {
+            rightDrawerState.snapClose()
+        }
     }
 
     // 工作区切换与会话跳转需要的数据；侧栏其余数据由 ChatDrawerBody 自行订阅。

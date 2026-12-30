@@ -80,6 +80,8 @@ Type keywords from the body in the sidebar search box and tap a result to jump t
 
 Sidebar sessions are grouped by Pinned, Today, Yesterday, Last 7 days, Last 30 days and earlier (by month); only Pinned and Today expand by default. Adjust the default expanded groups in [Preferences](/en/guide/general) under "Sidebar default expanded groups"; tapping a group title still expands/collapses temporarily.
 
+While the right-side project tools drawer is open, pressing Back closes the drawer first instead of leaving the conversation; leaving the chat page also closes it automatically, so it never stays overlaid on other pages.
+
 ### Right-side Message Navigator
 
 Since 1.14.0, after sending at least three messages you can jump with the bars at the right edge of chat: short-tap to jump to that user message; long-press and slide to preview earlier or later messages, release to jump — no need to scroll through full history.

@@ -1,5 +1,6 @@
 package com.hulicode.core.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.AnchoredDraggableDefaults
@@ -95,6 +96,11 @@ class EndDrawerState internal constructor(
 
     suspend fun close() {
         anchored.animateTo(DrawerValue.Closed, tween(durationMillis = DRAWER_SETTLE_DURATION_MS))
+    }
+
+    /** 离开抽屉所属页面时立即收起，不留动画残影盖在目标页上。 */
+    suspend fun snapClose() {
+        anchored.animateTo(DrawerValue.Closed, tween(durationMillis = 0))
     }
 
     @Suppress("DEPRECATION")
@@ -252,6 +258,14 @@ fun EndModalDrawer(
             }
     ) {
         content()
+
+        // 返回键先关抽屉，不能先退页面：本处理器在 content() 之后注册，
+        // 优先级高于页面/NavHost 的返回处理；此前宿主在页面外层先注册，
+        // 返回被页面抢走切页，抽屉状态还开着，残留盖到别的页面上。
+        // 抽屉内容自身的返回处理在它之后注册，仍可先处理内部层级。
+        BackHandler(enabled = isOpenOrOpening) {
+            scope.launch { state.close() }
+        }
 
         Box(
             modifier = Modifier
