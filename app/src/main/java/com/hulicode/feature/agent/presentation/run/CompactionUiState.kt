@@ -41,8 +41,20 @@ internal fun CompactionUiState.withProgress(event: AgentEvent.CompactionProgress
         active = !isTerminalPhase(event.phase),
         phase = event.phase,
         percent = maxOf(percent, event.percent.coerceIn(0, 100)),
-        processedChunks = maxOf(processedChunks, event.processedChunks),
-        totalChunks = if (event.totalChunks > 0) event.totalChunks else totalChunks,
+        // 本地兜底/终态时未完成分块已被放弃：计数与总数以事件为准允许回落，
+        // 否则旧的进行中分块与总数会一直留在界面上像没结束。
+        processedChunks = if (event.phase == CompactionPhase.LOCAL_FALLBACK || isTerminalPhase(event.phase)) {
+            event.processedChunks
+        } else {
+            maxOf(processedChunks, event.processedChunks)
+        },
+        totalChunks = if (event.phase == CompactionPhase.LOCAL_FALLBACK || isTerminalPhase(event.phase)) {
+            event.totalChunks
+        } else if (event.totalChunks > 0) {
+            maxOf(totalChunks, event.totalChunks)
+        } else {
+            totalChunks
+        },
         processedTokens = maxOf(processedTokens, event.processedTokens)
             .let { if (totalTokens > 0) it.coerceAtMost(totalTokens) else it },
         totalTokens = totalTokens,
@@ -52,7 +64,9 @@ internal fun CompactionUiState.withProgress(event: AgentEvent.CompactionProgress
         model = event.model ?: model,
         provider = event.provider ?: provider,
         detail = event.detail,
-        chunks = if (event.chunks.isNotEmpty()) event.chunks else chunks,
+        // 事件的分块列表是权威状态：为空表示分块已被放弃/清掉，必须清掉旧列表，
+        // 不能因为空就保留上一事件的进行中分块。
+        chunks = event.chunks,
         originalTokens = if (event.originalTokens > 0) event.originalTokens else originalTokens,
         compactedTokens = if (event.compactedTokens > 0) event.compactedTokens else compactedTokens
     )

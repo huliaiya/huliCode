@@ -406,6 +406,10 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
         averageSpeed > 0 -> (remainingTokens * 1000.0 / averageSpeed).toLong()
         else -> state.etaMs
     }
+    // 没有已完成分块时 percent 恒为 0：不把 0% 写进标题与不确定进度条自相矛盾；
+    // 本地兜底是整段抽取、没有分块百分比，同样不显示百分比。
+    val showPercent = state.percent > 0 && state.phase != CompactionPhase.LOCAL_FALLBACK
+    val percentSuffix = if (showPercent) " ${state.percent}%" else ""
     val animatedPercent by animateFloatAsState(
         targetValue = state.percent.coerceIn(0, 100) / 100f,
         animationSpec = tween(durationMillis = 400),
@@ -428,12 +432,16 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
                     text = when (state.phase) {
                         CompactionPhase.PREPARE -> stringResource(R.string.compaction_phase_prepare)
                         CompactionPhase.SUMMARIZING ->
-                            stringResource(R.string.compaction_phase_summarizing) + " " + state.percent + "%"
+                            stringResource(R.string.compaction_phase_summarizing) + percentSuffix
                         CompactionPhase.MERGING ->
-                            stringResource(R.string.compaction_phase_merging) + " " + state.percent + "%"
+                            stringResource(R.string.compaction_phase_merging) + percentSuffix
                         CompactionPhase.LOCAL_FALLBACK ->
-                            stringResource(R.string.compaction_phase_local_fallback) + " " + state.percent + "%"
-                        else -> stringResource(R.string.compaction_in_progress, state.percent)
+                            stringResource(R.string.compaction_phase_local_fallback)
+                        else -> if (showPercent) {
+                            stringResource(R.string.compaction_in_progress, state.percent)
+                        } else {
+                            stringResource(R.string.compaction_phase_prepare)
+                        }
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -474,8 +482,8 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
             }
         }
         if (state.active) {
-            if (state.percent <= 0) {
-                // 第一块还没完成时没有真实百分比：用不确定进度条表示进行中，不假装 0% 卡住。
+            if (!showPercent) {
+                // 第一块还没完成或本地兜底时没有真实百分比：用不确定进度条表示进行中，不假装 0% 卡住。
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             } else {
                 LinearProgressIndicator(
@@ -483,17 +491,29 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (state.totalChunks > 0) {
+            if (state.totalChunks > 0 || state.totalTokens > 0) {
+                // 本地兜底没有分块计数时仍展示材料 token 数，不让状态条只剩耗时像卡死。
                 Text(
-                    text = stringResource(
-                        R.string.compaction_chunks_progress,
-                        state.processedChunks,
-                        state.totalChunks
-                    ) + " · " + stringResource(
-                        R.string.compaction_tokens_progress,
-                        formatTokenShort(state.processedTokens),
-                        formatTokenShort(state.totalTokens)
-                    ),
+                    text = listOfNotNull(
+                        if (state.totalChunks > 0) {
+                            stringResource(
+                                R.string.compaction_chunks_progress,
+                                state.processedChunks,
+                                state.totalChunks
+                            )
+                        } else {
+                            null
+                        },
+                        if (state.totalTokens > 0) {
+                            stringResource(
+                                R.string.compaction_tokens_progress,
+                                formatTokenShort(state.processedTokens),
+                                formatTokenShort(state.totalTokens)
+                            )
+                        } else {
+                            null
+                        }
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -521,12 +541,19 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (state.phase == CompactionPhase.LOCAL_FALLBACK) {
-                Text(
-                    text = stringResource(R.string.compaction_warning_local_fallback),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary
-                )
-            } else if (stalledSec >= 30) {
+                // 标题已写明本地兜底：这里展示真实降级原因，不再重复一句泛化提示。
+                val detail = state.detail?.trim().orEmpty()
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (stalledSec >= 30 && state.detail?.contains("无进展") != true) {
                 Text(
                     text = stringResource(R.string.compaction_warning_stalled, stalledSec),
                     style = MaterialTheme.typography.labelSmall,

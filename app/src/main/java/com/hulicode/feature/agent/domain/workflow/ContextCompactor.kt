@@ -1583,8 +1583,9 @@ private class CompactionProgressTracker(
     }
 
     suspend fun localFallback(detail: String): Unit = mutex.withLock {
-        // 本地兜底不再跑模型分块：清掉未开始的排队分块，避免详情里留一排永远排队的假进度。
-        chunks.removeAll { it.state == CompactionChunkState.QUEUED }
+        // 本地兜底不再跑模型分块：清掉所有未完成分块（排队/进行中/失败重试均已放弃），
+        // 只保留已完成分块，避免详情里留永远进行中的假进度、总数也对不上。
+        chunks.removeAll { it.state != CompactionChunkState.DONE }
         totalChunks = chunks.size
         emitProgress(CompactionPhase.LOCAL_FALLBACK, detail)
     }
@@ -1601,7 +1602,7 @@ private class CompactionProgressTracker(
         compactedTokens = compacted
         // 完成即全部材料已处理（模型分块或本地抽取），已处理 token 与总数对齐，不留 0/总数 的假象。
         if (totalTokens > 0) processedTokens = totalTokens
-        chunks.removeAll { it.state == CompactionChunkState.QUEUED }
+        chunks.removeAll { it.state != CompactionChunkState.DONE }
         totalChunks = chunks.size
         emitProgress(CompactionPhase.DONE, "上下文压缩完成")
     }
