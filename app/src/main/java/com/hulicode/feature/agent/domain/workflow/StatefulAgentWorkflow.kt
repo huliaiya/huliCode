@@ -6,6 +6,7 @@ import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
 import com.hulicode.feature.agent.domain.hook.ToolDelegation
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.model.id
 import com.hulicode.feature.agent.domain.notification.AgentNotificationCenter
 import com.hulicode.feature.agent.domain.notification.AgentNotificationKind
 import com.hulicode.feature.agent.domain.notification.InterjectionQueue
@@ -301,7 +302,9 @@ class StatefulAgentWorkflow @Inject constructor(
             is AgentAction.InterjectionInterrupted -> {
                 // 部分正文/思考进上下文（与已落库气泡同 id），插话在 CallLlm 前
                 // 紧随其后注入，模型能看到自己说到哪、用户又补充了什么。
-                val partial = if (action.content.isNotBlank() || action.reasoning.isNotBlank()) {
+                val partial = if ((action.content.isNotBlank() || action.reasoning.isNotBlank()) &&
+                    state.messages.none { it.id == action.messageId }
+                ) {
                     listOf(
                         AgentMessage.AssistantMessage(
                             id = action.messageId,
@@ -532,7 +535,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         val sid = currentContext.sessionId
                         // watcher 基线在 peek 前取：已待读的本轮注入，基线之后
                         // 新入队的才打断本次请求，restore 放回的旧插话不误伤。
-                        val interjectionBaselineSeq =
+                        var interjectionBaselineSeq =
                             sid?.let { interjectionQueue.currentSeq() } ?: 0L
                         val pendingInterjections = sid?.let { interjectionQueue.peek(it) }.orEmpty()
                         var injectedInterjections: List<com.hulicode.feature.agent.domain.notification.AgentInterjection> =
@@ -545,13 +548,22 @@ class StatefulAgentWorkflow @Inject constructor(
                                     is AgentMessage.ToolResultMessage -> message.id
                                 }
                             }
-                            val fresh = pendingInterjections.filter { it.dbId !in knownIds }
+                            // 基线与 peek 之间入队的已被本批注入，基线须
+                            // 推进到本批最大 seq，否则 watcher 立即打断
+                            // 这个已带插话的请求（自打断空转）。
+                            interjectionBaselineSeq = maxOf(
+                                interjectionBaselineSeq,
+                                pendingInterjections.maxOf { it.seq }
+                            )
+                            val fresh = pendingInterjections
+                                .filter { it.dbId.isBlank() || it.dbId !in knownIds }
+                                .distinctBy { it.dbId.ifBlank { "seq:" + it.seq } }
                             injectedInterjections = fresh
                             if (fresh.isNotEmpty()) {
                                 state = state.copy(
                                     messages = state.messages + fresh.map { item ->
                                         AgentMessage.UserMessage(
-                                            id = item.dbId,
+                                            id = item.dbId.ifBlank { UUID.randomUUID().toString() },
                                             // 插话附件与普通发送一致进上下文（文本清单），
                                             // 只带图片会让模型看不到插话附带的文件路径。
                                             content = attachmentContextText(item.modelMessage, item.inputAttachments),
@@ -560,7 +572,6 @@ class StatefulAgentWorkflow @Inject constructor(
                                     }
                                 )
                             }
-                            sid?.let { interjectionQueue.ack(it, pendingInterjections.map { item -> item.seq }) }
                         }
                         val fastResend = interjectionResendPending && !firstCall &&
                             lastPredictedInput > 0 && lastSentMessageCount >= 0 &&
@@ -602,6 +613,9 @@ class StatefulAgentWorkflow @Inject constructor(
                         lastBreakdown = parts
                         val sentMessageCount = state.messages.size
                         var lastUsage: AgentEvent.ContextUsage? = null
+                        // ack 推迟到真正发请求前：提示词刷新/估算抛错时
+                        // 插话仍在队列，收尾补发不被吞。
+                        sid?.let { interjectionQueue.ack(it, pendingInterjections.map { item -> item.seq }) }
                         val result = try {
                             interruptOnInterjection(sid, interjectionBaselineSeq) {
                                 llmPipeline.call(
@@ -640,6 +654,16 @@ class StatefulAgentWorkflow @Inject constructor(
                                 throw interrupted
                             }
                             null
+                        } catch (error: Exception) {
+                            // ack 后流水线抛错（非 LlmError 结果）：本批
+                            // 插话放回队列收尾补发，每批只放回一次。
+                            if (sid != null && injectedInterjections.isNotEmpty() &&
+                                injectedInterjections.none { it.seq in interjectionRetrySeqs }
+                            ) {
+                                interjectionRetrySeqs.addAll(injectedInterjections.map { it.seq })
+                                interjectionQueue.restore(sid, injectedInterjections)
+                            }
+                            throw error
                         }
                         if (result == null) {
                             interjectionResendPending = true
@@ -783,7 +807,7 @@ class StatefulAgentWorkflow @Inject constructor(
             // 收尾前复查：有待读插话就续跑一次模型请求（CallLlm 前会注入），
             // 仍在同一轮内，不重开轮次。迭代已达上限时不在此续跑，
             // 交运行器在轮次结束后补发新一轮，避免突破上限死循环。
-            if (state.isFinished && state.iterations < maxIterationsPerRun &&
+            if (state.isFinished && state.iterations + 1 < maxIterationsPerRun &&
                 action is AgentAction.LlmResponse &&
                 action.response.toolCalls.isEmpty() &&
                 !action.response.isAborted && !action.response.isTruncated

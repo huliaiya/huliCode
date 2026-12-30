@@ -337,7 +337,13 @@ class AgentRunManager @Inject constructor(
 
         scope.launch {
             terminalSessionProvider.tabFinishedEvents.collect { event ->
-                handleBackgroundCommandFinished(event)
+                try {
+                    handleBackgroundCommandFinished(event)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    FileLogger.w(TAG, "处理终端完成事件失败", e)
+                }
             }
         }
 
@@ -1664,7 +1670,7 @@ class AgentRunManager @Inject constructor(
             if (isOwnJob && stoppedAtMs[sessionId] == null &&
                 sessionId !in intentionalCancelSessions
             ) {
-                runNotifier.notifyRunInterrupted(sessionId, modelRequest)
+                runCatching { runNotifier.notifyRunInterrupted(sessionId, modelRequest) }
             }
             throw e
         } catch (e: Exception) {
@@ -1674,13 +1680,20 @@ class AgentRunManager @Inject constructor(
             stream.setState(sessionId, AgentUIState.Error(e.toUserMessage(context)))
             stream.unmarkCompleted(sessionId)
             if (isSubSession) {
-                notifyParentSubAgent(sessionId, SubAgentEventType.FAILED, e.toUserMessage(context))
+                runCatching {
+                    notifyParentSubAgent(sessionId, SubAgentEventType.FAILED, e.toUserMessage(context))
+                }
             }
             if (!collector.failed) {
-                runNotifier.notifyRunFailed(sessionId, modelRequest, runError ?: e.toUserMessage(context))
+                runCatching {
+                    runNotifier.notifyRunFailed(sessionId, modelRequest, runError ?: e.toUserMessage(context))
+                }
             }
         } finally {
-            if (sessionId !in rewindingSessions.value) startPendingTitle()
+            if (sessionId !in rewindingSessions.value) {
+                runCatching { startPendingTitle() }
+                    .onFailure { FileLogger.w(TAG, "收尾启动标题生成失败: sid=$sessionId", it) }
+            }
             val canContinue = synchronized(sessionJobs) {
                 val registered = sessionJobs[sessionId]
                 if (registered !== ownerJob) {

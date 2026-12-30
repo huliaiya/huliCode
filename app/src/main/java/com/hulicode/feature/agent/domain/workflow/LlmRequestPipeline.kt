@@ -742,6 +742,33 @@ class LlmRequestPipeline @Inject constructor(
             ]?.parent?.isActive ?: true
             if (!parentActive) throw interrupted
             callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            if (stream.finalResponse != null && !finalAssistantEmitted) {
+                // Final 已到但最终气泡还没发就被插话打断：补发同 id
+                // 最终消息（NonCancellable 有界），否则气泡不落库、
+                // 工具照常执行成孤儿、重启后配对错乱。
+                val final = stream.finalResponse!!
+                finalAssistantEmitted = true
+                withContext(NonCancellable) {
+                    runCatching {
+                        withTimeoutOrNull(PARTIAL_EMIT_TIMEOUT_MS) {
+                            sendEvent(
+                                AgentEvent.AssistantText(
+                                    content = final.content,
+                                    toolCalls = final.toolCalls,
+                                    reasoning = stream.reasoning.toString(),
+                                    signature = final.signature ?: "",
+                                    inputTokens = final.inputTokens,
+                                    outputTokens = final.outputTokens,
+                                    cachedInputTokens = final.cachedInputTokens,
+                                    thinkingBlocksJson = final.thinkingBlocksJson ?: "",
+                                    messageId = responseMessageId,
+                                    ttfbMillis = stream.ttfbElapsed?.toInt()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
             if (finalAssistantEmitted || stream.finalResponse != null) {
                 // 流已完成、最终消息（含 toolCalls）已发出，插话恰在等落库
                 // 确认时到达：按正常响应收尾，工具照常执行，插话留在队列
@@ -931,7 +958,7 @@ class LlmRequestPipeline @Inject constructor(
             if (nextAction == null) {
                 val partial = stream.text.toString()
                 val reasoning = stream.reasoning.toString()
-                if (partial.isNotEmpty() || reasoning.isNotBlank()) {
+                if (!finalAssistantEmitted && (partial.isNotEmpty() || reasoning.isNotBlank())) {
                     val messageUsage = resolveUsageForMessage(
                         reported = stream.finalResponse,
                         status = "error",
@@ -945,14 +972,23 @@ class LlmRequestPipeline @Inject constructor(
                     )
                     messageUsageForEvent = messageUsage
                     messageUsageStatus = "error"
-                    sendEvent(AgentEvent.AssistantText(
-                        partial,
-                        emptyList(),
-                        reasoning,
-                        inputTokens = messageUsage.inputTokens,
-                        outputTokens = messageUsage.outputTokens,
-                        messageId = responseMessageId
-                    ))
+                    finalAssistantEmitted = true
+                    // 发送中被插话取消时 CE 从 catch 逃逸会丢 partial
+                    // 并使 DB/state 分叉：NonCancellable 有界发送。
+                    withContext(NonCancellable) {
+                        runCatching {
+                            withTimeoutOrNull(PARTIAL_EMIT_TIMEOUT_MS) {
+                                sendEvent(AgentEvent.AssistantText(
+                                    partial,
+                                    emptyList(),
+                                    reasoning,
+                                    inputTokens = messageUsage.inputTokens,
+                                    outputTokens = messageUsage.outputTokens,
+                                    messageId = responseMessageId
+                                ))
+                            }
+                        }
+                    }
                 }
                 nextAction = if (isConversationBlocked(error)) {
                     // 上游明确拒绝继续本会话：不再走任何恢复重发，错误文案由 reasonCode 本地化，不回显原文。
@@ -986,15 +1022,20 @@ class LlmRequestPipeline @Inject constructor(
             )
         }
 
+        // 插话已取消本协程时普通挂起点会抛 CancellationException，
+        // catch 里算好的 partial/nextAction 整个丢失。锚点复估走
+        // NonCancellable 有界执行，超时回落 predictedInput。
         val anchorPredicted = if (slimmedAttempt) {
-            maxOf(
-                predictedInput,
-                withContext(Dispatchers.Default) {
-                    ContextTokenEstimator.estimate(
-                        effectiveSystemPrompt, compactedMessages, tools
-                    )
+            val reestimated = withContext(NonCancellable) {
+                withTimeoutOrNull(2_000L) {
+                    withContext(Dispatchers.Default) {
+                        ContextTokenEstimator.estimate(
+                            effectiveSystemPrompt, compactedMessages, tools
+                        )
+                    }
                 }
-            )
+            }
+            maxOf(predictedInput, reestimated ?: predictedInput)
         } else {
             predictedInput
         }
@@ -1131,237 +1172,185 @@ class LlmRequestPipeline @Inject constructor(
             compactionProviderCache = null
             runCatching { cached.close() }
         }
-        val roomSessionId = when (val turn = context.turn) {
-            null -> context.sessionId
-            else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
-        }
-        val effectiveSystemPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, context.loopGuard)
-        val effectiveReasoningEffort = LoopRetryPolicy.effectiveReasoningEffort(
-            context.reasoningEffort,
-            context.loopGuard
-        )
-        val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
-            .getOrDefault(ReasoningLoopSettings())
-        // 已学到的上游单请求上限封顶元数据窗口：元数据 1M、上游只收
-        // 100k 时，发送前预算/压缩阈值都按 100k 算，不再每轮先压到
-        // 136k 撞一次 400 才恢复。
-        val learnedContextLimit = ContextLimitLearning.learnedLimit(
-            provider.providerId, provider.baseUrl, provider.model
-        )
-        val effectiveMetadata = if (learnedContextLimit != null &&
-            learnedContextLimit < ModelContextPolicy.configuredContextTokens(modelMetadata)
-        ) {
-            modelMetadata.copy(
-                contextTokens = learnedContextLimit,
-                inputTokens = modelMetadata.inputTokens?.coerceAtMost(learnedContextLimit)
-            )
-        } else {
-            modelMetadata
-        }
-        val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, effectiveMetadata)
-        var currentState = state
-        var currentBaselineEstimate = baselineEstimate
-        var currentBaselineUsage = baselineUsage
-        var compactionFailures = compactionFailureCount
-        // 压缩失败计数由压缩事件驱动并跨轮保留（工作流按会话存取）：失败累加、
-        // 压缩成功清零；普通 LLM 调用成功不清零，否则每轮计数归零、退避形同虚设。
-        val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
-            when (event) {
-                is AgentEvent.CompactionFailed -> compactionFailures++
-                // 本地兜底只进内存不落库：按失败计数，否则每轮清零、
-                // 请求前压缩每轮重跑摘要计费，退避形同虚设。
-                is AgentEvent.CompactionCompleted ->
-                    if (event.summary.usedLocalFallback) compactionFailures++
-                    else compactionFailures = 0
-                else -> Unit
+        // 插话在压缩/发送期间取消时关闭懒装配的压缩 provider，
+        // 此前无 try-finally，每次插话泄漏一个实例。
+        try {
+            val roomSessionId = when (val turn = context.turn) {
+                null -> context.sessionId
+                else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
             }
-            sendEvent(event)
-        }
-        var overflowRecoveries = overflowRecoveryCount
-        var snapshotRecoveryTriedState = snapshotRecoveryTried
-        var compactedMessages = currentState.messages
-        var preCompactionEstimate: Int? = null
-        val inputBudget = ModelContextPolicy.effectiveInputBudget(effectiveMetadata)
-        val configuredContext = ModelContextPolicy.configuredContextTokens(effectiveMetadata)
+            val effectiveSystemPrompt = LoopRetryPolicy.effectiveSystemPrompt(systemPrompt, context.loopGuard)
+            val effectiveReasoningEffort = LoopRetryPolicy.effectiveReasoningEffort(
+                context.reasoningEffort,
+                context.loopGuard
+            )
+            val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
+                .getOrDefault(ReasoningLoopSettings())
+            // 已学到的上游单请求上限封顶元数据窗口：元数据 1M、上游只收
+            // 100k 时，发送前预算/压缩阈值都按 100k 算，不再每轮先压到
+            // 136k 撞一次 400 才恢复。
+            val learnedContextLimit = ContextLimitLearning.learnedLimit(
+                provider.providerId, provider.baseUrl, provider.model
+            )
+            val effectiveMetadata = if (learnedContextLimit != null &&
+                learnedContextLimit < ModelContextPolicy.configuredContextTokens(modelMetadata)
+            ) {
+                modelMetadata.copy(
+                    contextTokens = learnedContextLimit,
+                    inputTokens = modelMetadata.inputTokens?.coerceAtMost(learnedContextLimit)
+                )
+            } else {
+                modelMetadata
+            }
+            val loopGuardConfig = LoopGuardConfig.resolve(loopSettings, effectiveReasoningEffort, effectiveMetadata)
+            var currentState = state
+            var currentBaselineEstimate = baselineEstimate
+            var currentBaselineUsage = baselineUsage
+            var compactionFailures = compactionFailureCount
+            // 压缩失败计数由压缩事件驱动并跨轮保留（工作流按会话存取）：失败累加、
+            // 压缩成功清零；普通 LLM 调用成功不清零，否则每轮计数归零、退避形同虚设。
+            val compactionEvent: suspend (AgentEvent) -> Unit = { event ->
+                when (event) {
+                    is AgentEvent.CompactionFailed -> compactionFailures++
+                    // 本地兜底只进内存不落库：按失败计数，否则每轮清零、
+                    // 请求前压缩每轮重跑摘要计费，退避形同虚设。
+                    is AgentEvent.CompactionCompleted ->
+                        if (event.summary.usedLocalFallback) compactionFailures++
+                        else compactionFailures = 0
+                    else -> Unit
+                }
+                sendEvent(event)
+            }
+            var overflowRecoveries = overflowRecoveryCount
+            var snapshotRecoveryTriedState = snapshotRecoveryTried
+            var compactedMessages = currentState.messages
+            var preCompactionEstimate: Int? = null
+            val inputBudget = ModelContextPolicy.effectiveInputBudget(effectiveMetadata)
+            val configuredContext = ModelContextPolicy.configuredContextTokens(effectiveMetadata)
 
-        if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
-            val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
-            sendEvent(AgentEvent.ContextUsage(inputBudget, inputBudget, true))
-            closeCompactionProvider()
-            return PrepareOutcome.Early(LlmCallResult(
-                currentState,
-                currentBaselineEstimate,
-                currentBaselineUsage,
-                compactionFailures,
-                overflowRecoveries,
-                0,
-                AgentAction.LlmError(detail, "model_context_too_small"),
-                snapshotRecoveryTried = snapshotRecoveryTriedState
-            ))
-        }
+            if (configuredContext < ModelContextPolicy.MIN_CONTEXT_TOKENS) {
+                val detail = "contextTokens=$configuredContext, inputBudget=$inputBudget"
+                sendEvent(AgentEvent.ContextUsage(inputBudget, inputBudget, true))
+                closeCompactionProvider()
+                return PrepareOutcome.Early(LlmCallResult(
+                    currentState,
+                    currentBaselineEstimate,
+                    currentBaselineUsage,
+                    compactionFailures,
+                    overflowRecoveries,
+                    0,
+                    AgentAction.LlmError(detail, "model_context_too_small"),
+                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                ))
+            }
 
-        val fastResend = knownPredictedInput in 1 until inputBudget
-        val fixedOverhead = if (fastResend) 0 else withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(effectiveSystemPrompt, emptyList(), tools)
-        }
-        if (fixedOverhead >= inputBudget) {
-            // 固定开销（系统提示词+工具定义）本身超预算时压缩救不了本轮请求，
-            // 但历史照样先压到最小：切回大窗口模型或关掉工具后不用再撞一次超限，
-            // 错误也明确区分是固定开销超限，而不是历史太长。
-            if (currentState.messages.size > 1) {
-                val compaction = runCompactor.recoverFromOverflow(
+            val fastResend = knownPredictedInput in 1 until inputBudget
+            val fixedOverhead = if (fastResend) 0 else withContext(Dispatchers.Default) {
+                ContextTokenEstimator.estimate(effectiveSystemPrompt, emptyList(), tools)
+            }
+            if (fixedOverhead >= inputBudget) {
+                // 固定开销（系统提示词+工具定义）本身超预算时压缩救不了本轮请求，
+                // 但历史照样先压到最小：切回大窗口模型或关掉工具后不用再撞一次超限，
+                // 错误也明确区分是固定开销超限，而不是历史太长。
+                if (currentState.messages.size > 1) {
+                    val compaction = runCompactor.recoverFromOverflow(
+                        currentState.messages,
+                        context,
+                        compactionProvider(),
+                        provider,
+                        effectiveSystemPrompt,
+                        tools,
+                        fixedOverhead,
+                        roomSessionId,
+                        compactionEvent
+                    )
+                    if (compaction.compacted) {
+                        currentState = currentState.copy(messages = compaction.messages)
+                        compactedMessages = compaction.messages
+                        currentBaselineUsage = 0
+                        currentBaselineEstimate = 0
+                    }
+                }
+                val detail = "fixed_overhead_exceeds_budget: fixedOverhead=$fixedOverhead, " +
+                    "inputBudget=$inputBudget, contextTokens=$configuredContext"
+                sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
+                closeCompactionProvider()
+                return PrepareOutcome.Early(LlmCallResult(
+                    currentState,
+                    currentBaselineEstimate,
+                    currentBaselineUsage,
+                    compactionFailures,
+                    overflowRecoveries,
+                    0,
+                    AgentAction.LlmError(detail, "input_budget_exceeded"),
+                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                ))
+            }
+
+            if (fastResend) {
+                // 快速通道：预测量直接用锚点值，压缩判定上一请求已做过；
+                // 插话增量已含在 knownPredictedInput 里，未超预算不重新判定。
+                preCompactionEstimate = knownPredictedInput
+                FileLogger.i(
+                    TAG,
+                    "插话重发快速通道: predictedInput=$knownPredictedInput, inputBudget=$inputBudget, " +
+                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+            } else if (compactionFailures < MAX_COMPACTION_FAILURES) {
+                val estimate = withContext(Dispatchers.Default) {
+                    ContextTokenEstimator.estimate(effectiveSystemPrompt, currentState.messages, tools)
+                }
+                preCompactionEstimate = estimate
+                val predictedInput = ContextTokenEstimator.calibrated(
+                    estimate,
+                    currentBaselineEstimate,
+                    currentBaselineUsage
+                )
+                val compaction = runCompactor.compactBeforeRequest(
                     currentState.messages,
                     context,
                     compactionProvider(),
                     provider,
                     effectiveSystemPrompt,
                     tools,
-                    fixedOverhead,
+                    predictedInput,
                     roomSessionId,
+                    hook,
                     compactionEvent
                 )
+                compactedMessages = compaction.messages
                 if (compaction.compacted) {
                     currentState = currentState.copy(messages = compaction.messages)
-                    compactedMessages = compaction.messages
                     currentBaselineUsage = 0
                     currentBaselineEstimate = 0
+                    preCompactionEstimate = null
                 }
             }
-            val detail = "fixed_overhead_exceeds_budget: fixedOverhead=$fixedOverhead, " +
-                "inputBudget=$inputBudget, contextTokens=$configuredContext"
-            sendEvent(AgentEvent.ContextUsage(fixedOverhead, inputBudget, true))
-            closeCompactionProvider()
-            return PrepareOutcome.Early(LlmCallResult(
-                currentState,
-                currentBaselineEstimate,
-                currentBaselineUsage,
-                compactionFailures,
-                overflowRecoveries,
-                0,
-                AgentAction.LlmError(detail, "input_budget_exceeded"),
-                snapshotRecoveryTried = snapshotRecoveryTriedState
-            ))
-        }
 
-        if (fastResend) {
-            // 快速通道：预测量直接用锚点值，压缩判定上一请求已做过；
-            // 插话增量已含在 knownPredictedInput 里，未超预算不重新判定。
-            preCompactionEstimate = knownPredictedInput
-            FileLogger.i(
-                TAG,
-                "插话重发快速通道: predictedInput=$knownPredictedInput, inputBudget=$inputBudget, " +
-                    "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-            )
-        } else if (compactionFailures < MAX_COMPACTION_FAILURES) {
-            val estimate = withContext(Dispatchers.Default) {
-                ContextTokenEstimator.estimate(effectiveSystemPrompt, currentState.messages, tools)
-            }
-            preCompactionEstimate = estimate
-            val predictedInput = ContextTokenEstimator.calibrated(
-                estimate,
-                currentBaselineEstimate,
-                currentBaselineUsage
-            )
-            val compaction = runCompactor.compactBeforeRequest(
-                currentState.messages,
-                context,
-                compactionProvider(),
-                provider,
-                effectiveSystemPrompt,
-                tools,
-                predictedInput,
-                roomSessionId,
-                hook,
-                compactionEvent
-            )
-            compactedMessages = compaction.messages
-            if (compaction.compacted) {
-                currentState = currentState.copy(messages = compaction.messages)
-                currentBaselineUsage = 0
-                currentBaselineEstimate = 0
-                preCompactionEstimate = null
-            }
-        }
-
-        var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
-            ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
-        }
-        var predictedInput = if (fastResend) {
-            knownPredictedInput
-        } else {
-            ContextTokenEstimator.calibrated(
-                requestEstimate,
-                currentBaselineEstimate,
-                currentBaselineUsage
-            )
-        }
-        // 预测已超预算（常见于切到小窗口模型）时不直接报错：先多轮强制压缩，
-        // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
-        while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
-            overflowRecoveries++
-            val hint = if (overflowRecoveries == 1 && learnedContextLimit == null) {
-                null
-            } else {
-                GatewayTimeoutRecovery.overflowRecoveryHint(
-                    learnedContextLimit, overflowRecoveries, predictedInput, configuredContext
-                )
-            }
-            val recovery = runCompactor.recoverFromOverflow(
-                compactedMessages,
-                context,
-                compactionProvider(),
-                provider,
-                effectiveSystemPrompt,
-                tools,
-                predictedInput,
-                roomSessionId,
-                compactionEvent,
-                contextLimitHint = hint
-            )
-            if (!recovery.compacted) break
-            compactedMessages = recovery.messages
-            currentState = currentState.copy(messages = recovery.messages)
-            currentBaselineUsage = 0
-            currentBaselineEstimate = 0
-            requestEstimate = withContext(Dispatchers.Default) {
+            var requestEstimate = preCompactionEstimate ?: withContext(Dispatchers.Default) {
                 ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
             }
-            predictedInput = ContextTokenEstimator.calibrated(
-                requestEstimate,
-                currentBaselineEstimate,
-                currentBaselineUsage
-            )
-        }
-        sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
-        if (predictedInput >= inputBudget) {
-            val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, " +
-                "contextTokens=$configuredContext, fixedOverhead=$fixedOverhead"
-            closeCompactionProvider()
-            return PrepareOutcome.Early(LlmCallResult(
-                currentState,
-                currentBaselineEstimate,
-                currentBaselineUsage,
-                compactionFailures,
-                overflowRecoveries,
-                0,
-                AgentAction.LlmError(detail, "input_budget_exceeded"),
-                snapshotRecoveryTried = snapshotRecoveryTriedState
-            ))
-        }
-
-        // 本轮原始预测体量（压缩前）：504 恢复锁定口径，压后/瘦身后跌破
-        // 阈值也继续升级、不回落原样重发。
-        val gatewayOriginalPredicted = predictedInput
-        // 首发前强制压缩：预测 >=150k 不看窗口占比直接压（295k 在大窗口
-        // 下占比 <85% 曾漏过请求前压缩、又够不到旧 300k 线，首发即撞
-        // 网关窗口）。目标 <=60k：压后复估验收，不达标换更紧 hint 复压，
-        // 最多三轮；压缩结果落库（transient=false），后续轮次不再重复撞。
-        // 插话快速通道同样适用：锚点已 >=150k 时不能绕过压缩直接重发大包。
-        if (predictedInput >= GatewayTimeoutRecovery.HUGE_CONTEXT_TOKENS) {
-            for (hint in GatewayTimeoutRecovery.COMPACT_HINTS) {
-                if (predictedInput <= GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS) break
-                val beforeCompact = predictedInput
-                val preRecovery = runCompactor.recoverFromOverflow(
+            var predictedInput = if (fastResend) {
+                knownPredictedInput
+            } else {
+                ContextTokenEstimator.calibrated(
+                    requestEstimate,
+                    currentBaselineEstimate,
+                    currentBaselineUsage
+                )
+            }
+            // 预测已超预算（常见于切到小窗口模型）时不直接报错：先多轮强制压缩，
+            // 每轮目标预算逐轮收紧（真实上限未知时按 0.7 递减），压到预算内再发请求。
+            while (predictedInput >= inputBudget && overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
+                overflowRecoveries++
+                val hint = if (overflowRecoveries == 1 && learnedContextLimit == null) {
+                    null
+                } else {
+                    GatewayTimeoutRecovery.overflowRecoveryHint(
+                        learnedContextLimit, overflowRecoveries, predictedInput, configuredContext
+                    )
+                }
+                val recovery = runCompactor.recoverFromOverflow(
                     compactedMessages,
                     context,
                     compactionProvider(),
@@ -1372,57 +1361,116 @@ class LlmRequestPipeline @Inject constructor(
                     roomSessionId,
                     compactionEvent,
                     contextLimitHint = hint
-                        .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
                 )
-                if (!preRecovery.compacted) {
-                    FileLogger.w(
-                        TAG,
-                        "大上下文首发前强制压缩未生效: predictedInput=$beforeCompact, hint=$hint, " +
-                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
-                    )
-                    break
-                }
-                compactedMessages = preRecovery.messages
-                currentState = currentState.copy(messages = preRecovery.messages)
+                if (!recovery.compacted) break
+                compactedMessages = recovery.messages
+                currentState = currentState.copy(messages = recovery.messages)
                 currentBaselineUsage = 0
                 currentBaselineEstimate = 0
                 requestEstimate = withContext(Dispatchers.Default) {
                     ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
                 }
-                FileLogger.w(
-                    TAG,
-                    "大上下文首发前强制压缩落库: predictedInput=$beforeCompact -> estimate=$requestEstimate, " +
-                        "target=${GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS}, hint=$hint, " +
-                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                predictedInput = ContextTokenEstimator.calibrated(
+                    requestEstimate,
+                    currentBaselineEstimate,
+                    currentBaselineUsage
                 )
-                predictedInput = requestEstimate
             }
+            sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
+            if (predictedInput >= inputBudget) {
+                val detail = "estimatedInput=$predictedInput, inputBudget=$inputBudget, " +
+                    "contextTokens=$configuredContext, fixedOverhead=$fixedOverhead"
+                closeCompactionProvider()
+                return PrepareOutcome.Early(LlmCallResult(
+                    currentState,
+                    currentBaselineEstimate,
+                    currentBaselineUsage,
+                    compactionFailures,
+                    overflowRecoveries,
+                    0,
+                    AgentAction.LlmError(detail, "input_budget_exceeded"),
+                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                ))
+            }
+
+            // 本轮原始预测体量（压缩前）：504 恢复锁定口径，压后/瘦身后跌破
+            // 阈值也继续升级、不回落原样重发。
+            val gatewayOriginalPredicted = predictedInput
+            // 首发前强制压缩：预测 >=150k 不看窗口占比直接压（295k 在大窗口
+            // 下占比 <85% 曾漏过请求前压缩、又够不到旧 300k 线，首发即撞
+            // 网关窗口）。目标 <=60k：压后复估验收，不达标换更紧 hint 复压，
+            // 最多三轮；压缩结果落库（transient=false），后续轮次不再重复撞。
+            // 插话快速通道同样适用：锚点已 >=150k 时不能绕过压缩直接重发大包。
+            if (predictedInput >= GatewayTimeoutRecovery.HUGE_CONTEXT_TOKENS) {
+                for (hint in GatewayTimeoutRecovery.COMPACT_HINTS) {
+                    if (predictedInput <= GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS) break
+                    val beforeCompact = predictedInput
+                    val preRecovery = runCompactor.recoverFromOverflow(
+                        compactedMessages,
+                        context,
+                        compactionProvider(),
+                        provider,
+                        effectiveSystemPrompt,
+                        tools,
+                        predictedInput,
+                        roomSessionId,
+                        compactionEvent,
+                        contextLimitHint = hint
+                            .coerceAtLeast(ModelContextPolicy.MIN_CONTEXT_TOKENS)
+                    )
+                    if (!preRecovery.compacted) {
+                        FileLogger.w(
+                            TAG,
+                            "大上下文首发前强制压缩未生效: predictedInput=$beforeCompact, hint=$hint, " +
+                                "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                        )
+                        break
+                    }
+                    compactedMessages = preRecovery.messages
+                    currentState = currentState.copy(messages = preRecovery.messages)
+                    currentBaselineUsage = 0
+                    currentBaselineEstimate = 0
+                    requestEstimate = withContext(Dispatchers.Default) {
+                        ContextTokenEstimator.estimate(effectiveSystemPrompt, compactedMessages, tools)
+                    }
+                    FileLogger.w(
+                        TAG,
+                        "大上下文首发前强制压缩落库: predictedInput=$beforeCompact -> estimate=$requestEstimate, " +
+                            "target=${GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS}, hint=$hint, " +
+                            "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                    )
+                    predictedInput = requestEstimate
+                }
+            }
+            return PrepareOutcome.Ready(
+                PreparedRequest(
+                    roomSessionId = roomSessionId,
+                    effectiveSystemPrompt = effectiveSystemPrompt,
+                    effectiveReasoningEffort = effectiveReasoningEffort,
+                    loopSettings = loopSettings,
+                    learnedContextLimit = learnedContextLimit,
+                    effectiveMetadata = effectiveMetadata,
+                    loopGuardConfig = loopGuardConfig,
+                    currentState = currentState,
+                    currentBaselineEstimate = currentBaselineEstimate,
+                    currentBaselineUsage = currentBaselineUsage,
+                    compactionFailures = compactionFailures,
+                    overflowRecoveries = overflowRecoveries,
+                    snapshotRecoveryTriedState = snapshotRecoveryTriedState,
+                    compactedMessages = compactedMessages,
+                    inputBudget = inputBudget,
+                    configuredContext = configuredContext,
+                    fastResend = fastResend,
+                    requestEstimate = requestEstimate,
+                    predictedInput = predictedInput,
+                    gatewayOriginalPredicted = gatewayOriginalPredicted,
+                    compactionProvider = { compactionProvider() },
+                    closeCompactionProvider = { closeCompactionProvider() }
+                )
+        } catch (error: Throwable) {
+            withContext(NonCancellable) { closeCompactionProvider() }
+            throw error
         }
-        return PrepareOutcome.Ready(
-            PreparedRequest(
-                roomSessionId = roomSessionId,
-                effectiveSystemPrompt = effectiveSystemPrompt,
-                effectiveReasoningEffort = effectiveReasoningEffort,
-                loopSettings = loopSettings,
-                learnedContextLimit = learnedContextLimit,
-                effectiveMetadata = effectiveMetadata,
-                loopGuardConfig = loopGuardConfig,
-                currentState = currentState,
-                currentBaselineEstimate = currentBaselineEstimate,
-                currentBaselineUsage = currentBaselineUsage,
-                compactionFailures = compactionFailures,
-                overflowRecoveries = overflowRecoveries,
-                snapshotRecoveryTriedState = snapshotRecoveryTriedState,
-                compactedMessages = compactedMessages,
-                inputBudget = inputBudget,
-                configuredContext = configuredContext,
-                fastResend = fastResend,
-                requestEstimate = requestEstimate,
-                predictedInput = predictedInput,
-                gatewayOriginalPredicted = gatewayOriginalPredicted,
-                compactionProvider = { compactionProvider() },
-                closeCompactionProvider = { closeCompactionProvider() }
-            )
         )
     }
 
@@ -1543,17 +1591,23 @@ class LlmRequestPipeline @Inject constructor(
         val reasoning = stream.reasoning.toString()
         val attempt = LoopRetryPolicy.attemptNumber(context.loopGuard.triggerCount, 1)
         val canRetry = LoopRetryPolicy.canRetry(attempt)
-        sendEvent(
-            AgentEvent.ReasoningLoopDetected(
-                kind = aborted.kind,
-                excerpt = aborted.excerpt,
-                elapsedMs = aborted.elapsedMs,
-                reasoningTokens = aborted.reasoningTokens,
-                attempt = attempt,
-                canRetry = canRetry,
-                model = provider.model
-            )
-        )
+        withContext(NonCancellable) {
+            runCatching {
+                withTimeoutOrNull(PARTIAL_EMIT_TIMEOUT_MS) {
+                    sendEvent(
+                        AgentEvent.ReasoningLoopDetected(
+                            kind = aborted.kind,
+                            excerpt = aborted.excerpt,
+                            elapsedMs = aborted.elapsedMs,
+                            reasoningTokens = aborted.reasoningTokens,
+                            attempt = attempt,
+                            canRetry = canRetry,
+                            model = provider.model
+                        )
+                    )
+                }
+            }
+        }
         FileLogger.w(
             TAG,
             "检测到模型输出循环并已打断: model=${provider.model}, kind=${aborted.kind}, " +
@@ -1562,17 +1616,24 @@ class LlmRequestPipeline @Inject constructor(
                 "sessionId=${hook.sessionId}, runId=${hook.runId}"
         )
         if (partial.isNotBlank() || reasoning.isNotBlank()) {
-            sendEvent(
-                AgentEvent.AssistantText(
-                    content = partial,
-                    toolCalls = emptyList(),
-                    reasoning = reasoning,
-                    inputTokens = fullUsage.inputTokens,
-                    outputTokens = fullUsage.outputTokens,
-                    messageId = responseMessageId,
-                    ttfbMillis = stream.ttfbElapsed?.toInt()
-                )
-            )
+            // 发送中被插话取消会再发同 id partial 覆盖：NonCancellable 有界。
+            withContext(NonCancellable) {
+                runCatching {
+                    withTimeoutOrNull(PARTIAL_EMIT_TIMEOUT_MS) {
+                        sendEvent(
+                            AgentEvent.AssistantText(
+                                content = partial,
+                                toolCalls = emptyList(),
+                                reasoning = reasoning,
+                                inputTokens = fullUsage.inputTokens,
+                                outputTokens = fullUsage.outputTokens,
+                                messageId = responseMessageId,
+                                ttfbMillis = stream.ttfbElapsed?.toInt()
+                            )
+                        )
+                    }
+                }
+            }
         }
         callError = "reasoning_loop:${aborted.kind}"
         return LoopInterruptOutcome.Terminal(

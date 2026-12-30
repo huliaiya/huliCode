@@ -239,7 +239,12 @@ internal fun rememberChatRenderItems(
             turnKeys = stableTurnKeys,
         ))
     }
-    val useAsyncItems = messages.size > ASYNC_CHAT_ITEMS_THRESHOLD
+    // 按条数+总字符判定：≤120 条长消息同样能在主线程同步扫描数 MB
+    // 文本，插话落库触发重建即卡死/ANR。字符量只算 length 不复制。
+    val totalChars = remember(messages) {
+        messages.sumOf { it.content.length.toLong() + it.reasoning.length }
+    }
+    val useAsyncItems = messages.size > ASYNC_CHAT_ITEMS_THRESHOLD || totalChars > 200_000L
     var asyncItems by remember { mutableStateOf<AsyncChatItems?>(null) }
     val asyncBuilder = remember { AsyncChatItemsBuilder() }
     val asyncScope = rememberCoroutineScope()
@@ -254,7 +259,11 @@ internal fun rememberChatRenderItems(
         }
     }
     val readyAsyncItems = asyncItems?.takeIf { useAsyncItems && it.sessionId == currentSessionId }
-    val chatItems = readyAsyncItems?.items ?: remember(chatItemsKey) { buildItems() }
+    // 异步未就绪时显示上一版/空列表，禁止回退主线程同步重建。
+    val syncItems = remember(chatItemsKey, useAsyncItems) {
+        if (useAsyncItems) emptyList() else buildItems()
+    }
+    val chatItems = readyAsyncItems?.items ?: syncItems
     val renderedMessages = readyAsyncItems?.messages ?: messages
     return ChatRenderItemsState(chatItems = chatItems, renderedMessages = renderedMessages)
 }

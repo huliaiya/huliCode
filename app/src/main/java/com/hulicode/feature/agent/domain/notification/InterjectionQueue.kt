@@ -264,15 +264,19 @@ class InterjectionQueue @Inject constructor() {
             }
             if (live.isEmpty()) return expired
             val list = queue.getOrPut(sessionId) { mutableListOf() }
-            list.addAll(0, live)
+            // 只舍弃本批放回的尾部，绝不淘汰期间新入队、已回报
+            // accepted 的插话（此前从队尾裁会误伤最新插话）。
+            val kept = live.toMutableList()
             var dropped = expired
-            while (list.size > MAX_PER_SESSION ||
-                list.sumOf { itemSizeChars(it) } > MAX_TOTAL_CHARS ||
-                list.sumOf { it.inputImages.size } > MAX_IMAGES_PER_SESSION
+            while (kept.isNotEmpty() && (list.size + kept.size > MAX_PER_SESSION ||
+                list.sumOf { itemSizeChars(it) } + kept.sumOf { itemSizeChars(it) } > MAX_TOTAL_CHARS ||
+                list.sumOf { it.inputImages.size } + kept.sumOf { it.inputImages.size } >
+                MAX_IMAGES_PER_SESSION)
             ) {
-                list.removeAt(list.lastIndex)
+                kept.removeAt(kept.lastIndex)
                 dropped++
             }
+            list.addAll(0, kept)
             if (list.isEmpty()) queue.remove(sessionId) else _version.value += 1
             return dropped
         }
