@@ -38,6 +38,9 @@ object FileLogger {
     private const val TAG = "FileLogger"
     private const val MAX_AGE_DAYS = 7
     private const val MAX_FILE_BYTES = 5 * 1024 * 1024 // 单个日志文件上限 5MB（VERBOSE 下增长较快）
+    private const val MAX_MESSAGE_CHARS = 64 * 1024
+    private const val MAX_PENDING_WRITES = 512
+    private val pendingWrites = java.util.concurrent.atomic.AtomicInteger(0)
     /** 合并 flush 的延迟：一批日志写完静默这么久即落盘。ERROR 级不等延迟，立即落。 */
     private const val FLUSH_DELAY_MS = 500L
 
@@ -89,23 +92,33 @@ object FileLogger {
         i(TAG, "FileLogger 初始化完成，日志目录: ${dir.absolutePath}")
     }
 
+    // 脱敏只做一次：logcat 与落盘共用同一份结果，此前每条日志在
+    // 调用方线程跑两遍约 30 条正则。
     fun v(tag: String, message: String) {
         if (!shouldLog(LogLevel.VERBOSE)) return
-        Log.v(tag, LogRedactor.redact(message))
-        write("VERBOSE", tag, message, null)
+        val redacted = LogRedactor.redact(truncate(message))
+        Log.v(tag, redacted)
+        write("VERBOSE", tag, redacted, null)
     }
 
     fun d(tag: String, message: String) {
         if (!shouldLog(LogLevel.DEBUG)) return
-        Log.d(tag, LogRedactor.redact(message))
-        write("DEBUG", tag, message, null)
+        val redacted = LogRedactor.redact(truncate(message))
+        Log.d(tag, redacted)
+        write("DEBUG", tag, redacted, null)
     }
 
     fun i(tag: String, message: String) {
         if (!shouldLog(LogLevel.INFO)) return
-        Log.i(tag, LogRedactor.redact(message))
-        write("INFO", tag, message, null)
+        val redacted = LogRedactor.redact(truncate(message))
+        Log.i(tag, redacted)
+        write("INFO", tag, redacted, null)
     }
+
+    /** 单条日志封顶：超长消息（整段响应体等）截断，防队列与文件被单条撑爆。 */
+    private fun truncate(message: String): String =
+        if (message.length <= MAX_MESSAGE_CHARS) message
+        else message.substring(0, MAX_MESSAGE_CHARS) + "…[已截断 ${message.length - MAX_MESSAGE_CHARS} 字符]"
 
     internal fun memoryCheckpoint(
         tag: String,
@@ -129,18 +142,20 @@ object FileLogger {
         if (!shouldLog(LogLevel.WARN)) return
         // throwable 不原样传给 logcat：异常消息里常带令牌/URL 凭据，
         // 先脱敏堆栈文本再拼进消息（落盘路径 write() 同样脱敏）。
-        Log.w(tag, LogRedactor.redact(message + throwableSuffix(throwable)))
-        write("WARN", tag, message, throwable)
+        val redacted = LogRedactor.redact(truncate(message))
+        Log.w(tag, redacted + throwableSuffix(throwable)?.let { "\n" + LogRedactor.redact(it) }.orEmpty())
+        write("WARN", tag, redacted, throwable)
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
         if (!shouldLog(LogLevel.ERROR)) return
-        Log.e(tag, LogRedactor.redact(message + throwableSuffix(throwable)))
-        write("ERROR", tag, message, throwable)
+        val redacted = LogRedactor.redact(truncate(message))
+        Log.e(tag, redacted + throwableSuffix(throwable)?.let { "\n" + LogRedactor.redact(it) }.orEmpty())
+        write("ERROR", tag, redacted, throwable)
     }
 
-    private fun throwableSuffix(throwable: Throwable?): String =
-        if (throwable == null) "" else "\n" + stackTraceToString(throwable)
+    private fun throwableSuffix(throwable: Throwable?): String? =
+        throwable?.let { stackTraceToString(it) }
 
     /** 日志目录（未初始化时为 null）。供崩溃 tombstone 等附属文件与主日志放在一起。 */
     fun logDirectory(): File? = logDir
@@ -240,12 +255,18 @@ object FileLogger {
         return freed.get()
     }
 
+    /** [message] 已由调用入口脱敏一次，落盘不再重复跑正则。 */
     private fun write(level: String, tag: String, message: String, throwable: Throwable?) {
         val dir = logDir ?: return // 未初始化则只走 logcat，不落盘
+        // 有界队列：积压时先丢 VERBOSE/DEBUG，WARN/ERROR 尽量保留；
+        // 此前无界队列在日志风暴时会把整段消息堆在内存里。
+        val pending = pendingWrites.incrementAndGet()
+        if (pending > MAX_PENDING_WRITES && (level == "VERBOSE" || level == "DEBUG")) {
+            pendingWrites.decrementAndGet()
+            return
+        }
         val now = java.time.Instant.now()
-        // 落盘与 logcat 一律先过统一脱敏（内嵌密钥 + 媒体 base64），
-        // 调用方漏脱敏时也不会把令牌写进日志文件或系统日志。
-        val redacted = LogRedactor.redact(message)
+        val redacted = message
         val line = buildString {
             append(timestampFormat.format(now))
             append(" ").append(level)
@@ -257,6 +278,7 @@ object FileLogger {
             append("\n")
         }
         ioExecutor.execute {
+            try {
             runCatching {
                 val date = fileNameFormat.format(now)
                 val file = File(dir, "log-$date.txt")
@@ -282,6 +304,9 @@ object FileLogger {
                 }
             }.onFailure {
                 Log.e(TAG, "写入日志失败", it)
+            }
+            } finally {
+                pendingWrites.decrementAndGet()
             }
         }
     }

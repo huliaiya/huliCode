@@ -37,7 +37,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalLayoutDirection
 import kotlin.math.roundToInt
 import com.hulicode.core.theme.semanticColors
 
@@ -76,7 +78,11 @@ fun SegmentedTabs(
     val miui = style == FloatingTabBarStyle.MIUI
     // miuix TabRowColors：轨道 surface、选中面 surfaceContainer，只差一档明度。
     val trackColor = if (miui) {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        // miuix TabRow：浅色轨道灰、选中白面；深色轨道深灰、选中面更亮一档。
+        // 此前深色轨道 surfaceContainerHigh(#292929) 比选中面
+        // surfaceContainer(#242424) 还亮，选中态看起来像凹陷。
+        if (navBarIsLight()) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainer
     } else {
         navBarContainerColor(style, MaterialTheme.semanticColors.mutedSurface)
     }
@@ -84,7 +90,9 @@ fun SegmentedTabs(
         FloatingTabBarStyle.DEFAULT ->
             if (navBarIsLight()) MaterialTheme.semanticColors.cardSurface
             else MaterialTheme.semanticColors.capsuleSurface
-        FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer
+        FloatingTabBarStyle.MIUI ->
+            if (navBarIsLight()) MaterialTheme.colorScheme.surfaceContainer
+            else MaterialTheme.colorScheme.secondaryContainer
         else -> navBarPillColor(style, selected = true)
     }
     val resolvedSelectedColor = when {
@@ -93,7 +101,9 @@ fun SegmentedTabs(
     }
     // miuix TabRowCornerRadius=12dp、contour 圆角 8dp；其余风格胶囊。
     val trackShape = if (miui) RoundedCornerShape(12.dp) else RoundedCornerShape(50)
-    val thumbShape = if (miui) RoundedCornerShape(9.dp) else RoundedCornerShape(50)
+    // miuix contour 圆角 8dp（轨道 12dp、内边距 3dp 时几何内圆角约 9dp，
+    // 取官方 8dp 与 TabRow 配方一致）。
+    val thumbShape = if (miui) RoundedCornerShape(8.dp) else RoundedCornerShape(50)
 
     val liquid = style == FloatingTabBarStyle.LIQUID_GLASS
     val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
@@ -101,10 +111,14 @@ fun SegmentedTabs(
     val latestOnSelect by rememberUpdatedState(onSelect)
     var dragFraction by remember { mutableFloatStateOf(Float.NaN) }
     val isDragging = !dragFraction.isNaN()
+    // RTL 下 Row 从右往左排，offset/拖动 x 仍以左为原点：逻辑序号与
+    // 视觉位置互为镜像，不换算滑块会停在对面段、拖动方向也反。
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     fun handleDrag(positionX: Float, trackWidthPx: Int) {
         if (labels.size <= 1 || trackWidthPx <= 0) return
-        val fraction = (positionX / (trackWidthPx.toFloat() / labels.size) - 0.5f)
+        val visualFraction = (positionX / (trackWidthPx.toFloat() / labels.size) - 0.5f)
             .coerceIn(0f, labels.lastIndex.toFloat())
+        val fraction = if (isRtl) labels.lastIndex - visualFraction else visualFraction
         dragFraction = fraction
         val target = fraction.roundToInt().coerceIn(0, labels.lastIndex)
         if (target != latestSelected) latestOnSelect(target)
@@ -146,7 +160,10 @@ fun SegmentedTabs(
         if (labels.isNotEmpty()) {
             Box(
                 modifier = Modifier
-                    .offset(x = segmentWidth * thumbFraction)
+                    .offset(
+                        x = segmentWidth *
+                            if (isRtl) (labels.lastIndex - thumbFraction) else thumbFraction
+                    )
                     .width(segmentWidth)
                     .fillMaxHeight()
                     .graphicsLayer {

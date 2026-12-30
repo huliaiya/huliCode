@@ -63,6 +63,14 @@ object AILogger {
     private val ioExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ai-logger").apply { isDaemon = true }
     }
+    /**
+     * 待写任务数上限：队列无界时请求体对象被 lambda 长时间持有，
+     * 高频请求+慢磁盘会把内存堆满。积压超限直接丢弃本条并计数，
+     * 队列排空后在文件里补一行丢弃说明，不静默消失。
+     */
+    private val pendingWrites = AtomicInteger(0)
+    private val droppedWrites = AtomicInteger(0)
+    private const val MAX_PENDING_WRITES = 64
     private val timestampFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(java.time.ZoneId.systemDefault())
     // 与 Retrofit 的 GsonConverter 行为对齐（默认字段名、忽略 null），额外开启缩进便于阅读，
     // 关掉 HTML 转义避免把 prompt 里的 < > & 转成实体、影响可读性。
@@ -158,7 +166,7 @@ object AILogger {
      * 追加 `--- error response body ---` 段落记录完整原文（脱敏后），不截断。
      */
     fun logError(sessionId: String?, provider: String, throwable: Throwable, seq: Int) {
-        if (seq < 0) return
+        if (seq <= 0) return
         val fullBody = isLoggingEnabled()
         appendToSession(sessionId) { w ->
             w.write("${now()}  ERROR #$seq   [$provider]\n")
@@ -194,15 +202,22 @@ object AILogger {
     ) {
         private val buffer = StringBuilder()
         private var headerWritten = false
+        private var finished = false
 
+        // append/finish 可能来自不同线程（流读取与取消收尾）：同步保护
+        // buffer 与 header/finished 标志，finish 幂等不重复写头。
+        @Synchronized
         fun append(line: String) {
+            if (finished) return
             if (!enabled || !fullBody) return
             buffer.append(redactString(line, null)).append('\n')
             if (buffer.length >= SSE_FLUSH_CHARS) flush()
         }
 
+        @Synchronized
         fun finish() {
-            if (!enabled) return
+            if (!enabled || finished) return
+            finished = true
             if (!fullBody) {
                 headerWritten = true
                 writeChunk(header() + "--- raw SSE omitted (summary only, level=$minLevel) ---\n")
@@ -235,8 +250,41 @@ object AILogger {
         }
     }
 
-    private fun counter(sessionId: String?): AtomicInteger =
-        counters.getOrPut(sessionId ?: "unknown") { AtomicInteger(0) }
+    private fun counter(sessionId: String?): AtomicInteger {
+        val id = sessionId ?: "unknown"
+        counters[id]?.let { return it }
+        // 进程重启后序号从文件尾续号：此前从 1 重来，与文件里旧 #1
+        // 重复，查看器按序号配对 REQUEST/RESPONSE 时串扰。
+        val created = AtomicInteger(seedSeqFromFile(id))
+        val existing = counters.putIfAbsent(id, created)
+        if (existing != null) return existing
+        // 计数表防泄漏：会话再多也封顶，被清的会话下次按文件尾重新续号。
+        if (counters.size > 256) {
+            counters.keys.filter { it != id }.forEach { counters.remove(it) }
+        }
+        return created
+    }
+
+    /** 读会话日志尾部（末 256KB）取最大 REQUEST 序号；无文件/读不到返回 0。 */
+    private fun seedSeqFromFile(sessionId: String): Int {
+        val dir = logDir ?: return 0
+        val safeId = sessionId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val file = File(dir, "session-$safeId.log")
+        if (!file.isFile) return 0
+        return runCatching {
+            val tailBytes = 256 * 1024L
+            val start = (file.length() - tailBytes).coerceAtLeast(0L)
+            val text = java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(start)
+                val bytes = ByteArray((file.length() - start).toInt())
+                raf.readFully(bytes)
+                String(bytes, Charsets.UTF_8)
+            }
+            Regex("REQUEST #(\d+)").findAll(text)
+                .mapNotNull { it.groupValues[1].toIntOrNull() }
+                .maxOrNull() ?: 0
+        }.getOrDefault(0)
+    }
 
     /** AI 会话日志目录（未初始化时为 null）。供导出与诊断界面读取。 */
     fun logDirectory(): File? = logDir
@@ -370,16 +418,29 @@ object AILogger {
     /** 在后台单线程上打开会话日志文件（追加模式）执行写入块；文件超上限则先滚动归档。 */
     private fun appendToSession(sessionId: String?, block: (Writer) -> Unit) {
         val dir = logDir ?: return // 未初始化则直接丢弃，避免在无目录时报错刷屏
+        if (pendingWrites.incrementAndGet() > MAX_PENDING_WRITES) {
+            pendingWrites.decrementAndGet()
+            droppedWrites.incrementAndGet()
+            return
+        }
         val safeId = (sessionId ?: "unknown").replace(Regex("[^A-Za-z0-9_-]"), "_")
         ioExecutor.execute {
-            runCatching {
-                val file = File(dir, "session-$safeId.log")
-                if (file.length() > MAX_FILE_BYTES) rotate(file)
-                BufferedWriter(OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8)).use { w ->
-                    block(w)
-                    w.flush()
-                }
-            }.onFailure { Log.e(TAG, "写入 AI 会话日志失败", it) }
+            try {
+                runCatching {
+                    val file = File(dir, "session-$safeId.log")
+                    if (file.length() > MAX_FILE_BYTES) rotate(file)
+                    BufferedWriter(OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8)).use { w ->
+                        val dropped = droppedWrites.getAndSet(0)
+                        if (dropped > 0) {
+                            w.write("\n[AILogger 队列积压，已丢弃 $dropped 条日志写入]\n")
+                        }
+                        block(w)
+                        w.flush()
+                    }
+                }.onFailure { Log.e(TAG, "写入 AI 会话日志失败", it) }
+            } finally {
+                pendingWrites.decrementAndGet()
+            }
         }
     }
 
@@ -394,7 +455,12 @@ object AILogger {
             val src = File(dir, "${file.name}.$i")
             if (src.exists()) src.renameTo(File(dir, "${file.name}.${i + 1}"))
         }
-        file.renameTo(File(dir, "${file.name}.1"))
+        if (!file.renameTo(File(dir, "${file.name}.1"))) {
+            // rename 失败（占用/跨卷）不能放任文件无限增长：截断重写，
+            // 旧内容以归档为准，至少上限守得住。
+            Log.e(TAG, "AI 日志滚动 rename 失败，截断当前文件: ${file.name}")
+            runCatching { FileOutputStream(file, false).close() }
+        }
     }
 
     /** 删除超过 [MAX_AGE_DAYS] 天未更新的会话日志文件。 */

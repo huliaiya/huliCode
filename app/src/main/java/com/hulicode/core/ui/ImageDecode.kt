@@ -2,6 +2,8 @@ package com.hulicode.core.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
@@ -65,7 +67,16 @@ fun calculateInSampleSize(width: Int, height: Int, maxEdge: Int, maxPixels: Long
 /** 采样解码本地文件。文件不存在、不是图片或解码失败均返回 null。 */
 fun decodeSampledBitmap(path: String, maxEdge: Int, maxPixels: Long = Long.MAX_VALUE): ImageBitmap? {
     val bounds = decodeBounds(path) { BitmapFactory.decodeFile(path, it) } ?: return null
-    return decodeWithOomRetry(path, bounds, maxEdge, maxPixels) { BitmapFactory.decodeFile(path, it) }
+    val bitmap = decodeWithOomRetry(path, bounds, maxEdge, maxPixels) {
+        BitmapFactory.decodeFile(path, it)
+    } ?: return null
+    // EXIF 朝向落到像素：竖拍照片此前在预览/缩略图里横置。
+    val orientation = runCatching {
+        ExifInterface(path).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    return applyExifOrientation(bitmap, orientation).asImageBitmap()
 }
 
 /** 采样解码内存中的图片字节。 */
@@ -73,7 +84,35 @@ fun decodeSampledBitmap(bytes: ByteArray, maxEdge: Int, maxPixels: Long = Long.M
     val what = "byte[${bytes.size}]"
     val decode: (BitmapFactory.Options) -> Bitmap? = { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }
     val bounds = decodeBounds(what, decode) ?: return null
-    return decodeWithOomRetry(what, bounds, maxEdge, maxPixels, decode)
+    val bitmap = decodeWithOomRetry(what, bounds, maxEdge, maxPixels, decode) ?: return null
+    val orientation = runCatching {
+        ExifInterface(java.io.ByteArrayInputStream(bytes)).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    return applyExifOrientation(bitmap, orientation).asImageBitmap()
+}
+
+private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.postRotate(90f); matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.postRotate(270f); matrix.postScale(-1f, 1f)
+        }
+        else -> return bitmap
+    }
+    return runCatching {
+        Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            .also { if (it !== bitmap) bitmap.recycle() }
+    }.getOrDefault(bitmap)
 }
 
 /** 只读图片宽高，不真正分配像素内存。 */
@@ -100,11 +139,11 @@ private fun decodeWithOomRetry(
     maxEdge: Int,
     maxPixels: Long,
     decode: (BitmapFactory.Options) -> Bitmap?
-): ImageBitmap? {
+): Bitmap? {
     var sample = calculateInSampleSize(bounds.first, bounds.second, maxEdge, maxPixels)
     repeat(OOM_RETRIES) {
         try {
-            return decode(BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            return decode(BitmapFactory.Options().apply { inSampleSize = sample })
         } catch (e: OutOfMemoryError) {
             FileLogger.w(TAG, "解码 OOM，inSampleSize $sample -> ${sample * 2}: $what")
             sample *= 2

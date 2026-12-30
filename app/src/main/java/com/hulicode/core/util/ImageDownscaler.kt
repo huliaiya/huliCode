@@ -82,6 +82,15 @@ object ImageDownscaler {
             if (sourceSize > maxFallbackBytes) null else Result(mimeType, readOriginalBytes())
 
         if (mimeType.equals("image/gif", ignoreCase = true)) return fallback()
+        // 动画 WebP/APNG 重编码会压成静态首帧：检测 ANIM/acTL 块后
+        // 与 GIF 同口径原样发送（超上限仍由 fallback 拒绝）。
+        if ((mimeType.equals("image/webp", ignoreCase = true) ||
+                mimeType.equals("image/png", ignoreCase = true)) &&
+            sourceSize <= maxFallbackBytes
+        ) {
+            val original = runCatching { readOriginalBytes() }.getOrNull()
+            if (original != null && isAnimated(original)) return Result(mimeType, original)
+        }
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             readBounds(bounds)
@@ -128,6 +137,12 @@ object ImageDownscaler {
         } catch (_: Exception) {
             fallback()
         }
+    }
+
+    private fun isAnimated(bytes: ByteArray): Boolean {
+        // WebP: RIFF....WEBP + ANIM chunk；APNG: acTL chunk。
+        val head = String(bytes, 0, minOf(bytes.size, 64 * 1024), Charsets.ISO_8859_1)
+        return head.contains("ANIM") || head.contains("acTL")
     }
 
     /** 重编码会丢掉 EXIF，朝向必须先落到像素上，否则手机竖拍的照片会横着发给模型。 */

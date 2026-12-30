@@ -175,8 +175,10 @@ fun navBarBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Co
         FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
         FloatingTabBarStyle.DEFAULT -> defaultColor.copy(alpha = maxOf(defaultColor.alpha, 0.94f))
     }
-    // 整宽栏下是代码/网页文字，导航透明度不连带压到透字。
-    return base.copy(alpha = maxOf(base.alpha * navAlpha, 0.88f))
+    // 整宽栏下是代码/网页文字，默认高不透明；用户主动拖导航透明度时
+    // 整段行程都要有效，此前下限 0.88 让滑杆大半程对顶栏无效。
+    // 下限收到 0.55（滑杆最低 0.4 仍留可读底），不再假装生效。
+    return base.copy(alpha = maxOf(base.alpha * navAlpha, 0.55f))
 }
 
 /** 顶栏容器色：跟随三风格（全局液态玻璃强制玻璃档），整宽栏高不透明口径。 */

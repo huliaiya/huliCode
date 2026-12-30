@@ -37,7 +37,9 @@ object JankLogger {
     private const val FRAME_JANK_MS = 120L
     /** 帧间隔超过该值视为暂停/切后台残留，不记。 */
     private const val FRAME_IGNORE_MS = 10_000L
-    private const val WATCHDOG_POLL_MS = 500L
+    // 1 秒一轮足够检出 1.5 秒主线程阻塞；此前 500ms 唤醒投递心跳，
+    // 前台常驻时无谓耗电翻倍。
+    private const val WATCHDOG_POLL_MS = 1_000L
     /** 主线程心跳超过该时长未执行，判定被堵并抓栈。 */
     private const val MAIN_BLOCK_MS = 1_500L
     private const val MIN_RECORD_INTERVAL_MS = 2_000L
@@ -60,8 +62,7 @@ object JankLogger {
     private var lastHeartbeatMs = 0L
     @Volatile
     private var blockReportedForBeat = 0L
-    @Volatile
-    private var lastRecordMs = 0L
+    private val lastRecordMsAtomic = java.util.concurrent.atomic.AtomicLong(0L)
     private var watchdogThread: Thread? = null
 
     private val frameCallback = object : Choreographer.FrameCallback {
@@ -141,14 +142,23 @@ object JankLogger {
     private fun record(message: String, force: Boolean = false) {
         val dir = logDir ?: return
         val nowMs = System.currentTimeMillis()
-        if (!force && nowMs - lastRecordMs < MIN_RECORD_INTERVAL_MS) return
-        lastRecordMs = nowMs
-        val runtime = Runtime.getRuntime()
-        val heapMb = (runtime.totalMemory() - runtime.freeMemory()) / 1024 / 1024
-        val maxMb = runtime.maxMemory() / 1024 / 1024
-        val line = "${timestampFormat.format(java.time.Instant.ofEpochMilli(nowMs))} WARN [Jank] " +
-            "${LogRedactor.redact(message)} heap=${heapMb}/${maxMb}MB\n"
+        if (!force) {
+            // 原子节流：帧回调（主线程）与看门狗线程并发 record 时不重复记。
+            while (true) {
+                val last = lastRecordMsAtomic.get()
+                if (nowMs - last < MIN_RECORD_INTERVAL_MS) return
+                if (lastRecordMsAtomic.compareAndSet(last, nowMs)) break
+            }
+        } else {
+            lastRecordMsAtomic.set(nowMs)
+        }
+        // 格式化/脱敏/堆统计移 io 线程：此前在主线程做，卡顿日志本身加重卡顿。
         ioExecutor.execute {
+            val runtime = Runtime.getRuntime()
+            val heapMb = (runtime.totalMemory() - runtime.freeMemory()) / 1024 / 1024
+            val maxMb = runtime.maxMemory() / 1024 / 1024
+            val line = "${timestampFormat.format(java.time.Instant.ofEpochMilli(nowMs))} WARN [Jank] " +
+                "${LogRedactor.redact(message)} heap=${heapMb}/${maxMb}MB\n"
             runCatching {
                 val file = File(dir, "jank-${fileNameFormat.format(java.time.Instant.ofEpochMilli(nowMs))}.txt")
                 if (file.length() > MAX_FILE_BYTES) {
@@ -175,18 +185,32 @@ object JankLogger {
         val dir = logDir ?: return false
         if (fileName.contains('/') || fileName.contains('\\') || !fileName.startsWith("jank-")) return false
         val target = File(dir, fileName)
-        return target.exists() && target.isFile && runCatching { target.delete() }.getOrDefault(false)
+        // 排 ioExecutor 与追加写串行，避免删后旧写入又把文件建回来。
+        val deleted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        ioExecutor.execute {
+            deleted.set(target.exists() && target.isFile &&
+                runCatching { target.delete() }.getOrDefault(false))
+            latch.countDown()
+        }
+        runCatching { latch.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        return deleted.get()
     }
 
     /** 清空全部卡顿日志，返回释放字节数。 */
     fun clearLogs(): Long {
         val dir = logDir ?: return 0L
-        var freed = 0L
-        dir.listFiles { f -> f.isFile && f.name.startsWith("jank-") }?.forEach { file ->
-            val size = file.length()
-            if (runCatching { file.delete() }.getOrDefault(false)) freed += size
+        val freed = java.util.concurrent.atomic.AtomicLong(0)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        ioExecutor.execute {
+            dir.listFiles { f -> f.isFile && f.name.startsWith("jank-") }?.forEach { file ->
+                val size = file.length()
+                if (runCatching { file.delete() }.getOrDefault(false)) freed.addAndGet(size)
+            }
+            latch.countDown()
         }
-        return freed
+        runCatching { latch.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+        return freed.get()
     }
 
     private fun cleanupOldLogs(dir: File) {
