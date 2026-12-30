@@ -200,7 +200,7 @@ object ContextLimitLearning {
             val victim = limits.keys.firstOrNull() ?: break
             limits.remove(victim)
         }
-        return stored.limit
+        return stored?.limit
     }
 
     /** 测试用：清掉全部学习结果。 */
