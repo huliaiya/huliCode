@@ -21,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Authenticator
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -32,6 +33,10 @@ import java.io.InputStreamReader
 import java.net.BindException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
@@ -109,18 +114,44 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                 .callTimeout(25, TimeUnit.SECONDS)
                 .build()
         }
+
+        // 直连客户端（绕开全局代理）：全局代理节点连不上代换域名/Gitee 时，
+        // 同一路由重试多少次都救不回来（代理 selector 只给一条路由，
+        // OkHttp 不会自动回退直连），授权整单判网络失败。重试时与代理
+        // 路由交替，任一路由通即可；目标都是写死的官方/自有域名，
+        // 直连不扩大暴露面。系统级 VPN 不受此影响（仍走 VPN 隧道）。
+        val DIRECT_SELECTOR: ProxySelector = object : ProxySelector() {
+            override fun select(uri: URI): List<Proxy> = listOf(Proxy.NO_PROXY)
+            override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
+        }
+
+        val DIRECT_FAST_CLIENT: OkHttpClient by lazy {
+            FAST_CLIENT.newBuilder()
+                .proxy(Proxy.NO_PROXY)
+                .proxySelector(DIRECT_SELECTOR)
+                .proxyAuthenticator(Authenticator.NONE)
+                .build()
+        }
+
+        val DIRECT_SHARED_CLIENT: OkHttpClient by lazy {
+            SHARED_CLIENT.newBuilder()
+                .proxy(Proxy.NO_PROXY)
+                .proxySelector(DIRECT_SELECTOR)
+                .proxyAuthenticator(Authenticator.NONE)
+                .build()
+        }
     }
 
     // ---------- GitLab 设备码 ----------
 
     override suspend fun requestGitLabDeviceCode(clientId: String): GitLabDeviceCode =
         withContext(Dispatchers.IO) {
-            withNetworkRetry {
+            withNetworkRetry { client ->
                 val form = FormBody.Builder()
                     .add("client_id", clientId)
                     .add("scope", GitOAuth.GITLAB_SCOPE)
                     .build()
-                val obj = postForm("https://gitlab.com/oauth/authorize_device", form)
+                val obj = postForm("https://gitlab.com/oauth/authorize_device", form, client)
                 obj.errorCode()?.let { throw IllegalStateException(it) }
                 val verificationUri = obj.string("verification_uri_complete")
                     .ifBlank { obj.string("verification_uri") }
@@ -146,7 +177,13 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             .add("device_code", deviceCode)
             .add("grant_type", DEVICE_GRANT_TYPE)
             .build()
-        val obj = postForm("https://gitlab.com/oauth/token", form)
+        val obj = try {
+            postForm("https://gitlab.com/oauth/token", form)
+        } catch (e: IOException) {
+            // 代理路由不通时直连再试一次：轮询间隔由上层控制，
+            // 这里多一次直连尝试不打乱 slow_down 节奏。
+            postForm("https://gitlab.com/oauth/token", form, DIRECT_FAST_CLIENT)
+        }
         obj.tokensOrNull()?.let { return@withContext OAuthPollResult.Success(it) }
         when (obj.errorCode()) {
             "authorization_pending" -> OAuthPollResult.Pending
@@ -177,8 +214,8 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             // 无秘密的代换请求与窃取者无区别。秘密由上层每次授权随机生成。
             check(localSecret.isNotBlank() && state.isNotBlank()) { "local_secret_required" }
             try {
-                return@withContext withProxyRetry(proxyUrl) { base ->
-                    val obj = postProxyWithIntent(base, "/gitee/token", localSecret, state) {
+                return@withContext withProxyRetry(proxyUrl) { base, client ->
+                    val obj = postProxyWithIntent(base, "/gitee/token", localSecret, state, client) {
                         addProperty("code", code)
                         addProperty("redirect_uri", GitOAuth.GITEE_REDIRECT_URI)
                     }
@@ -192,7 +229,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                 // 本机有 Secret：代换不可用时直连兜底，不让 Worker 故障挡住授权。
             }
         }
-        withNetworkRetry(attempts = if (proxy != null) 2 else 3) {
+        withNetworkRetry(attempts = if (proxy != null) 2 else 3) { client ->
             val form = FormBody.Builder()
                 .add("grant_type", "authorization_code")
                 .add("code", code)
@@ -200,7 +237,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
                 .add("client_secret", clientSecret)
                 .add("redirect_uri", GitOAuth.GITEE_REDIRECT_URI)
                 .build()
-            val obj = postForm("https://gitee.com/oauth/token", form)
+            val obj = postForm("https://gitee.com/oauth/token", form, client)
             obj.tokensOrNull() ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
         }
     }
@@ -223,10 +260,10 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             val proxy = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/refresh")
             if (proxy != null) {
                 try {
-                    val tokens = withProxyRetry(proxyUrl) { base ->
+                    val tokens = withProxyRetry(proxyUrl) { base, client ->
                         // 刷新同样登记一次性意图并带本机秘密，Worker 校验后才代换。
                         val obj = postProxyWithIntent(
-                            base, "/gitee/refresh", GitOAuth.randomToken(32), ""
+                            base, "/gitee/refresh", GitOAuth.randomToken(32), "", client
                         ) {
                             addProperty("refresh_token", refreshToken)
                         }
@@ -257,8 +294,8 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         }
         require(url.startsWith("https://")) { "oauth_refresh_endpoint_not_https" }
         val form = builder.build()
-        val tokens = withNetworkRetry(attempts = 3) {
-            val obj = postForm(url, form)
+        val tokens = withNetworkRetry(attempts = 3) { client ->
+            val obj = postForm(url, form, client)
             obj.tokensOrNull() ?: throw IllegalStateException(obj.errorCode() ?: "unknown_error")
         }
         // 服务端未轮换 refresh token 时保留旧的。
@@ -277,13 +314,15 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             else -> throw IllegalStateException("unsupported_oauth_platform")
         }
         // GET 幂等，可多重试几次：刚换到令牌就因一次连接重置判失败最伤体验。
-        withNetworkRetry(attempts = 4) {
+        withNetworkRetry(
+            attempts = 4, proxied = SHARED_CLIENT, direct = DIRECT_SHARED_CLIENT
+        ) { client ->
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
                 .header("Authorization", "Bearer $accessToken")
                 .build()
-            SHARED_CLIENT.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("http_${resp.code}")
                 val obj = parseJsonObject(resp.readBoundedString())
                     ?: throw IllegalStateException("http_${resp.code}")
@@ -575,12 +614,19 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
     // invalid_grant，由上层映射成「重新发起授权」的友好文案，不会误报成功。
     // 最终仍是 IOException 时归一化为 network_unavailable，界面不再直出
     // 「Connection reset」这类英文原始报错。
-    private suspend fun <T> withNetworkRetry(attempts: Int = 3, block: () -> T): T {
+    private suspend fun <T> withNetworkRetry(
+        attempts: Int = 3,
+        proxied: OkHttpClient = FAST_CLIENT,
+        direct: OkHttpClient = DIRECT_FAST_CLIENT,
+        block: (OkHttpClient) -> T
+    ): T {
         var last: Exception? = null
         repeat(attempts) { attempt ->
             currentCoroutineContext().ensureActive()
             try {
-                return block()
+                // 代理与直连交替：全局代理不通时第二次尝试就换直连，
+                // 不在同一条死路由上把重试次数耗光。
+                return block(if (attempt % 2 == 0) proxied else direct)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -602,7 +648,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
      */
     private suspend fun <T> withProxyRetry(
         proxyUrl: String,
-        block: (String) -> T
+        block: (String, OkHttpClient) -> T
     ): T {
         val bases = GitOAuth.proxyBaseUrls(proxyUrl)
         check(bases.isNotEmpty()) { "proxy_not_configured" }
@@ -610,7 +656,16 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         repeat(6) { attempt ->
             currentCoroutineContext().ensureActive()
             try {
-                return block(bases[attempt % bases.size])
+                // 每轮先两入口走代理、下一轮两入口直连、再下一轮回代理：
+                // 入口与路由两个维度都轮换，单入口被重置或代理不通
+                // 都不会把 6 次重试耗在同一条死路上。意图登记与代换
+                // 同入口同路由（整步一起重试）。
+                val client = if ((attempt / bases.size) % 2 == 0) {
+                    FAST_CLIENT
+                } else {
+                    DIRECT_FAST_CLIENT
+                }
+                return block(bases[attempt % bases.size], client)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -648,6 +703,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         path: String,
         localSecret: String,
         state: String,
+        client: OkHttpClient = FAST_CLIENT,
         fill: JsonObject.() -> Unit
     ): JsonObject {
         val intentEndpoint = GitOAuth.proxyEndpoint(proxyUrl, "/gitee/intent")
@@ -655,7 +711,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         val endpoint = GitOAuth.proxyEndpoint(proxyUrl, path)
             ?: throw IllegalStateException("proxy_not_configured")
         val intent = try {
-            postJson(intentEndpoint, JsonObject().apply {
+            postJson(intentEndpoint, client, JsonObject().apply {
                 addProperty("secret_hash", GitOAuth.localSecretHash(localSecret))
                 if (state.isNotBlank()) addProperty("state_hash", GitOAuth.localSecretHash(state))
             })
@@ -666,7 +722,7 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             if (!GitOAuth.isLegacyProxyFallbackAllowed()) {
                 throw IllegalStateException("legacy_proxy_outdated")
             }
-            return postJson(endpoint, JsonObject().apply { fill() })
+            return postJson(endpoint, client, JsonObject().apply { fill() })
         }
         if (GitOAuth.isLegacyProxyIntentMissing(intent.errorCode())) {
             // 线上仍是旧版 Worker（无 /gitee/intent）：回退旧版无意图
@@ -675,11 +731,11 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
             if (!GitOAuth.isLegacyProxyFallbackAllowed()) {
                 throw IllegalStateException("legacy_proxy_outdated")
             }
-            return postJson(endpoint, JsonObject().apply { fill() })
+            return postJson(endpoint, client, JsonObject().apply { fill() })
         }
         val intentId = intent.string("intent_id").takeIf { it.isNotBlank() }
             ?: throw IllegalStateException(intent.errorCode() ?: "intent_failed")
-        return postJson(endpoint, JsonObject().apply {
+        return postJson(endpoint, client, JsonObject().apply {
             fill()
             addProperty("intent_id", intentId)
             addProperty("local_secret", localSecret)
@@ -687,25 +743,29 @@ class GitOAuthClient @Inject constructor() : GitOAuthPort {
         })
     }
 
-    private fun postForm(url: String, form: FormBody): JsonObject {
+    private fun postForm(
+        url: String, form: FormBody, client: OkHttpClient = FAST_CLIENT
+    ): JsonObject {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .post(form)
             .build()
-        FAST_CLIENT.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             return parseJsonObject(resp.readBoundedString())
                 ?: throw IllegalStateException("http_${resp.code}")
         }
     }
 
-    private fun postJson(url: String, json: JsonObject): JsonObject {
+    private fun postJson(
+        url: String, client: OkHttpClient, json: JsonObject
+    ): JsonObject {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
             .post(json.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
-        FAST_CLIENT.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             val obj = parseJsonObject(resp.readBoundedString())
             if (resp.code >= 500) {
                 // 优先透出 Worker 的具体错误码（upstream_unavailable 等，可重试判定用）。
