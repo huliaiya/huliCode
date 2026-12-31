@@ -4,7 +4,7 @@ import org.junit.Test
 
 class ModelContextPolicyTest {
 
-    // ---------- preserveRecentTokens：usableTokens / 8 后 clamp 到 [2000, 128000] ----------
+    // ---------- preserveRecentTokens：usableTokens / 8 后 clamp 到 [2000, 32000] ----------
 
     @Test
     fun preserveRecentTokens_zero_clampedToMinimum() {
@@ -31,17 +31,23 @@ class ModelContextPolicyTest {
         assertEquals(9_999, ModelContextPolicy.preserveRecentTokens(79_999))
     }
 
-    /** 上界边界：整除后恰好 128000 以及略超（整除截断仍为 128000）。 */
+    /** 上界边界：整除后恰好 32000 以及略超（整除截断仍为 32000）。 */
     @Test
     fun preserveRecentTokens_atMaximum_boundary() {
-        assertEquals(128_000, ModelContextPolicy.preserveRecentTokens(1_024_000))
-        assertEquals(128_000, ModelContextPolicy.preserveRecentTokens(1_024_001))
+        assertEquals(32_000, ModelContextPolicy.preserveRecentTokens(256_000))
+        assertEquals(32_000, ModelContextPolicy.preserveRecentTokens(256_001))
+    }
+
+    /** 1M 窗口不再原样保留约 124K 最近原文，压缩后总量明显低于窗口。 */
+    @Test
+    fun preserveRecentTokens_millionWindow_cappedAt32k() {
+        assertEquals(32_000, ModelContextPolicy.preserveRecentTokens(991_808))
     }
 
     /** 超过上界时 clamp 到上界，包括超大值与 Int.MAX_VALUE。 */
     @Test
     fun preserveRecentTokens_aboveMaximum_clampedToMaximum() {
-        assertEquals(128_000, ModelContextPolicy.preserveRecentTokens(Int.MAX_VALUE))
+        assertEquals(32_000, ModelContextPolicy.preserveRecentTokens(Int.MAX_VALUE))
     }
 
     /** 负数（理论上不会出现）同样被 clamp 到下界。 */

@@ -3,7 +3,7 @@ object ModelContextPolicy {
     const val DEFAULT_CONTEXT_TOKENS = 128_000
     const val MIN_CONTEXT_TOKENS = 1_024
     const val MIN_PRESERVE_RECENT_TOKENS = 2_000
-    const val MAX_PRESERVE_RECENT_TOKENS = 128_000
+    const val MAX_PRESERVE_RECENT_TOKENS = 32_000
     const val CHARS_PER_TOKEN = 4
 
     // 压缩分块预算的保守口径：代码/JSON 等内容的真实 token 密度高于自然语言，
@@ -11,7 +11,10 @@ object ModelContextPolicy {
     const val COMPACTION_CHARS_PER_TOKEN = 3
     const val COMPACTION_BUDGET_RATIO = 0.8
 
-    // 压缩时原样保留的最近上下文按窗口大小取（1/8），上下限兜底，避免大窗口只留固定 20K。
+    // 压缩时原样保留的最近上下文按窗口大小取（1/8），上限封顶 32K：此前上限 128K，
+    // 1M 窗口模型压缩后原样保留约 124K 最近原文，加上固定开销与摘要仍有 131K，
+    // 看起来像没压多少，下一轮也容易再撞上游实际上限。32K 最近原文足够接续，
+    // 更早内容由摘要（模型/本地兜底均封顶约 4K）承载目标、待办与关键文件。
     fun preserveRecentTokens(usableTokens: Int): Int =
         (usableTokens / 8).coerceIn(MIN_PRESERVE_RECENT_TOKENS, MAX_PRESERVE_RECENT_TOKENS)
 
