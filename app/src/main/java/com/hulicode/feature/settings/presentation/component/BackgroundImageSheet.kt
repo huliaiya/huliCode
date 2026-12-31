@@ -63,7 +63,7 @@ internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int)
     }
     // OOM 降采样重试给足档位（sample 最高再翻 16 倍）：堆压力下首档
     // 解码失败就放弃会让背景图整页消失且无重试入口，宁可更糊也要画出来。
-    repeat(5) {
+    for (attempt in 0 until 5) {
         try {
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val decoded = BitmapFactory.decodeFile(path, opts)
