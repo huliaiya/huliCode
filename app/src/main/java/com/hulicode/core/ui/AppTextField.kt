@@ -50,14 +50,25 @@ fun appTextFieldColors(
         transparentContainer -> unfocusedContainerColor
         // MIUI 输入框此前 alpha=1 实心，有背景图时整块盖住；
         // 0.90 与 MIUI 卡面同口径，背景 faint 透出不透字。
-        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
-        glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+        // MIUI 无壁纸纯色、有壁纸跟卡面映射上限保可读；玻璃跟卡面 alpha。
+        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+            alpha = if (MaterialTheme.colorScheme.background.alpha < 1f) {
+                maxOf(0.86f, MaterialTheme.semanticColors.cardSurface.alpha)
+            } else 1f
+        )
+        glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+            alpha = 0.35f + 0.45f * com.hulicode.core.theme.LocalCardAlpha.current
+        )
         else -> unfocusedContainerColor
     }
     val effectiveFocusedContainer = when {
         transparentContainer -> focusedContainerColor
-        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
-        glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        miui -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+            alpha = if (MaterialTheme.colorScheme.background.alpha < 1f) 0.92f else 1f
+        )
+        glass -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(
+            alpha = 0.50f + 0.40f * com.hulicode.core.theme.LocalCardAlpha.current
+        )
         else -> focusedContainerColor
     }
     return OutlinedTextFieldDefaults.colors(

@@ -58,12 +58,15 @@ fun AppDropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismissRequest,
             modifier = modifier,
-            containerColor = opaqueOverlayColor(),
+            // MIUI：miuix surfaceContainer 纯色面 + 16dp 圆角，与底栏弹层一致。
+            shape = RoundedCornerShape(if (miui) 16.dp else 4.dp),
+            containerColor = if (miui) {
+                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
+            } else opaqueOverlayColor(),
             tonalElevation = 0.dp,
-            // Popup 独立窗口不继承主窗口 FLAG_SECURE，跟随开关增删。
+            shadowElevation = if (miui) 2.dp else 8.dp,
             content = {
                 SecureOverlayWindowEffect()
-                // Popup 独立窗口：清掉主窗口 Backdrop，菜单内玻璃控件走磨砂兜底。
                 OverlayGlassContent { content() }
             }
         )

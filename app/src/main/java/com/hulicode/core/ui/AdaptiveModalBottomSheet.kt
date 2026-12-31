@@ -169,7 +169,10 @@ fun AdaptiveModalBottomSheet(
             onDismissRequest = onDismissRequest,
             modifier = modifier.then(glassBorderModifier),
             sheetState = sheetState,
-            shape = shape,
+            // MIUI 顶角固定 16dp（miuix），不吃卡片圆角滑块。
+            shape = if (miuiGlobal && shape == BottomSheetDefaults.ExpandedShape) {
+                RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+            } else shape,
             containerColor = effectiveContainerColor,
             contentColor = effectiveContentColor,
             tonalElevation = 0.dp,
@@ -209,7 +212,8 @@ fun AdaptiveModalBottomSheet(
                     .heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.85f).dp),
                 // 弹窗圆角跟随卡片圆角设置（下限 16dp 保弹层辨识）。
                 shape = RoundedCornerShape(
-                    maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+                    if (miuiGlobal) 16.dp
+                    else maxOf(12f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
                 ),
                 color = effectiveContainerColor,
                 contentColor = effectiveContentColor,

@@ -472,7 +472,7 @@ internal fun WelcomeState(
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     pluginEntries.take(3).forEach { entry ->
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = maxOf(MaterialTheme.colorScheme.surfaceVariant.alpha * 0.9f, 0.82f)),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MaterialTheme.colorScheme.surfaceVariant.alpha * 0.9f),
                             shape = RoundedCornerShape(Radius.sm),
                             modifier = Modifier.widthIn(max = 360.dp)
                         ) {

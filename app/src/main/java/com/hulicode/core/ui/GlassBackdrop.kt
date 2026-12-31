@@ -205,9 +205,11 @@ fun Modifier.liquidGlassSurface(
     // frostedOverlay 此前只声明未生效：弹层容器已高不透明兜底，
     // 卡面 tint 减半露出磨砂底，不再近实心白面。
     val effectiveTintAlpha = if (frostedOverlay) tintAlpha * 0.5f else tintAlpha
-    val tint = tintColor?.copy(alpha = effectiveTintAlpha * alphaScale)
-        ?: if (light) Color.White.copy(alpha = effectiveTintAlpha * alphaScale)
-        else Color.Black.copy(alpha = effectiveTintAlpha * alphaScale)
+    // tint 不再乘 alphaScale：整层 graphicsLayer 已乘一次，此前双乘使
+    // 导航透明度滑杆非线性（navAlpha=0.4 时 tint 只剩 0.064 倍）。
+    val tint = tintColor?.copy(alpha = effectiveTintAlpha)
+        ?: if (light) Color.White.copy(alpha = effectiveTintAlpha)
+        else Color.Black.copy(alpha = effectiveTintAlpha)
     // alphaScale 是导航透明度：必须作用于整个折射面，只乘 tint 时采样层仍不透明、滑块像没用。
     // graphicsLayer 会连内容一起淡，钳下限保图标/文字可读。
     // 导航透明度滑杆范围 0.4~1：此前钳下限 0.65，滑杆后半程无效。
@@ -271,7 +273,13 @@ fun Modifier.liquidGlassSurface(
         // 此前深色只给白 15% 左右，下层文字直接透上来。
         this.then(tallGuard).clip(shape)
             .background(
-                (tintColor ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(
+                // 强档（分段滑块/水滴）兜底用更高一档色阶：此前轨道与滑块
+                // 同为 surfaceContainerHigh 只差 alpha，弹层内选中态几乎不可见。
+                (tintColor ?: if (strongRefraction) {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }).copy(
                     // 无 Backdrop 多在弹层/菜单/抽屉：下层是对话文字，
                     // 0.68~0.88 会透字并露出下层边框成横线，兜底近不透明。
                     alpha = if (hasBackdrop && (frostedWeak || tallWeak || !refraction)) {
@@ -279,9 +287,15 @@ fun Modifier.liquidGlassSurface(
                         // 背景层就在卡面之后，半透明磨砂让壁纸透出且随卡片
                         // 透明度滑块变化，不再与短组真折射拼成实心白块、
                         // 拖滑块长组纹丝不动。弹层无背景层不走这里。
-                        ((0.50f + tintAlpha * 0.60f) * alphaScale)
-                            .coerceIn(0.50f, 0.72f)
-                    } else if (frostedOverlay) {
+                        // 长组/极低内存磨砂改吃卡片透明度滑块全程映射
+                        // 0.40~0.72：此前 tint 公式实际只在 0.55~0.62 间动，
+                        // 滑杆全程只变 0.067 且与短组真折射材质断层。
+                        (0.40f + 0.32f * ((com.hulicode.core.theme.LocalCardAlpha.current
+                            .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)) * alphaScale
+                    } else if (frostedOverlay || !hasBackdrop && !strongRefraction) {
+                        // 弹层内弱档卡面默认按磨砂口径：容器已全不透明兜底
+                        // 防透字，卡面再 0.88 起与容器同色成白板贴白卡；
+                        // 此前靠调用方记得传 frostedOverlay，21 处仅 3 处传。
                         // 弹层容器本身不透明，卡面可透出磨砂底。
                         ((0.62f + tintAlpha * 0.30f) * alphaScale)
                             .coerceIn(0.62f, 0.90f)
@@ -311,7 +325,8 @@ fun Modifier.globalCardSurface(
     defaultColor: Color,
     tintColor: Color? = null,
     frostedOverlay: Boolean = false,
-    refraction: Boolean = true
+    refraction: Boolean = true,
+    alphaScale: Float = 1f
 ): Modifier {
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
@@ -331,24 +346,27 @@ fun Modifier.globalCardSurface(
                     // 不再整页纯色卡面把背景图盖到只剩 8dp 间隙细条
                     // （rc.30 真机仍报失效）；无背景图时维持原公式，
                     // 滑块低档微微透出 miuix 灰底/黑底、默认纯色面。
-                    alpha = if (MaterialTheme.colorScheme.background.alpha < 1f) {
+                    alpha = (if (MaterialTheme.colorScheme.background.alpha < 1f) {
                         // 与主题层 miuiCardAlpha 同映射 0.52~0.80，壁纸明确透出。
                         0.52f + 0.28f * ((com.hulicode.core.theme.LocalCardAlpha.current
                             .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
                     } else {
-                        (0.70f + 0.30f *
-                            com.hulicode.core.theme.LocalCardAlpha.current)
-                            .coerceIn(0.70f, 1f)
-                    }
+                        // 无壁纸纯色不变，与主题层语义卡面恒 1 统一；此前
+                        // 0.79~1.0 透灰底，同一页两种卡拖滑块一个变一个不变。
+                        1f
+                    }) * alphaScale
                 )
             )
         glass -> liquidGlassSurface(
             shape,
-            tintAlpha = 0.04f + 0.16f * com.hulicode.core.theme.LocalCardAlpha.current,
+            // tint 映射放大 0.11~0.32：此前 0.088~0.20 滑杆效果弱，
+            // 且与外观预览语义卡面 0.20~0.68 透度不一致。
+            tintAlpha = 0.02f + 0.30f * com.hulicode.core.theme.LocalCardAlpha.current,
             strongRefraction = false,
             tintColor = tintColor,
             frostedOverlay = frostedOverlay,
-            refraction = refraction
+            refraction = refraction,
+            alphaScale = alphaScale
         )
         else -> clip(shape).background(defaultColor)
     }
@@ -366,7 +384,9 @@ fun Modifier.globalTopBarSurface(): Modifier = globalCardSurface(
     RectangleShape,
     MaterialTheme.colorScheme.surface.copy(
         alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.92f)
-    )
+    ),
+    // 顶栏吃导航透明度滑杆：此前只吃卡片透明度，拖导航滑杆顶栏不动。
+    alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current
 )
 
 /** 全局 MIUI 时卡片圆角照 miuix CardDefaults.CornerRadius 固定 16dp，其余用调用方圆角。 */
@@ -406,7 +426,10 @@ fun GlobalPrimaryButton(
         )
         else -> Modifier.clip(shape).background(primary)
     }
-    val contentColor = if (!miui && glass) {
+    // 弹层内无 Backdrop 兜底是 primary 实心面，文字须 onPrimary；
+    // 真折射时才用 onSurface（浅色玻璃上白字看不清）。
+    val inOverlay = LocalGlassBackdrop.current == null
+    val contentColor = if (!miui && glass && !inOverlay) {
         MaterialTheme.colorScheme.onSurface
     } else {
         MaterialTheme.colorScheme.onPrimary

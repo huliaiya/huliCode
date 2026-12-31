@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 
 /**
@@ -41,11 +42,17 @@ fun AppAlertDialog(
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties()
 ) {
+    val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val effectiveContainerColor = if (containerColor == Color.Unspecified) {
-        opaqueOverlayColor()
+        // MIUI：miuix surfaceContainer 纯色面，与底栏弹层一致。
+        if (miui) androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 1f)
+        else opaqueOverlayColor()
     } else {
         containerColor.copy(alpha = 1f)
     }
+    val effectiveShape = if (miui && shape == AlertDialogDefaults.shape) {
+        androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+    } else shape
     AlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
@@ -59,12 +66,12 @@ fun AppAlertDialog(
         icon = icon,
         title = title,
         text = text,
-        shape = shape,
+        shape = effectiveShape,
         containerColor = effectiveContainerColor,
         iconContentColor = iconContentColor,
         titleContentColor = titleContentColor,
         textContentColor = textContentColor,
-        tonalElevation = tonalElevation,
+        tonalElevation = if (miui) 0.dp else tonalElevation,
         properties = properties
     )
 }

@@ -229,7 +229,7 @@ fun FloatingSelectionBar(
         exit = slideOutVertically { it } + fadeOut()
     ) {
         val isLight = MaterialTheme.colorScheme.background.luminance() > 0.5f
-        val shape = RoundedCornerShape(Radius.lg)
+        val shape = RoundedCornerShape(globalCardCornerDp(Radius.lg.value).dp)
         // 材质跟随导航栏风格：液态玻璃半透明白雾面（与 FloatingTabBar 同参数），
         // MIUI 卡片面 + 主题色浅边框，默认保持卡片面 + subtle 边框。
         val barStyle = effectiveNavBarStyle(LocalFloatingTabBarStyle.current)
@@ -248,6 +248,7 @@ fun FloatingSelectionBar(
                     if (barStyle == FloatingTabBarStyle.LIQUID_GLASS) {
                         Modifier.liquidGlassSurface(
                             shape, tintAlpha = 0.30f, strongRefraction = false,
+                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current,
                             highlightAlphaScale = 0.6f
                         )
                     } else {

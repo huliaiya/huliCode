@@ -175,7 +175,7 @@ private fun FloatingCapsuleBottomBar(
                 .width(floatingNavBarWidth(maxWidth))
                 .height(62.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.3f))
                 .shadow(
-                    elevation = if (miui) 6.dp else 14.dp,
+                    elevation = if (miui) 1.dp else 14.dp,
                     shape = RoundedCornerShape(50),
                     ambientColor = Color.Black.copy(alpha = 0.18f),
                     spotColor = Color.Black.copy(alpha = 0.18f)
@@ -188,10 +188,13 @@ private fun FloatingCapsuleBottomBar(
                         MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
                     )
                 )
-                .border(
-                    width = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (miui) 0.55f else 0.6f),
-                    shape = RoundedCornerShape(50)
+                // MIUI 无描边靠明度分层，与子导航一致。
+                .then(
+                    if (miui) Modifier else Modifier.border(
+                        width = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(50)
+                    )
                 )
                 .padding(4.dp)
                 .selectableGroup(),
@@ -208,14 +211,20 @@ private fun FloatingCapsuleBottomBar(
                 val pillColor by animateColorAsState(
                     targetValue = when {
                         !selected -> Color.Transparent
-                        miui -> MaterialTheme.colorScheme.secondaryContainer
+                        miui -> com.hulicode.core.ui.navBarPillColor(
+                            com.hulicode.core.ui.FloatingTabBarStyle.MIUI, selected = true
+                        )
                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                     },
                     label = "capsule-tab-pill"
                 )
-                val contentColor =
-                    if (selected) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface
+                // MIUI 选中 onSurface 加粗、未选中 40%（miuix 口径）。
+                val contentColor = when {
+                    miui && selected -> MaterialTheme.colorScheme.onSurface
+                    miui -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                    selected -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)

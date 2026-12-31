@@ -433,7 +433,6 @@ fun FloatingTabBar(
                             RoundedCornerShape(Radius.pill),
                             tintAlpha = 0.38f,
                             lensScale = 1.4f,
-                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current,
                             highlightAlphaScale = 0.6f
                         )
                 )
@@ -657,7 +656,6 @@ fun FloatingTabBar(
                             RoundedCornerShape(Radius.pill),
                             tintAlpha = 0.38f,
                             lensScale = 1.4f,
-                            alphaScale = com.hulicode.core.theme.LocalNavBarAlpha.current,
                             highlightAlphaScale = 0.6f
                         )
                 )

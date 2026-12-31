@@ -66,6 +66,7 @@ import com.hulicode.core.ui.ChevronRotationStyle
 import com.hulicode.core.ui.ContentWidth
 import com.hulicode.core.ui.ExpandableChevronIcon
 import com.hulicode.core.ui.MarkdownContent
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.ui.MarkdownRenderCache
 import com.hulicode.core.ui.formatTokenCount
 import com.hulicode.feature.agent.domain.command.SlashCommandKind
@@ -445,9 +446,18 @@ internal fun AgentMessageItem(
                         } else if (isUser) {
                             // 用户消息：右对齐浅色药丸 + 深色文字（不再整块主题色反白）。
                             Surface(
-                                shape = RoundedCornerShape(ChatStyle.bubbleCorner),
-                                color = chatUserBubbleColor(),
+                                shape = RoundedCornerShape(
+                                    com.hulicode.core.ui.globalCardCornerDp(ChatStyle.bubbleCorner.value).dp
+                                ),
+                                color = androidx.compose.ui.graphics.Color.Transparent,
                                 modifier = Modifier.widthIn(max = maxUserBubbleWidth)
+                                    .globalCardSurface(
+                                        RoundedCornerShape(
+                                            com.hulicode.core.ui.globalCardCornerDp(ChatStyle.bubbleCorner.value).dp
+                                        ),
+                                        chatUserBubbleColor(),
+                                        tintColor = MaterialTheme.colorScheme.primary
+                                    )
                             ) {
                                 SelectionContainer {
                                     CompositionLocalProvider(

@@ -324,6 +324,9 @@ fun AIEditorTheme(
             if (darkTheme) {
                 themeColors.colorScheme.copy(
                     primary = Color(0xFF277AF7), onPrimary = Color.White,
+                    primaryContainer = Color(0xFF1D3557), onPrimaryContainer = Color(0xFFD6E4FF),
+                    tertiary = Color(0xFF277AF7), tertiaryContainer = Color(0xFF2A2A2A),
+                    onTertiaryContainer = Color(0xE6FFFFFF),
                     secondary = Color(0xFF505050), onSecondary = Color.White,
                     secondaryContainer = Color(0xFF434343),
                     background = Color.Black, onBackground = Color(0xE6FFFFFF),
@@ -340,6 +343,9 @@ fun AIEditorTheme(
             } else {
                 themeColors.colorScheme.copy(
                     primary = Color(0xFF3482FF), onPrimary = Color.White,
+                    primaryContainer = Color(0xFFDCE9FF), onPrimaryContainer = Color(0xFF0B3D91),
+                    tertiary = Color(0xFF3482FF), tertiaryContainer = Color(0xFFF0F0F0),
+                    onTertiaryContainer = Color.Black,
                     secondary = Color(0xFFE6E6E6), onSecondary = Color.White,
                     secondaryContainer = Color(0xFFF0F0F0),
                     background = Color(0xFFF7F7F7), onBackground = Color.Black,
@@ -361,8 +367,13 @@ fun AIEditorTheme(
             background = if (pageTransparent) {
                 baseScheme.background.copy(alpha = 0f)
             } else baseScheme.background,
+            // surface 直用作卡面/面板时跟卡面映射，不再恒实心盖壁纸；
+            // 弹层容器走 surfaceContainer* 恒不透明，不受影响。
             surface = baseScheme.surface.copy(
-                alpha = if (effectiveGlass) 0.97f else 1f
+                alpha = if (miuiGlobal) miuiCardAlpha
+                else if (effectiveGlass || hasCustomBackground) {
+                    0.52f + 0.28f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+                } else cardAlpha.coerceIn(0.3f, 1f)
             ),
             surfaceVariant = baseScheme.surfaceVariant.copy(alpha = cardA),
             // BottomSheet/Dialog/菜单容器全不透明，0.94 仍透下层文字与边框线。

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.hulicode.core.theme.semanticColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,11 +101,15 @@ internal fun chatHairlineColor(): Color = MaterialTheme.colorScheme.outlineVaria
 /** 弱面板底色（工具结果、代码区底）：浅色下接近 `#F9FAFB`。 */
 @Composable
 internal fun chatMutedSurfaceColor(): Color =
-    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = maxOf(MaterialTheme.colorScheme.surfaceVariant.alpha * 0.82f, 0.78f))
+    // 不设 alpha 下限：下限 0.78 把主题层卡面映射全钳死、滑块无效。
+    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MaterialTheme.colorScheme.surfaceVariant.alpha * 0.9f)
 
 /** 内容卡底色（差异/代码卡）：浅色下是白底 + 细线，深色下降一档成为「纸面」。 */
 @Composable
-internal fun chatCardSurfaceColor(): Color = MaterialTheme.colorScheme.surface.copy(alpha = maxOf(MaterialTheme.colorScheme.surface.alpha, 0.96f))
+internal fun chatCardSurfaceColor(): Color =
+    // 跟语义卡面 alpha（玻璃 0.20~0.68 / MIUI+壁纸 0.52~0.80），
+    // 此前恒 ≥0.96 实心盖壁纸、滑块无效。
+    MaterialTheme.colorScheme.surface.copy(alpha = MaterialTheme.semanticColors.cardSurface.alpha)
 
 /** 横向 1px 细线，占满可用宽度。 */
 @Composable

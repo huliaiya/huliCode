@@ -78,11 +78,11 @@ fun SegmentedTabs(
     val miui = style == FloatingTabBarStyle.MIUI
     // miuix TabRowColors：轨道 surface、选中面 surfaceContainer，只差一档明度。
     val trackColor = if (miui) {
-        // miuix TabRow：浅色轨道灰、选中白面；深色轨道深灰、选中面更亮一档。
-        // 此前深色轨道 surfaceContainerHigh(#292929) 比选中面
-        // surfaceContainer(#242424) 还亮，选中态看起来像凹陷。
-        if (navBarIsLight()) MaterialTheme.colorScheme.secondaryContainer
-        else MaterialTheme.colorScheme.surfaceContainer
+        // MIUI 轨道同乘导航透明度（此前恒不透明、滑杆无效）。
+        (if (navBarIsLight()) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainer).let {
+            it.copy(alpha = it.alpha * com.hulicode.core.theme.LocalNavBarAlpha.current)
+        }
     } else {
         navBarContainerColor(style, MaterialTheme.semanticColors.mutedSurface)
     }
@@ -91,8 +91,10 @@ fun SegmentedTabs(
             if (navBarIsLight()) MaterialTheme.semanticColors.cardSurface
             else MaterialTheme.semanticColors.capsuleSurface
         FloatingTabBarStyle.MIUI ->
-            if (navBarIsLight()) MaterialTheme.colorScheme.surfaceContainer
-            else MaterialTheme.colorScheme.secondaryContainer
+            (if (navBarIsLight()) MaterialTheme.colorScheme.surfaceContainer
+            else MaterialTheme.colorScheme.secondaryContainer).let {
+                it.copy(alpha = it.alpha * com.hulicode.core.theme.LocalNavBarAlpha.current)
+            }
         else -> navBarPillColor(style, selected = true)
     }
     val resolvedSelectedColor = when {
@@ -173,9 +175,10 @@ fun SegmentedTabs(
                     }
                     .then(
                         if (liquid) {
+                            // 父轨道 graphicsLayer 已乘 navAlpha，滑块不再乘（防三叠）。
                             Modifier.liquidGlassSurface(
                                 thumbShape, tintAlpha = 0.38f, lensScale = 1.4f,
-                                alphaScale = navAlpha, highlightAlphaScale = 0.55f
+                                highlightAlphaScale = 0.55f
                             )
                         } else {
                             Modifier.clip(thumbShape).background(thumbColor)

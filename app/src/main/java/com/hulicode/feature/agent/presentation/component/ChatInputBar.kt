@@ -232,7 +232,7 @@ internal fun ChatInputBar(
                         Brush.verticalGradient(
                             listOf(
                                 MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.32f * com.hulicode.core.theme.LocalCardAlpha.current)
                             ),
                             startY = 0f,
                             endY = maskGradientEndY

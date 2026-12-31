@@ -734,7 +734,7 @@ private fun GroupChatConversation(
                 // 此前群聊消息直接压背景图、长回复看不清。
                 if (MaterialTheme.colorScheme.background.alpha < 1f) {
                     Modifier.background(
-                        MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.32f)
                     )
                 } else Modifier
             )

@@ -55,6 +55,7 @@ import com.hulicode.core.theme.CUSTOM_THEME_PRESET_ID
 import com.hulicode.core.theme.normalizeHexColor
 import com.hulicode.core.theme.parseHexColor
 import com.hulicode.core.theme.semanticColors
+import com.hulicode.core.ui.globalCardSurface
 import com.hulicode.core.theme.PopupMenuMaterial
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.theme.isDynamicColorSupported
@@ -444,15 +445,29 @@ internal fun AppearanceSettingsSection(
                         onChanged = onCardCornerRadiusChanged
                     )
                     // 实时预览卡：直接吃当前语义卡面（已含卡片透明度）与圆角设置。
+                    // 预览与实际同材质：玻璃真折射、MIUI 固定 16dp 无描边，
+                    // 此前平面语义色+滑杆圆角，预览比真卡透且圆角撒谎。
+                    val previewCorner = com.hulicode.core.ui.globalCardCornerDp(cardCornerRadiusDp).dp
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(cardCornerRadiusDp.dp))
-                            .background(MaterialTheme.semanticColors.cardSurface)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant,
-                                RoundedCornerShape(cardCornerRadiusDp.dp)
+                            .then(
+                                if (com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
+                                    com.hulicode.core.theme.LocalMiuiGlobal.current
+                                ) {
+                                    Modifier.globalCardSurface(
+                                        RoundedCornerShape(previewCorner),
+                                        MaterialTheme.semanticColors.cardSurface
+                                    )
+                                } else {
+                                    Modifier.clip(RoundedCornerShape(previewCorner))
+                                        .background(MaterialTheme.semanticColors.cardSurface)
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outlineVariant,
+                                            RoundedCornerShape(previewCorner)
+                                        )
+                                }
                             )
                             .padding(Spacing.md)
                     ) {

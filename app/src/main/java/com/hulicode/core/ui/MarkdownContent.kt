@@ -120,10 +120,10 @@ internal fun MarkdownContent(
     // remember（套了会报 “@Composable invocations can only happen from ...”）。直接调用即可。
     val mdColors = markdownColor(
         text = color,
-        codeBackground = semantic.mutedSurface.copy(alpha = maxOf(semantic.mutedSurface.alpha, 0.92f)),
+        codeBackground = semantic.mutedSurface,
         inlineCodeBackground = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.22f else 0.12f),
         dividerColor = semantic.subtleBorder.copy(alpha = 0.55f),
-        tableBackground = semantic.mutedSurface.copy(alpha = maxOf(semantic.mutedSurface.alpha, 0.92f)),
+        tableBackground = semantic.mutedSurface,
     )
 
     val typography = MaterialTheme.typography

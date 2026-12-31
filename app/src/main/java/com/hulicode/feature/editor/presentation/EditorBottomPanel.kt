@@ -52,7 +52,7 @@ internal fun EditorBottomPanel(
     if (!state.visible) return
     Column(
         modifier = Modifier
-            .background(MaterialTheme.colorScheme.surface)
+            .globalTopBarSurface()
             .padding(bottom = state.imeBottomInset)
     ) {
         HorizontalDivider(thickness = 0.5.dp)
@@ -66,7 +66,6 @@ internal fun EditorBottomPanel(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
                 .padding(horizontal = Spacing.sm, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

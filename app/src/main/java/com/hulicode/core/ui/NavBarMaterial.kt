@@ -81,17 +81,15 @@ fun navBarPillColor(style: FloatingTabBarStyle, selected: Boolean): Color {
     if (!selected) return Color.Transparent
     val light = navBarIsLight()
     val effectiveStyle = effectiveNavBarStyle(style)
-    return when (effectiveStyle) {
-        // miuix TabRow 选中面与轨道只差一档明度（surfaceContainer vs surface），
-        // 胶囊容器已是 surfaceContainer，pill 取 secondaryContainer
-        // （浅 #F0F0F0 / 深 #434343）做同款一档差，不再主题色 24% 浅底。
+    val base = when (effectiveStyle) {
         FloatingTabBarStyle.MIUI -> MaterialTheme.colorScheme.secondaryContainer
         FloatingTabBarStyle.LIQUID_GLASS ->
-            // 水滴滑块比轨道亮：浅色半透明白，深色白提亮。
-            // 此前浅色黑 10% 叠白轨道就是截图里的大灰胶囊。
             if (light) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.24f)
         FloatingTabBarStyle.DEFAULT -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
     }
+    // pill 同乘导航透明度：此前容器透了 pill 恒不透明，剩一块实心灰。
+    val navAlpha = com.hulicode.core.theme.LocalNavBarAlpha.current
+    return if (navAlpha >= 1f) base else base.copy(alpha = base.alpha * navAlpha)
 }
 
 /** 选中文字/图标色：默认/液态玻璃主题色；MIUI 照 miuix NavigationBarItem
@@ -178,7 +176,7 @@ fun navBarBarContainerColor(style: FloatingTabBarStyle, defaultColor: Color): Co
     // 整宽栏下是代码/网页文字，默认高不透明；用户主动拖导航透明度时
     // 整段行程都要有效，此前下限 0.88 让滑杆大半程对顶栏无效。
     // 下限收到 0.55（滑杆最低 0.4 仍留可读底），不再假装生效。
-    return base.copy(alpha = maxOf(base.alpha * navAlpha, 0.55f))
+    return base.copy(alpha = 0.45f + (base.alpha - 0.45f) * ((navAlpha - 0.4f) / 0.6f).coerceIn(0f, 1f))
 }
 
 /** 顶栏容器色：跟随三风格（全局液态玻璃强制玻璃档），整宽栏高不透明口径。 */

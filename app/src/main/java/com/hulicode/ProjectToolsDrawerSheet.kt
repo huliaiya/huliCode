@@ -16,7 +16,6 @@ import com.hulicode.core.ui.EndDrawerState
 import com.hulicode.core.ui.drawerWidth
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsDrawer
 import com.hulicode.feature.plugin.presentation.drawer.ProjectToolsViewModel
-import com.hulicode.core.ui.drawerContainerColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -34,8 +33,9 @@ internal fun ProjectToolsDrawerSheet(
         drawerShape = RectangleShape,
         // 与左抽屉一致清零 insets，避免状态栏区只有容器色一条分层。
         windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
-        // 右抽屉与左抽屉同一口径（玻璃档容器 DRAWER_GLASS_ALPHA + EndModalDrawer 面层）
-        drawerContainerColor = drawerContainerColor(),
+        // 单层材质：面层只留 EndModalDrawer 一层，容器透明；此前容器
+        // 0.92/0.86 再盖一层，折射只剩 8%、MIUI 合成 0.98 壁纸消失。
+        drawerContainerColor = androidx.compose.ui.graphics.Color.Transparent,
         drawerTonalElevation = 0.dp,
         modifier = Modifier.width(drawerWidth())
     ) {

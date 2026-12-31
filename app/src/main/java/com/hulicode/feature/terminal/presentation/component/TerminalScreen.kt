@@ -664,10 +664,9 @@ private fun containerInitMessage(context: Context, state: ContainerInitState): S
 @Composable
 private fun ExtraKeysRow(viewModel: TerminalViewModel) {
     Surface(
-        // 与上方玻璃 TabBar 同口径，不再实心条盖住壁纸。
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+        color = androidx.compose.ui.graphics.Color.Transparent,
         tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().globalTopBarSurface()
     ) {
         Row(
             modifier = Modifier

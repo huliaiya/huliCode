@@ -468,27 +468,10 @@ internal fun GroupChatMenuDrawer(
                 // 群抽屉跟随全局材质：全局 MIUI 微染柔影、全局液态玻璃/自定义
                 // 背景真折射加磨砂 tint 保可读；此前实心 surface 叠半透明导航色
                 // 仍是不透明白板，开全局玻璃也不是液态玻璃。
-                when {
-                    com.hulicode.core.theme.LocalMiuiGlobal.current ->
-                        Modifier.globalCardSurface(
-                            drawerShape,
-                            MaterialTheme.colorScheme.surface
-                        )
-                    com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
-                        MaterialTheme.colorScheme.background.alpha < 1f ->
-                        Modifier.liquidGlassSurface(
-                            drawerShape,
-                            tintAlpha = 0.42f +
-                                0.3f * com.hulicode.core.theme.LocalCardAlpha.current,
-                            strongRefraction = false
-                        )
-                    else -> Modifier
-                        .clip(drawerShape)
-                        .background(
-                            navBarContainerColor(navStyle, MaterialTheme.colorScheme.surface)
-                        )
-                        .navBarBorder(navStyle, drawerShape)
-                }
+                // 单层材质：外层 EndModalDrawer 已刷玻璃/MIUI/默认面，
+                // 内层透明只裁左侧圆角；此前再叠一层整高磨砂/卡面，
+                // 合成近实心且圆角缺口露外层方角。
+                Modifier.clip(drawerShape)
             )
             .statusBarsPadding()
             .navigationBarsPadding()
