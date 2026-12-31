@@ -47,6 +47,9 @@ class BackgroundSettingsRepository @Inject constructor(
         /** 背景图文件大小上限：无上限拷贝可被超大图片撑爆私有目录。 */
         const val MAX_BACKGROUND_BYTES = 32L * 1024 * 1024
 
+        /** 视频壁纸大小上限。 */
+        const val MAX_BACKGROUND_VIDEO_BYTES = 100L * 1024 * 1024
+
         /** 把 UI 百分比（0~100）线性映射为实际透明度（0~MAX_ALPHA）。 */
         fun sliderToAlpha(percent: Float): Float =
             MAX_ALPHA * (percent / 100f).coerceIn(0f, 1f)
@@ -66,6 +69,9 @@ class BackgroundSettingsRepository @Inject constructor(
      * 先写新文件成功再更新 DataStore，失败时旧背景保持不变。
      */
     suspend fun setBackgroundImage(uri: Uri): Boolean {
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val isVideo = mime.startsWith("video/")
+        val maxBytes = if (isVideo) MAX_BACKGROUND_VIDEO_BYTES else MAX_BACKGROUND_BYTES
         val extension = extensionFor(uri)
         var target = File(context.filesDir, "backgrounds/bg_${System.currentTimeMillis()}.$extension")
         target.parentFile?.mkdirs()
@@ -84,7 +90,7 @@ class BackgroundSettingsRepository @Inject constructor(
                             val n = stream.read(buffer)
                             if (n < 0) break
                             total += n
-                            if (total > MAX_BACKGROUND_BYTES) {
+                            if (total > maxBytes) {
                                 failureReason = R.string.settings_background_image_too_large
                                 return@runCatching false
                             }
@@ -92,7 +98,7 @@ class BackgroundSettingsRepository @Inject constructor(
                         }
                     }
                 }
-                target.length() in 1..MAX_BACKGROUND_BYTES
+                target.length() in 1..maxBytes
             }.getOrDefault(false)
         }
         // 落盘前验可解码：HEIC/AVIF 等 BitmapFactory 解不出的格式此前
@@ -100,14 +106,24 @@ class BackgroundSettingsRepository @Inject constructor(
         // 显示已设置。先试 ImageDecoder 转码 jpg，仍不行就拒绝并提示，
         // 不写路径、旧背景保持不变。
         if (copied) failureReason = R.string.settings_background_image_undecodable
+        // 落盘前完整校验，不再只查 bounds：截断/损坏文件 bounds 能过、
+        // 全量解码失败此前照样登记，背景永远画不出还报成功。
+        // 静态图完整解码转码为标准 JPEG/PNG；动图/视频保留原文件
+        // 只验可解码/可播放，不压成静态。
         val usable = copied && withContext(Dispatchers.IO) {
-            if (isDecodable(target)) true else {
-                val transcoded = transcodeToJpeg(target)
-                if (transcoded != null) {
-                    runCatching { target.delete() }
-                    target = transcoded
-                    true
-                } else false
+            when {
+                isVideo -> isPlayableVideo(target)
+                isAnimatedFile(target) -> isAnimatedDecodable(target)
+                else -> {
+                    val transcoded = transcodeStatic(target)
+                    if (transcoded != null) {
+                        if (transcoded.absolutePath != target.absolutePath) {
+                            runCatching { target.delete() }
+                            target = transcoded
+                        }
+                        true
+                    } else false
+                }
             }
         }
         if (!usable) {
@@ -143,57 +159,146 @@ class BackgroundSettingsRepository @Inject constructor(
         return true
     }
 
-    /** 文件能否被背景层解码（bounds 校验，不全量解码）。 */
-    private fun isDecodable(file: File): Boolean {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
-        return bounds.outWidth > 0 && bounds.outHeight > 0
+    private fun isAnimatedFile(file: File): Boolean =
+        file.extension.lowercase() in setOf("gif", "webp")
+
+    private fun isVideoFile(file: File): Boolean =
+        file.extension.lowercase() in setOf("mp4", "webm", "mov", "m4v", "3gp", "mkv")
+
+    /** 动图验完整可解码（首帧 + 动画 drawable），保留动画不转码。 */
+    private fun isAnimatedDecodable(file: File): Boolean {
+        if (Build.VERSION.SDK_INT < 28) return isFullyDecodable(file)
+        return try {
+            val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file))
+            drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0
+        } catch (e: Exception) {
+            logDecodeFailure("animated", e); false
+        } catch (e: OutOfMemoryError) {
+            logDecodeFailure("animated", e); false
+        }
     }
 
-    /**
-     * BitmapFactory 解不出的格式（HEIC/AVIF 等）用 ImageDecoder 转码
-     * jpg（API 28+，长边封顶 2560 控制内存）；失败返回 null。
-     */
-    private fun transcodeToJpeg(source: File): File? {
-        if (Build.VERSION.SDK_INT < 28) return null
-        val out = File(source.parentFile, source.nameWithoutExtension + ".jpg")
+    /** 视频验可播放：有视频轨、尺寸与时长有效。 */
+    private fun isPlayableVideo(file: File): Boolean {
+        val retriever = android.media.MediaMetadataRetriever()
         return try {
-            val bitmap = ImageDecoder.decodeBitmap(
-                ImageDecoder.createSource(source)
-            ) { decoder, info, _ ->
-                val longest = maxOf(info.size.width, info.size.height)
-                if (longest > 2560) {
-                    val scale = 2560f / longest
-                    decoder.setTargetSize(
-                        (info.size.width * scale).toInt().coerceAtLeast(1),
-                        (info.size.height * scale).toInt().coerceAtLeast(1)
-                    )
-                }
-            }
+            retriever.setDataSource(file.absolutePath)
+            val hasVideo = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO
+            ) == "yes"
+            val width = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 0
+            val duration = retriever.extractMetadata(
+                android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+            )?.toLongOrNull() ?: 0L
+            hasVideo && width > 0 && height > 0 && duration > 0
+        } catch (e: Exception) {
+            logDecodeFailure("video", e); false
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /** 静态图完整解码（采样到长边 2560）转码标准 JPEG（有透明通道转 PNG）。 */
+    private fun transcodeStatic(source: File): File? {
+        val bitmap = decodeFull(source) ?: return null
+        val hasAlpha = bitmap.hasAlpha()
+        val out = File(
+            source.parentFile,
+            source.nameWithoutExtension + if (hasAlpha) ".png" else ".jpg"
+        )
+        return try {
             out.outputStream().use { stream ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+                val ok = if (hasAlpha) {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                } else {
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 90, stream)
+                }
+                if (!ok) throw java.io.IOException("compress returned false")
             }
-            bitmap.recycle()
-            if (out.length() in 1..MAX_BACKGROUND_BYTES && isDecodable(out)) out
+            if (out.length() in 1..MAX_BACKGROUND_BYTES && isFullyDecodable(out)) out
             else {
-                runCatching { out.delete() }
-                null
+                runCatching { out.delete() }; null
             }
         } catch (e: Exception) {
-            runCatching { out.delete() }
-            null
-        } catch (e: OutOfMemoryError) {
-            runCatching { out.delete() }
-            null
+            logDecodeFailure("transcode", e)
+            runCatching { out.delete() }; null
+        } finally {
+            bitmap.recycle()
         }
+    }
+
+    /** 完整解码一张静态图（长边封顶 2560），失败返回 null 并记异常类型。 */
+    private fun decodeFull(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val longest = maxOf(info.size.width, info.size.height)
+                    if (longest > 2560) {
+                        val scale = 2560f / longest
+                        decoder.setTargetSize(
+                            (info.size.width * scale).toInt().coerceAtLeast(1),
+                            (info.size.height * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                logDecodeFailure("ImageDecoder", e)
+            } catch (e: OutOfMemoryError) {
+                logDecodeFailure("ImageDecoder", e); return null
+            }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 2560) sample *= 2
+        return try {
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        } catch (e: Exception) {
+            logDecodeFailure("BitmapFactory", e); null
+        } catch (e: OutOfMemoryError) {
+            logDecodeFailure("BitmapFactory", e); null
+        }
+    }
+
+    /** 文件能否完整解码（小尺寸全量解码校验，不是只查 bounds）。 */
+    private fun isFullyDecodable(file: File): Boolean {
+        val bitmap = decodeFull(file) ?: return false
+        val ok = bitmap.width > 0 && bitmap.height > 0
+        bitmap.recycle()
+        return ok
+    }
+
+    private fun logDecodeFailure(stage: String, e: Throwable) {
+        com.hulicode.core.util.FileLogger.w(
+            "BackgroundImage",
+            "$stage decode failed: ${e.javaClass.simpleName}: ${e.message}"
+        )
     }
 
     /** 备份还原：登记已落盘的背景图文件为当前背景（文件须在私有 backgrounds/ 内）。 */
     suspend fun restoreBackgroundImage(file: File) {
         // 与选择新图同一上限：备份还原的超大背景图不登记为当前背景。
-        if (!file.isFile || file.length() !in 1..MAX_BACKGROUND_BYTES) return
-        // 备份里的背景图解不出就不登记，避免路径非空却永远画不出图。
-        if (!withContext(Dispatchers.IO) { isDecodable(file) }) return
+        val limit = if (isVideoFile(file)) MAX_BACKGROUND_VIDEO_BYTES else MAX_BACKGROUND_BYTES
+        if (!file.isFile || file.length() !in 1..limit) return
+        // 备份里的背景完整验可解码/可播放才登记，避免路径非空却画不出。
+        val usable = withContext(Dispatchers.IO) {
+            when {
+                isVideoFile(file) -> isPlayableVideo(file)
+                isAnimatedFile(file) -> isAnimatedDecodable(file)
+                else -> isFullyDecodable(file)
+            }
+        }
+        if (!usable) return
         var oldPath: String? = null
         themePacks.editAppearance {
             oldPath = it[BACKGROUND_IMAGE_KEY]
@@ -255,6 +360,17 @@ class BackgroundSettingsRepository @Inject constructor(
     private fun extensionFor(uri: Uri): String = when (context.contentResolver.getType(uri)) {
         "image/png" -> "png"
         "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/heic" -> "heic"
+        "image/heif" -> "heif"
+        "image/avif" -> "avif"
+        "image/bmp", "image/x-ms-bmp" -> "bmp"
+        "video/mp4" -> "mp4"
+        "video/webm" -> "webm"
+        "video/quicktime" -> "mov"
+        "video/x-m4v" -> "m4v"
+        "video/3gpp" -> "3gp"
+        "video/x-matroska" -> "mkv"
         else -> "jpg"
     }
 }

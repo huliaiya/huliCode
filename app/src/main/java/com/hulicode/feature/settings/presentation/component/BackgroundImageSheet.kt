@@ -5,7 +5,6 @@ import android.graphics.ImageDecoder
 import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -54,9 +53,22 @@ internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int)
     // 解码结果不得超过目标尺寸：此前按 2 倍边长采样，全屏背景常驻最高约 41MB，
     // 256MB memoryClass 机型上直接把堆顶满。背景层还要叠透明度/玻璃模糊，
     // 采样到目标尺寸以内画质足够。OOM 是 Error，runCatching 抓不到，须显式降采样重试。
+    if (isVideoBackground(path)) return decodeVideoFrame(path, maxWidth, maxHeight)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    runCatching { BitmapFactory.decodeFile(path, bounds) }.getOrNull() ?: return null
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    // inJustDecodeBounds 模式 decodeFile 必然返回 null bitmap，尺寸只写进
+    // bounds。此前把返回值当成败判据（getOrNull() ?: return null），
+    // 任何壁纸都在这里被判失败：选图成功、文件在、百分比对，
+    // 预览与整页永远无图（rc.37 真机红字解码失败的真正根因）。
+    try {
+        BitmapFactory.decodeFile(path, bounds)
+    } catch (e: Exception) {
+        com.hulicode.core.util.FileLogger.w(
+            "BackgroundImage", "bounds decode failed: ${e.javaClass.simpleName}: ${e.message}"
+        )
+    }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        return decodeWithImageDecoder(path, maxWidth, maxHeight)
+    }
     var sample = 1
     while (bounds.outWidth / sample > maxWidth || bounds.outHeight / sample > maxHeight) {
         sample *= 2
@@ -71,41 +83,79 @@ internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int)
             // bounds 能过、全量解码返回 null 的图（CMYK/渐进 JPEG 等）
             // 此前直接放弃：选图 toast 成功、弹窗状态行有文件大小，
             // 但预览与整页背景永远不画（rc.36 真机）。落到下方
-            // ImageDecoder 兜底，不再静默消失。
-            break
-        } catch (e: OutOfMemoryError) {
-            sample *= 2
-        } catch (e: Exception) {
-            break
-        }
-    }
-    // ImageDecoder 兜底（API 28+）：与选图转码同一解码器，按目标
-    // 尺寸等比缩放，长边不超目标两倍控制内存。
-    if (Build.VERSION.SDK_INT >= 28) {
-        try {
-            val bitmap = ImageDecoder.decodeBitmap(
-                ImageDecoder.createSource(java.io.File(path))
-            ) { decoder, info, _ ->
-                val scale = minOf(
-                    maxWidth.toFloat() / info.size.width.coerceAtLeast(1),
-                    maxHeight.toFloat() / info.size.height.coerceAtLeast(1),
-                    1f
+            return decodeWithImageDecoder(path, maxWidth, maxHeight)
+}
+
+/** ImageDecoder 兜底解码（API 28+），失败日志带异常类型。 */
+internal fun decodeWithImageDecoder(path: String, maxWidth: Int, maxHeight: Int): ImageBitmap? {
+    if (Build.VERSION.SDK_INT < 28) return null
+    return try {
+        val bitmap = ImageDecoder.decodeBitmap(
+            ImageDecoder.createSource(java.io.File(path))
+        ) { decoder, info, _ ->
+            val scale = minOf(
+                maxWidth.toFloat() / info.size.width.coerceAtLeast(1),
+                maxHeight.toFloat() / info.size.height.coerceAtLeast(1),
+                1f
+            )
+            if (scale < 1f) {
+                decoder.setTargetSize(
+                    (info.size.width * scale).toInt().coerceAtLeast(1),
+                    (info.size.height * scale).toInt().coerceAtLeast(1)
                 )
-                if (scale < 1f) {
-                    decoder.setTargetSize(
-                        (info.size.width * scale).toInt().coerceAtLeast(1),
-                        (info.size.height * scale).toInt().coerceAtLeast(1)
-                    )
-                }
             }
-            return bitmap.asImageBitmap()
-        } catch (e: Exception) {
-            return null
-        } catch (e: OutOfMemoryError) {
-            return null
         }
+        bitmap.asImageBitmap()
+    } catch (e: Exception) {
+        com.hulicode.core.util.FileLogger.w(
+            "BackgroundImage", "ImageDecoder failed: ${e.javaClass.simpleName}: ${e.message}"
+        )
+        null
+    } catch (e: OutOfMemoryError) {
+        com.hulicode.core.util.FileLogger.w("BackgroundImage", "ImageDecoder OOM")
+        null
     }
-    return null
+}
+
+private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "m4v", "3gp", "mkv")
+private val ANIMATED_EXTENSIONS = setOf("gif", "webp")
+
+/** 背景文件是否为视频（按落盘扩展名判定，选图时已按 MIME 规范化扩展名）。 */
+internal fun isVideoBackground(path: String?): Boolean =
+    path?.substringAfterLast('.', "")?.lowercase() in VIDEO_EXTENSIONS
+
+/** 背景文件是否可能为动图（gif/动态 webp，实际动画由解码 drawable 判定）。 */
+internal fun isAnimatedBackground(path: String?): Boolean =
+    path?.substringAfterLast('.', "")?.lowercase() in ANIMATED_EXTENSIONS
+
+/** 视频壁纸抽一帧供玻璃折射采样与弹窗预览；主背景层真播放，不用静态帧。 */
+internal fun decodeVideoFrame(path: String, maxWidth: Int, maxHeight: Int): ImageBitmap? {
+    val retriever = android.media.MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(path)
+        val frame = retriever.getFrameAtTime(0) ?: return null
+        val scale = minOf(
+            maxWidth.toFloat() / frame.width.coerceAtLeast(1),
+            maxHeight.toFloat() / frame.height.coerceAtLeast(1),
+            1f
+        )
+        val scaled = if (scale < 1f) {
+            android.graphics.Bitmap.createScaledBitmap(
+                frame,
+                (frame.width * scale).toInt().coerceAtLeast(1),
+                (frame.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else frame
+        scaled.asImageBitmap()
+    } catch (e: Exception) {
+        com.hulicode.core.util.FileLogger.w(
+            "BackgroundImage", "video frame failed: ${e.javaClass.simpleName}: ${e.message}"
+        )
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
 }
 
 /**
@@ -130,8 +180,9 @@ internal fun BackgroundImageSheet(
 ) {
     val sheetState = rememberModalBottomSheetState()
     val context = LocalContext.current
+    // OpenDocument 放开多格式图片与视频：相册选择器会过滤 bmp/avif/视频等。
     val imagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickVisualMedia()
+        ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onPickImage(uri) }
 
     // 缩略图预览：按屏幕宽度采样，避免大图全量解码
@@ -172,7 +223,7 @@ internal fun BackgroundImageSheet(
 
             if (imagePath != null && previewBitmap == null) {
                 Text(
-                    text = "预览解码中或解码失败，背景图可能无法显示",
+                    text = "背景文件已损坏或无法解码，请重新选择图片或视频",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(bottom = Spacing.sm)
@@ -244,7 +295,13 @@ internal fun BackgroundImageSheet(
                 Button(
                     onClick = {
                         imagePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            arrayOf(
+                                "image/jpeg", "image/png", "image/webp", "image/gif",
+                                "image/heic", "image/heif", "image/avif", "image/bmp",
+                                "image/x-ms-bmp", "video/mp4", "video/webm",
+                                "video/quicktime", "video/x-m4v", "video/3gpp",
+                                "video/x-matroska"
+                            )
                         )
                     },
                     modifier = Modifier.weight(1f)

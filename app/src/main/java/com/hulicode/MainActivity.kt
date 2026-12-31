@@ -78,6 +78,8 @@ import androidx.compose.ui.text.font.FontFamily
 import java.io.File
 import com.hulicode.feature.settings.domain.model.AppThemeMode
 import com.hulicode.feature.settings.presentation.component.decodeBackgroundBitmap
+import com.hulicode.feature.settings.presentation.component.isAnimatedBackground
+import com.hulicode.feature.settings.presentation.component.isVideoBackground
 import com.hulicode.feature.starprompt.domain.StarPromptCoordinator
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import dagger.hilt.android.AndroidEntryPoint
@@ -495,6 +497,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             BackgroundImageOverlay(
                                 bitmap = bgBitmap,
+                                imagePath = bgPath,
                                 imageAlpha = bgAlpha,
                                 blurDp = appearance.settings.backgroundBlurDp
                             )
@@ -696,26 +699,178 @@ private data class PreparedAppearance(
 )
 
 @Composable
-private fun BackgroundImageOverlay(bitmap: ImageBitmap?, imageAlpha: Float, blurDp: Float = 0f) {
+private fun BackgroundImageOverlay(
+    bitmap: ImageBitmap?,
+    imagePath: String? = null,
+    imageAlpha: Float,
+    blurDp: Float = 0f
+) {
     if (imageAlpha <= 0f) return
     val overlayState by PluginOverlayController.state.collectAsStateWithLifecycle()
     if (overlayState.suppressBackground) return
-    bitmap?.let {
-        Image(
-            bitmap = it,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alpha = imageAlpha.coerceIn(0f, 1f),
-            modifier = Modifier
-                .fillMaxSize()
-                // 背景图模糊（个性化调节）；Compose blur 在 Android 12 以下自动无效果。
-                .then(if (blurDp > 0f) Modifier.blur(blurDp.dp) else Modifier)
-                .then(
-                    if (overlayState.bounds.isEmpty()) Modifier
-                    else Modifier.backgroundWithOverlayHoles(overlayState.bounds, 1f)
-                )
-        )
+    when {
+        // 视频壁纸真播放循环（静音），不是静态帧；帧只供玻璃折射采样。
+        isVideoBackground(imagePath) -> VideoBackgroundOverlay(imagePath!!, imageAlpha)
+        isAnimatedBackground(imagePath) -> AnimatedBackgroundOverlay(imagePath!!, imageAlpha, bitmap)
+        else -> bitmap?.let {
+            Image(
+                bitmap = it,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = imageAlpha.coerceIn(0f, 1f),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (blurDp > 0f) Modifier.blur(blurDp.dp) else Modifier)
+                    .then(
+                        if (overlayState.bounds.isEmpty()) Modifier
+                        else Modifier.backgroundWithOverlayHoles(overlayState.bounds, 1f)
+                    )
+            )
+        }
     }
+}
+
+/** 视频动态壁纸：TextureView + MediaPlayer 静音循环，后台/省电暂停。 */
+@Composable
+private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var resumed by remember { mutableStateOf(true) }
+    var powerSave by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> resumed = true
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(path) {
+        val pm = context.getSystemService(android.content.Context.POWER_SERVICE)
+            as? android.os.PowerManager
+        while (true) {
+            powerSave = pm?.isPowerSaveMode == true
+            kotlinx.coroutines.delay(5000)
+        }
+    }
+    val shouldPlay = resumed && !powerSave
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { ctx ->
+            android.view.TextureView(ctx).apply {
+                isOpaque = false
+                alpha = imageAlpha.coerceIn(0f, 1f)
+                val player = android.media.MediaPlayer()
+                tag = player
+                surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(
+                        surface: android.graphics.SurfaceTexture, w: Int, h: Int
+                    ) {
+                        try {
+                            player.setSurface(android.view.Surface(surface))
+                            player.setDataSource(path)
+                            player.isLooping = true
+                            player.setVolume(0f, 0f)
+                            player.setOnVideoSizeChangedListener { _, vw, vh ->
+                                if (vw > 0 && vh > 0 && width > 0 && height > 0) {
+                                    val scale = maxOf(
+                                        width.toFloat() / vw, height.toFloat() / vh
+                                    )
+                                    val matrix = android.graphics.Matrix()
+                                    matrix.setScale(
+                                        vw * scale / width, vh * scale / height,
+                                        width / 2f, height / 2f
+                                    )
+                                    setTransform(matrix)
+                                }
+                            }
+                            player.prepareAsync()
+                            player.setOnPreparedListener { it.start() }
+                        } catch (e: Exception) {
+                            com.hulicode.core.util.FileLogger.w(
+                                "BackgroundImage",
+                                "video wallpaper failed: ${e.javaClass.simpleName}: ${e.message}"
+                            )
+                        }
+                    }
+                    override fun onSurfaceTextureSizeChanged(
+                        surface: android.graphics.SurfaceTexture, w: Int, h: Int
+                    ) = Unit
+                    override fun onSurfaceTextureDestroyed(
+                        surface: android.graphics.SurfaceTexture
+                    ): Boolean {
+                        runCatching { player.stop() }
+                        runCatching { player.release() }
+                        return true
+                    }
+                    override fun onSurfaceTextureUpdated(
+                        surface: android.graphics.SurfaceTexture
+                    ) = Unit
+                }
+            }
+        },
+        update = { view ->
+            view.alpha = imageAlpha.coerceIn(0f, 1f)
+            val player = view.tag as? android.media.MediaPlayer
+            if (player != null) {
+                runCatching {
+                    if (shouldPlay && !player.isPlaying) player.start()
+                    else if (!shouldPlay && player.isPlaying) player.pause()
+                }
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+/** 动图壁纸：AnimatedImageDrawable 真动画，后台停、前台续。 */
+@Composable
+private fun AnimatedBackgroundOverlay(path: String, imageAlpha: Float, fallback: ImageBitmap?) {
+    if (Build.VERSION.SDK_INT < 28) {
+        fallback?.let {
+            Image(
+                bitmap = it, contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alpha = imageAlpha.coerceIn(0f, 1f),
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { ctx ->
+            android.widget.ImageView(ctx).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                alpha = imageAlpha.coerceIn(0f, 1f)
+                try {
+                    val drawable = android.graphics.ImageDecoder.decodeDrawable(
+                        android.graphics.ImageDecoder.createSource(java.io.File(path))
+                    )
+                    setImageDrawable(drawable)
+                    (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+                } catch (e: Exception) {
+                    com.hulicode.core.util.FileLogger.w(
+                        "BackgroundImage",
+                        "animated wallpaper failed: ${e.javaClass.simpleName}: ${e.message}"
+                    )
+                }
+            }
+        },
+        update = { view ->
+            view.alpha = imageAlpha.coerceIn(0f, 1f)
+            val animated = view.drawable as? android.graphics.drawable.AnimatedImageDrawable
+            if (animated != null) {
+                val resumed = lifecycleOwner.lifecycle.currentState
+                    .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                if (resumed && !animated.isRunning) animated.start()
+                else if (!resumed && animated.isRunning) animated.stop()
+            }
+        },
+        modifier = Modifier.fillMaxSize()
+    )
 }
 
 /**
