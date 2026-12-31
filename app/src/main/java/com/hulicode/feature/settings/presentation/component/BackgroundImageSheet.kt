@@ -84,6 +84,16 @@ internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int)
             // 此前直接放弃：选图 toast 成功、弹窗状态行有文件大小，
             // 但预览与整页背景永远不画（rc.36 真机）。落到下方
             return decodeWithImageDecoder(path, maxWidth, maxHeight)
+        } catch (e: OutOfMemoryError) {
+            sample *= 2
+        } catch (e: Exception) {
+            com.hulicode.core.util.FileLogger.w(
+                "BackgroundImage", "decode failed: ${e.javaClass.simpleName}: ${e.message}"
+            )
+            return decodeWithImageDecoder(path, maxWidth, maxHeight)
+        }
+    }
+    return decodeWithImageDecoder(path, maxWidth, maxHeight)
 }
 
 /** ImageDecoder 兜底解码（API 28+），失败日志带异常类型。 */
