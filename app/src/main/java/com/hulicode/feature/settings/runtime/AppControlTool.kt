@@ -2001,6 +2001,7 @@ class AppControlTool @Inject constructor(
             "network.githubmirrormode" -> when (enumValue<GitHubMirrorMode>(value)) {
                 GitHubMirrorMode.AUTO -> githubMirrorSettings.setAutoMode()
                 GitHubMirrorMode.DIRECT -> githubMirrorSettings.setDirect()
+                GitHubMirrorMode.PROXY -> githubMirrorSettings.setProxy()
                 GitHubMirrorMode.CUSTOM -> {
                     val current = githubMirrorSettings.mirror.first()
                     if (current.isBlank()) {
