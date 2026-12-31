@@ -27,6 +27,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -219,6 +220,10 @@ internal fun BackgroundImageSheet(
     var sliderPercent by remember(imagePath) {
         mutableFloatStateOf(BackgroundSettingsRepository.alphaToSlider(alpha))
     }
+    // alpha 提交节流（同外观设置页滑杆）：拖动中只更新本地位置，
+    // 至多每 250ms 提交一次预览、松手必提交终值，避免连续落盘
+    // 回读带着主题/玻璃层整树重组。
+    var alphaLastCommitMs by remember { mutableLongStateOf(0L) }
 
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -291,7 +296,15 @@ internal fun BackgroundImageSheet(
                 value = sliderPercent,
                 onValueChange = { percent ->
                     sliderPercent = percent
-                    onAlphaChange(BackgroundSettingsRepository.sliderToAlpha(percent))
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    if (nowMs - alphaLastCommitMs >= 250L) {
+                        alphaLastCommitMs = nowMs
+                        onAlphaChange(BackgroundSettingsRepository.sliderToAlpha(percent))
+                    }
+                },
+                onValueChangeFinished = {
+                    alphaLastCommitMs = android.os.SystemClock.uptimeMillis()
+                    onAlphaChange(BackgroundSettingsRepository.sliderToAlpha(sliderPercent))
                 },
                 valueRange = 0f..100f
             )

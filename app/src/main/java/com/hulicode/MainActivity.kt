@@ -26,6 +26,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -158,6 +159,16 @@ class MainActivity : ComponentActivity() {
 
     private var lastStoppedElapsedMs: Long = 0L
     private val touchLockActiveFlow = MutableStateFlow(false)
+
+    /**
+     * 内存压力下暂停动态壁纸并释放壁纸 bitmap：onTrimMemory
+     * （RUNNING_LOW 及以上）置 true，回到前台 onResume 清除续播/
+     * 重新解码。此前 onTrimMemory 只打日志，视频/动图壁纸在前台
+     * 内存告急时仍全速播放、全屏 bitmap 常驻，是 OOM 的直接推手；
+     * AIEditorApp.onTrimMemory 已清 WebView/缩略图/LaTeX 等缓存，
+     * 唯独壁纸这一份在 Activity 手里没人管。
+     */
+    private val wallpaperTrimPausedFlow = MutableStateFlow(false)
     private var savedScreenBrightness: Float? = null
     private var currentDarkTheme: Boolean = false
 
@@ -336,6 +347,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val appearance = prepared ?: return@setContent
+            val wallpaperTrimPaused by wallpaperTrimPausedFlow.collectAsStateWithLifecycle()
             val darkTheme = appearance.dark
             val touchLockActive by touchLockActiveFlow.collectAsStateWithLifecycle()
             val view = LocalView.current
@@ -435,11 +447,16 @@ class MainActivity : ComponentActivity() {
                     val bgPath = appearance.settings.backgroundPath
                     val bgStartup = remember(bgPath) { appearance.background }
                     val bgBitmap by produceState<ImageBitmap?>(
-                        bgStartup, bgPath, screenWidth, screenHeight
+                        bgStartup, bgPath, screenWidth, screenHeight, wallpaperTrimPaused
                     ) {
-                        if (bgPath == null) {
+                        if (bgPath == null || wallpaperTrimPaused) {
+                            // 内存压力：释放全屏壁纸 bitmap（玻璃录入层随
+                            // bgBitmap 变 null 一并重建释放），只剩底色；
+                            // 启动小图仍在 appearance 里，恢复时先垫它
+                            // 再解码全图，不白屏等待。
                             value = null
                         } else {
+                            if (value == null && bgStartup != null) value = bgStartup
                             val fullSize = withContext(Dispatchers.IO) {
                                 decodeBackgroundBitmap(
                                     bgPath,
@@ -455,15 +472,17 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val bgAlpha = appearance.settings.backgroundAlpha
+                    val bgAlphaState = rememberUpdatedState(bgAlpha)
                     // 切深浅色/换背景图/bitmap 到达/不透明度变化时整层重建
                     // Backdrop，避免旧 GraphicsLayer 残留上一主题底色/背景图。
                     val glassBackdrop = androidx.compose.runtime.key(
-                        darkTheme, pageBaseColor, bgPath, bgBitmap, (bgAlpha * 20).toInt()
+                        darkTheme, pageBaseColor, bgPath, bgBitmap
                     ) {
                         rememberLayerBackdrop {
                             drawRect(pageBaseColor)
                             val bmp = bgBitmap
-                            if (bmp != null && bgAlpha > 0f) {
+                            val alpha = bgAlphaState.value
+                            if (bmp != null && alpha > 0f) {
                                 val scale = maxOf(
                                     size.width / bmp.width.coerceAtLeast(1),
                                     size.height / bmp.height.coerceAtLeast(1)
@@ -482,7 +501,7 @@ class MainActivity : ComponentActivity() {
                                     dstSize = androidx.compose.ui.unit.IntSize(
                                         size.width.toInt(), size.height.toInt()
                                     ),
-                                    alpha = bgAlpha.coerceIn(0f, 1f)
+                                    alpha = alpha.coerceIn(0f, 1f)
                                 )
                             }
                         }
@@ -499,13 +518,18 @@ class MainActivity : ComponentActivity() {
                                 bitmap = bgBitmap,
                                 imagePath = bgPath,
                                 imageAlpha = bgAlpha,
-                                blurDp = appearance.settings.backgroundBlurDp
+                                blurDp = appearance.settings.backgroundBlurDp,
+                                trimPaused = wallpaperTrimPaused
                             )
                         }
                         // 录入层：只供玻璃控件采样折射，自身不画内容。
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .drawWithContent {
+                                    bgAlphaState.value
+                                    drawContent()
+                                }
                                 .layerBackdrop(glassBackdrop)
                         )
                         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
@@ -562,6 +586,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 回到前台视为内存压力恢复点：动态壁纸续播、壁纸 bitmap 重新解码。
+        wallpaperTrimPausedFlow.value = false
         com.hulicode.core.util.JankLogger.start()
         // 远程模式回到前台时，若 SSH 断了立即触发重连，不等 supervisor 轮询
         val backend = executionModeHolder.currentBackend()
@@ -585,6 +611,13 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // RUNNING_LOW(10) 以上（含 RUNNING_CRITICAL/UI_HIDDEN/BACKGROUND
+        // 等更高档）：暂停视频/动图壁纸并释放全屏壁纸 bitmap 与动图
+        // drawable，onResume 时续播/重新解码。RUNNING_MODERATE 不停，
+        // 避免轻微压力下壁纸闪烁。
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            wallpaperTrimPausedFlow.value = true
+        }
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level in android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW..android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
@@ -593,6 +626,11 @@ class MainActivity : ComponentActivity() {
                 "onTrimMemory: level=$level, mem=${AIEditorApp.collectMemorySummary(this)}"
             )
         }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        wallpaperTrimPausedFlow.value = true
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -703,15 +741,19 @@ private fun BackgroundImageOverlay(
     bitmap: ImageBitmap?,
     imagePath: String? = null,
     imageAlpha: Float,
-    blurDp: Float = 0f
+    blurDp: Float = 0f,
+    trimPaused: Boolean = false
 ) {
     if (imageAlpha <= 0f) return
     val overlayState by PluginOverlayController.state.collectAsStateWithLifecycle()
     if (overlayState.suppressBackground) return
     when {
         // 视频壁纸真播放循环（静音），不是静态帧；帧只供玻璃折射采样。
-        isVideoBackground(imagePath) -> VideoBackgroundOverlay(imagePath!!, imageAlpha)
-        isAnimatedBackground(imagePath) -> AnimatedBackgroundOverlay(imagePath!!, imageAlpha, bitmap)
+        // trimPaused（onTrimMemory）时视频暂停、动图停播并释放 drawable，
+        // 静态图 bitmap 已在上层置 null 释放，此处自然只剩底色。
+        isVideoBackground(imagePath) -> VideoBackgroundOverlay(imagePath!!, imageAlpha, trimPaused)
+        isAnimatedBackground(imagePath) ->
+            AnimatedBackgroundOverlay(imagePath!!, imageAlpha, bitmap, trimPaused)
         else -> bitmap?.let {
             Image(
                 bitmap = it,
@@ -730,9 +772,9 @@ private fun BackgroundImageOverlay(
     }
 }
 
-/** 视频动态壁纸：TextureView + MediaPlayer 静音循环，后台/省电暂停。 */
+/** 视频动态壁纸：TextureView + MediaPlayer 静音循环，后台/省电/内存压力暂停。 */
 @Composable
-private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
+private fun VideoBackgroundOverlay(path: String, imageAlpha: Float, trimPaused: Boolean = false) {
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val context = androidx.compose.ui.platform.LocalContext.current
     var resumed by remember { mutableStateOf(true) }
@@ -756,7 +798,7 @@ private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
             kotlinx.coroutines.delay(5000)
         }
     }
-    val shouldPlay = resumed && !powerSave
+    val shouldPlay = resumed && !powerSave && !trimPaused
     androidx.compose.runtime.key(path) {
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
@@ -835,9 +877,14 @@ private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
     }
 }
 
-/** 动图壁纸：AnimatedImageDrawable 真动画，后台停、前台续。 */
+/** 动图壁纸：AnimatedImageDrawable 真动画，后台/内存压力停、前台续。 */
 @Composable
-private fun AnimatedBackgroundOverlay(path: String, imageAlpha: Float, fallback: ImageBitmap?) {
+private fun AnimatedBackgroundOverlay(
+    path: String,
+    imageAlpha: Float,
+    fallback: ImageBitmap?,
+    trimPaused: Boolean = false
+) {
     if (Build.VERSION.SDK_INT < 28) {
         fallback?.let {
             Image(
@@ -850,45 +897,73 @@ private fun AnimatedBackgroundOverlay(path: String, imageAlpha: Float, fallback:
         return
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // resumed 必须是 Compose 状态：此前 update 里现读 lifecycle 状态，
+    // 退后台本身不触发重组、update 不跑，动图实际停不下来。
+    var resumed by remember { mutableStateOf(true) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> resumed = true
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> resumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val shouldPlay = resumed && !trimPaused
+    fun loadAnimated(view: android.widget.ImageView) {
+        try {
+            val drawable = android.graphics.ImageDecoder.decodeDrawable(
+                android.graphics.ImageDecoder.createSource(java.io.File(path))
+            ) { decoder, info, _ ->
+                val maxSide = 1920
+                if (info.size.width > maxSide || info.size.height > maxSide) {
+                    val scale = maxSide.toFloat() / maxOf(info.size.width, info.size.height)
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+            view.setImageDrawable(drawable)
+            if (shouldPlay) {
+                (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+            }
+        } catch (e: OutOfMemoryError) {
+            // 大动图 OOM 不闪退，保留空背景
+        } catch (e: Exception) {
+            com.hulicode.core.util.FileLogger.w(
+                "BackgroundImage",
+                "animated wallpaper failed: ${e.javaClass.simpleName}: ${e.message}"
+            )
+        }
+    }
     androidx.compose.runtime.key(path) {
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             android.widget.ImageView(ctx).apply {
                 scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                 alpha = imageAlpha.coerceIn(0f, 1f)
-                try {
-                    val drawable = android.graphics.ImageDecoder.decodeDrawable(
-                        android.graphics.ImageDecoder.createSource(java.io.File(path))
-                    ) { decoder, info, _ ->
-                        val maxSide = 1920
-                        if (info.size.width > maxSide || info.size.height > maxSide) {
-                            val scale = maxSide.toFloat() / maxOf(info.size.width, info.size.height)
-                            decoder.setTargetSize(
-                                (info.size.width * scale).toInt().coerceAtLeast(1),
-                                (info.size.height * scale).toInt().coerceAtLeast(1)
-                            )
-                        }
-                    }
-                    setImageDrawable(drawable)
-                    (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.start()
-                } catch (e: OutOfMemoryError) {
-                    // 大动图 OOM 不闪退，保留空背景
-                } catch (e: Exception) {
-                    com.hulicode.core.util.FileLogger.w(
-                        "BackgroundImage",
-                        "animated wallpaper failed: ${e.javaClass.simpleName}: ${e.message}"
-                    )
-                }
+                if (!trimPaused) loadAnimated(this)
             }
         },
         update = { view ->
             view.alpha = imageAlpha.coerceIn(0f, 1f)
-            val animated = view.drawable as? android.graphics.drawable.AnimatedImageDrawable
-            if (animated != null) {
-                val resumed = lifecycleOwner.lifecycle.currentState
-                    .isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-                if (resumed && !animated.isRunning) animated.start()
-                else if (!resumed && animated.isRunning) animated.stop()
+            if (trimPaused) {
+                // 内存压力：停播并释放 drawable 的帧缓存，恢复时重解码。
+                runCatching {
+                    (view.drawable as? android.graphics.drawable.AnimatedImageDrawable)?.stop()
+                }
+                if (view.drawable != null) view.setImageDrawable(null)
+            } else if (view.drawable == null) {
+                loadAnimated(view)
+            } else {
+                val animated = view.drawable as? android.graphics.drawable.AnimatedImageDrawable
+                if (animated != null) {
+                    if (shouldPlay && !animated.isRunning) animated.start()
+                    else if (!shouldPlay && animated.isRunning) animated.stop()
+                }
             }
         },
         onRelease = { view ->

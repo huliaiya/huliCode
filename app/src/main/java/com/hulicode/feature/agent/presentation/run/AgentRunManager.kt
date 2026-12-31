@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.presentation.run
 import android.content.Context
 import android.widget.Toast
 import com.hulicode.R
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.util.toUserMessage
 import com.hulicode.core.workspace.model.WorkspaceRef
@@ -55,7 +56,6 @@ import com.hulicode.feature.execution.domain.TabFinishedEvent
 import com.hulicode.feature.execution.domain.TerminalSessionProvider
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -134,9 +134,7 @@ class AgentRunManager @Inject constructor(
     // 任一抛错都会变未捕获异常闪退。处理器作安全网记日志；各 launch 仍逐个隔离，
     // 不能只靠这里，否则状态会不一致。
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
-            FileLogger.e(TAG, "运行器游离协程异常（已隔离，不闪退）", e)
-        }
+        SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler("运行器游离协程")
     )
 
     private val sessionJobs = ConcurrentHashMap<String, Job>()

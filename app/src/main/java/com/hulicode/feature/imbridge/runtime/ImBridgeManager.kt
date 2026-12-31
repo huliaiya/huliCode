@@ -2,6 +2,7 @@ package com.hulicode.feature.imbridge.runtime
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.data.repository.DefaultModelSettingsRepository
@@ -102,7 +103,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -144,9 +144,7 @@ class ImBridgeManager @Inject constructor(
     private val groupChatCoordinator: Lazy<GroupChatCoordinator>
 ) {
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e ->
-            FileLogger.e(TAG, "桥接后台任务未捕获异常", e)
-        }
+        SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler("桥接后台任务")
     )
     private val httpClient: OkHttpClient = buildImBridgeClient()
     private val qqBindClient = QqBindClient(httpClient)

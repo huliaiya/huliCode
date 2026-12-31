@@ -109,7 +109,7 @@ class PluginOverlayService : Service() {
      * 服务继续活着就会以 ForegroundServiceDidNotStartInTimeException 杀掉整个进程；
      * 主动 stopSelf() 让服务记录消失，系统到点检查时跳过。
      */
-    private fun startForegroundSafely(): Boolean {
+    private fun startForegroundSafely(): Boolean = try {
         val openApp = PendingIntent.getActivity(
             this,
             0,
@@ -134,26 +134,32 @@ class PluginOverlayService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .build()
-        return runCatching { startForeground(NOTIFICATION_ID, notification) }
-            .onFailure {
-                FileLogger.e(TAG, "startForeground failed", it)
-                stopSelf()
-            }
-            .isSuccess
+        // 通知构建与 startForeground 同属一条失败链：Android 12+ 后台
+        // 启动限制（ForegroundServiceStartNotAllowedException）、类型/
+        // 权限不匹配（SecurityException 等）或 PendingIntent/资源异常
+        // 任一抛错都立即 stopSelf，不崩进程、也不留计时器到点杀进程。
+        startForeground(NOTIFICATION_ID, notification)
+        true
+    } catch (e: Exception) {
+        FileLogger.e(TAG, "startForeground failed", e)
+        stopSelf()
+        false
     }
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val manager = getSystemService(NotificationManager::class.java)
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            getString(R.string.plugins_overlay_channel),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = getString(R.string.plugins_overlay_channel_desc)
-            setShowBadge(false)
-        }
-        manager.createNotificationChannel(channel)
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                getString(R.string.plugins_overlay_channel),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = getString(R.string.plugins_overlay_channel_desc)
+                setShowBadge(false)
+            }
+            manager.createNotificationChannel(channel)
+        }.onFailure { FileLogger.w(TAG, "createChannel failed", it) }
     }
 
     private companion object {

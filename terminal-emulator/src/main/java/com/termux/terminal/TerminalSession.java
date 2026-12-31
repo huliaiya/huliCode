@@ -405,10 +405,11 @@ public final class TerminalSession extends TerminalOutput {
                     try {
                         listener.onRawOutput(TerminalSession.this, mReceiveBuffer, bytesRead);
                     } catch (Exception e) {
+                        if (isCancellation(e)) throw (RuntimeException) e;
                         mClient.logWarn(LOG_TAG, "原始输出监听异常: " + e);
                     }
                 }
-                mEmulator.append(mReceiveBuffer, bytesRead);
+                appendToEmulator(mReceiveBuffer, bytesRead);
                 notifyScreenUpdate();
             }
 
@@ -428,11 +429,47 @@ public final class TerminalSession extends TerminalOutput {
                 exitDescription += " - press Enter]";
 
                 byte[] bytesToWrite = exitDescription.getBytes(StandardCharsets.UTF_8);
-                mEmulator.append(bytesToWrite, bytesToWrite.length);
+                appendToEmulator(bytesToWrite, bytesToWrite.length);
                 notifyScreenUpdate();
 
                 mClient.onSessionFinished(TerminalSession.this);
             }
+        }
+
+        /**
+         * 主线程喂终端输出的隔离点：emulator 解析畸形转义序列/缓冲状态异常抛出的
+         * 普通 Exception 只记日志、丢弃本批输出，不让一段终端输出把主线程（整应用）
+         * 带崩；进程退出提示那批同理，隔离后 onSessionFinished 仍能照常回调。
+         * Error（OOM/StackOverflow 等）不捕获、原样上抛走全局崩溃处理器，不掩盖致命问题；
+         * CancellationException 也不吞，保留协程取消语义。
+         */
+        private void appendToEmulator(byte[] buffer, int length) {
+            try {
+                mEmulator.append(buffer, length);
+            } catch (Exception e) {
+                if (isCancellation(e)) throw (RuntimeException) e;
+                try {
+                    mClient.logStackTraceWithMessage(LOG_TAG, "终端输出解析异常（已隔离，丢弃本批输出）", e);
+                } catch (Exception logFailure) {
+                    // 日志失败不能反过来崩主线程；Error 仍不捕获。
+                }
+            }
+        }
+
+        /**
+         * 本模块不依赖协程库，无法直接 instanceof kotlinx 的 CancellationException，
+         * 故按类名沿继承链识别（含 java.util.concurrent 的同名类）；两者均为
+         * RuntimeException 子类，调用处可安全强转重抛。
+         */
+        private static boolean isCancellation(Exception e) {
+            for (Class<?> type = e.getClass(); type != null; type = type.getSuperclass()) {
+                String name = type.getName();
+                if (name.equals("kotlinx.coroutines.CancellationException")
+                        || name.equals("java.util.concurrent.CancellationException")) {
+                    return true;
+                }
+            }
+            return false;
         }
 
     }

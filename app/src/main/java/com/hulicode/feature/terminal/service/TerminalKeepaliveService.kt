@@ -122,7 +122,10 @@ class TerminalKeepaliveService : Service() {
     }
 
     private fun stopForegroundAndSelf() {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        // stopForeground 本身也可能抛（服务记录已被系统回收等），
+        // 不能让它挡住后面的放锁与 stopSelf，更不能崩进程。
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+            .onFailure { FileLogger.w(TAG, "stopForeground failed", it) }
         inForeground = false
         releaseWifiLocks()
         releaseWakeLock()
@@ -237,8 +240,27 @@ class TerminalKeepaliveService : Service() {
      *
      * 经 startForegroundService 拉起的服务若始终没调用 startForeground，系统到期会抛
      * ForegroundServiceDidNotStartInTimeException 直接杀进程；所以尚未进前台时失败必须立刻停掉服务。
+     *
+     * 通知构建（getString/PendingIntent/Builder）与 startForeground 同属
+     * 一条失败链，整段兜底：构建期抛错与进前台失败同口径处理，
+     * 不崩进程（ForegroundServiceStartNotAllowedException /
+     * SecurityException 等均在此或内层 runCatching 被捕获）。
      */
     private fun ensureForeground() {
+        try {
+            ensureForegroundInternal()
+        } catch (e: Exception) {
+            FileLogger.e(TAG, "ensureForeground failed", e)
+            if (!inForeground) {
+                startRequested = false
+                stopSelf()
+            } else {
+                syncLocks()
+            }
+        }
+    }
+
+    private fun ensureForegroundInternal() {
         // 轻量 owner（无障碍）不算后台会话，通知文案不报会话数。
         val activeCount = sessionOwners.snapshot().count { it !in LIGHTWEIGHT_OWNERS }
         val text = when {

@@ -14,19 +14,26 @@ import kotlinx.coroutines.CoroutineExceptionHandler
  * 原样上抛走崩溃页，不掩盖真正的致命问题；CancellationException 本就不经此路。
  *
  * 用法：CoroutineScope(SupervisorJob() + dispatcher + AppCoroutineExceptionHandler())
+ * 可传 [label] 标明子系统（如「桥接后台任务」），日志里带上便于定位是哪条作用域漏的；
+ * 不要再各写内联 CoroutineExceptionHandler——内联 lambda 默认把 Error 一并吞掉。
  * 另经 META-INF/services 注册为全局兜底，覆盖 viewModelScope/lifecycleScope/
- * rememberCoroutineScope 等改不了构造的作用域（需 public 无参构造供 ServiceLoader）。
+ * rememberCoroutineScope 等改不了构造的作用域（需 public 无参构造供 ServiceLoader，
+ * 故构造加 @JvmOverloads 保留真实无参构造）。
  * 注意它只是安全网：各功能仍应就地处理错误并给用户提示，否则状态可能不一致。
  */
-class AppCoroutineExceptionHandler :
+class AppCoroutineExceptionHandler @JvmOverloads constructor(
+    private val label: String = "后台协程"
+) :
     AbstractCoroutineContextElement(CoroutineExceptionHandler),
     CoroutineExceptionHandler {
 
     override fun handleException(context: CoroutineContext, exception: Throwable) {
         if (exception is CancellationException) return
         if (exception is Error) throw exception
-        runCatching {
-            FileLogger.e(TAG, "后台协程未捕获异常（已隔离，不闪退）", exception)
+        try {
+            FileLogger.e(TAG, "$label 未捕获异常（已隔离，不闪退）", exception)
+        } catch (logFailure: Exception) {
+            // 日志本身失败只吞 Exception；Error（如记录时 OOM）不掩盖，继续上抛。
         }
     }
 

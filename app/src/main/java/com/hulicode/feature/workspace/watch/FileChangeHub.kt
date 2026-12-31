@@ -19,7 +19,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -481,13 +480,13 @@ class FileChangeHub internal constructor(
         private val subscriptionJob = SupervisorJob(parentJob)
 
         /**
-         * 订阅内协程的兜底处理器：任何漏网的异常只落日志，不冒到 `Thread.uncaughtExceptionHandler`
-         * 去弹崩溃页。文件监听是纯后台增量能力，单次失败丢一批事件即可，不值得让整个进程陪葬。
+         * 订阅内协程的兜底处理器：普通 Exception 只落日志，不冒到 `Thread.uncaughtExceptionHandler`
+         * 去弹崩溃页。文件监听是纯后台增量能力，单次失败丢一批事件即可，不值得让整个进程陪葬；
+         * Error（OOM 等）由 AppCoroutineExceptionHandler 原样上抛，不掩盖致命问题。
          */
         private val scope = CoroutineScope(
-            subscriptionJob + ioDispatcher + CoroutineExceptionHandler { _, e ->
-                FileLogger.e(TAG, "订阅协程未捕获异常: ${rootDir.absolutePath}", e)
-            }
+            subscriptionJob + ioDispatcher +
+                AppCoroutineExceptionHandler("文件监听订阅协程(${rootDir.absolutePath})")
         )
         private val myDirs = HashMap<String, DirWatch>()
 

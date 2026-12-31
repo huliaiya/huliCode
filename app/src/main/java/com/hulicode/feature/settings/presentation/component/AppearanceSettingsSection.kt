@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -135,6 +136,10 @@ internal fun AppearanceSettingsSection(
             backgroundSliderPercent = externalPercent
         }
     }
+    // alpha 提交节流：拖动中只更新本地滑杆位置，至多每 250ms 提交
+    // 一次预览、松手必提交终值。此前每个拖动值都提交，80ms 防抖
+    // 挡不住慢拖的连续落盘，每次回读都带着主题/玻璃层整树重组。
+    var backgroundAlphaLastCommitMs by remember { mutableLongStateOf(0L) }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -336,8 +341,19 @@ internal fun AppearanceSettingsSection(
                         value = backgroundSliderPercent,
                         onValueChange = { opacityPercent ->
                             backgroundSliderPercent = opacityPercent
+                            val nowMs = android.os.SystemClock.uptimeMillis()
+                            if (nowMs - backgroundAlphaLastCommitMs >= 250L) {
+                                backgroundAlphaLastCommitMs = nowMs
+                                onBackgroundAlphaChanged(
+                                    BackgroundSettingsRepository.sliderToAlpha(opacityPercent)
+                                )
+                            }
+                        },
+                        onValueChangeFinished = {
+                            backgroundAlphaLastCommitMs =
+                                android.os.SystemClock.uptimeMillis()
                             onBackgroundAlphaChanged(
-                                BackgroundSettingsRepository.sliderToAlpha(opacityPercent)
+                                BackgroundSettingsRepository.sliderToAlpha(backgroundSliderPercent)
                             )
                         },
                         valueRange = 0f..100f
@@ -416,6 +432,10 @@ internal fun AppearanceSettingsSection(
                         value = (1f - cardAlpha) * 100f,
                         valueRange = 0f..70f,
                         valueText = { "${it.toInt()}%" },
+                        // 卡片 alpha 进主题 colorScheme + static
+                        // LocalCardAlpha，每次提交整树重组、逐卡玻璃
+                        // 重绘：拖动中节流提交、松手提交终值。
+                        throttleMs = 250L,
                         onChanged = { onCardAlphaChanged(1f - it / 100f) }
                     )
                     Text(
@@ -530,9 +550,13 @@ private fun PersonalizationSlider(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     valueText: (Float) -> String,
+    // >0 时拖动中至多每 throttleMs 提交一次、松手必提交终值，
+    // 本地位置照常逐帧跟手；0 保持逐值提交（模糊/圆角等便宜项）。
+    throttleMs: Long = 0L,
     onChanged: (Float) -> Unit
 ) {
     var local by remember { mutableFloatStateOf(value) }
+    var lastCommitMs by remember { mutableLongStateOf(0L) }
     LaunchedEffect(value) {
         // 同背景滑块：小幅外部变更也要同步，阈值只防取整抖动。
         if (kotlin.math.abs(value - local) > 0.05f) local = value
@@ -554,7 +578,24 @@ private fun PersonalizationSlider(
         }
         Slider(
             value = local.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = { local = it; onChanged(it) },
+            onValueChange = {
+                local = it
+                if (throttleMs <= 0L) {
+                    onChanged(it)
+                } else {
+                    val nowMs = android.os.SystemClock.uptimeMillis()
+                    if (nowMs - lastCommitMs >= throttleMs) {
+                        lastCommitMs = nowMs
+                        onChanged(it)
+                    }
+                }
+            },
+            onValueChangeFinished = {
+                if (throttleMs > 0L) {
+                    lastCommitMs = android.os.SystemClock.uptimeMillis()
+                    onChanged(local)
+                }
+            },
             valueRange = valueRange,
             modifier = Modifier.semantics { contentDescription = "$label ${valueText(local)}" }
         )

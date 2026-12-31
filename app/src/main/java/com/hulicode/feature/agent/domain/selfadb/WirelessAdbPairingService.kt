@@ -14,6 +14,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -69,8 +70,7 @@ class WirelessAdbPairingService : Service() {
     }
 
     private fun startPairing() {
-        createChannel()
-        startForegroundCompat(buildNotification(searching = true))
+        if (!startForegroundSafely()) return
         if (!discovering.compareAndSet(false, true)) return
         scope.launch {
             try {
@@ -190,7 +190,21 @@ class WirelessAdbPairingService : Service() {
         }
     }
 
-    private fun startForegroundCompat(notification: Notification) {
+    /**
+     * 进入前台；失败立即退出服务，不让进程崩。
+     *
+     * 本服务经 startForegroundService 拉起：Android 12+ 后台启动限制抛
+     * ForegroundServiceStartNotAllowedException，类型/权限不匹配抛
+     * SecurityException / InvalidForegroundServiceTypeException，通知或
+     * 渠道异常也可能抛错——此前裸调用，任一失败都直接崩进程。且系统对
+     * startForegroundService 的计时器不会因捕获异常而取消，服务继续活着
+     * 到点会被 ForegroundServiceDidNotStartInTimeException 杀进程，
+     * 故失败必须立刻 stopSelf，并把配对状态复位（否则界面永远停在
+     * 「配对中」且 startPairing 的防重复判断挡住重试）。
+     */
+    private fun startForegroundSafely(): Boolean = try {
+        createChannel()
+        val notification = buildNotification(searching = true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -200,21 +214,30 @@ class WirelessAdbPairingService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        true
+    } catch (e: Exception) {
+        FileLogger.e(TAG, "startForeground failed, stopping pairing service", e)
+        runCatching { selfAdbManager.onPairingCancelled() }
+        stopSelf()
+        false
     }
 
     private fun createChannel() {
-        val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-        manager.createNotificationChannel(
-            NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.self_adb_channel_name),
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply { setSound(null, null) }
-        )
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.self_adb_channel_name),
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply { setSound(null, null) }
+            )
+        }.onFailure { FileLogger.w(TAG, "createChannel failed", it) }
     }
 
     companion object {
+        private const val TAG = "WirelessAdbPairingService"
         const val ACTION_START = "com.hulicode.selfadb.START_PAIRING"
         const val ACTION_SUBMIT_CODE = "com.hulicode.selfadb.SUBMIT_CODE"
         const val ACTION_STOP = "com.hulicode.selfadb.STOP_PAIRING"

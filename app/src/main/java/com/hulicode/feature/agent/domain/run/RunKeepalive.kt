@@ -2,10 +2,10 @@ package com.hulicode.feature.agent.domain.run
 
 import android.content.Context
 import android.os.PowerManager
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,9 +28,7 @@ class RunKeepalive @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
     private val scope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e ->
-            FileLogger.e(TAG, "保活看门狗异常（已隔离，不闪退）", e)
-        }
+        SupervisorJob() + Dispatchers.Default + AppCoroutineExceptionHandler("保活看门狗")
     )
 
     private val wakeLock by lazy {

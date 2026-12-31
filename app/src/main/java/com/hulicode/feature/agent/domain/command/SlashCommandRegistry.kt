@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.command
 
 import android.content.Context
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.prompt.SkillInvocation
 import com.hulicode.feature.agent.domain.skill.Skill
@@ -12,7 +13,6 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -58,10 +58,7 @@ class SlashCommandRegistry @Inject constructor(
     val commands: StateFlow<List<SlashCommand>> = _commands.asStateFlow()
 
     private val refreshScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO +
-            CoroutineExceptionHandler { _, e ->
-                FileLogger.w(TAG, "斜杠命令刷新失败: ${e.javaClass.simpleName}")
-            }
+        SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler("斜杠命令刷新")
     )
 
     init {

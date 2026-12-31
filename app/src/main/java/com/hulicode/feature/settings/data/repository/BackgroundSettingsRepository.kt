@@ -50,6 +50,23 @@ class BackgroundSettingsRepository @Inject constructor(
         /** 视频壁纸大小上限。 */
         const val MAX_BACKGROUND_VIDEO_BYTES = 100L * 1024 * 1024
 
+        /**
+         * 视频/动图壁纸分辨率上限（长边与总像素，任一超限即拒绝登记）：
+         * 此前只有文件大小上限（视频 100MB / 动图 32MB），小体积的
+         * 8K 视频、超大尺寸 GIF 照样登记，播放/解码与玻璃采样帧的
+         * 内存和解码开销按像素涨，低内存机型上直接卡死/OOM。静态图
+         * 登记时已转码封顶长边 2560，不受此限。3840×2160 以内
+         * （含 4K 竖屏 2160×3840）照常可用。
+         */
+        const val MAX_BACKGROUND_LONG_EDGE = 3840
+        const val MAX_BACKGROUND_PIXELS = 3840L * 2160L
+
+        /** 视频/动图尺寸是否超分辨率上限（尺寸无效按超限外处理，由可解码校验拒绝）。 */
+        fun exceedsResolutionLimit(width: Int, height: Int): Boolean =
+            width > 0 && height > 0 &&
+                (maxOf(width, height) > MAX_BACKGROUND_LONG_EDGE ||
+                    width.toLong() * height.toLong() > MAX_BACKGROUND_PIXELS)
+
         /** 把 UI 百分比（0~100）线性映射为实际透明度（0~MAX_ALPHA）。 */
         fun sliderToAlpha(percent: Float): Float =
             MAX_ALPHA * (percent / 100f).coerceIn(0f, 1f)
@@ -109,11 +126,12 @@ class BackgroundSettingsRepository @Inject constructor(
         // 落盘前完整校验，不再只查 bounds：截断/损坏文件 bounds 能过、
         // 全量解码失败此前照样登记，背景永远画不出还报成功。
         // 静态图完整解码转码为标准 JPEG/PNG；动图/视频保留原文件
-        // 只验可解码/可播放，不压成静态。
-        val usable = copied && withContext(Dispatchers.IO) {
+        // 只验可解码/可播放与分辨率上限，不压成静态。分辨率超限
+        // 单独提示，拒绝登记、旧背景保持不变。
+        val check = if (!copied) BackgroundCheck.UNDECODABLE else withContext(Dispatchers.IO) {
             when {
-                isVideo -> isPlayableVideo(target)
-                isAnimatedFile(target) -> isAnimatedDecodable(target)
+                isVideo -> checkVideo(target)
+                isAnimatedFile(target) -> checkAnimated(target)
                 else -> {
                     val transcoded = transcodeStatic(target)
                     if (transcoded != null) {
@@ -121,11 +139,15 @@ class BackgroundSettingsRepository @Inject constructor(
                             runCatching { target.delete() }
                             target = transcoded
                         }
-                        true
-                    } else false
+                        BackgroundCheck.OK
+                    } else BackgroundCheck.UNDECODABLE
                 }
             }
         }
+        if (check == BackgroundCheck.RESOLUTION_TOO_LARGE) {
+            failureReason = R.string.settings_background_image_resolution_too_large
+        }
+        val usable = copied && check == BackgroundCheck.OK
         if (!usable) {
             // 失败/超限/无法解码不留半成品文件，旧背景保持不变，并
             // 明确提示，不再静默失败让用户以为设上了。
@@ -165,21 +187,40 @@ class BackgroundSettingsRepository @Inject constructor(
     private fun isVideoFile(file: File): Boolean =
         file.extension.lowercase() in setOf("mp4", "webm", "mov", "m4v", "3gp", "mkv")
 
-    /** 动图验完整可解码（首帧 + 动画 drawable），保留动画不转码。 */
-    private fun isAnimatedDecodable(file: File): Boolean {
-        if (Build.VERSION.SDK_INT < 28) return isFullyDecodable(file)
+    /** 登记校验结果：分辨率超限与无法解码分开提示，处置相同（不登记、保留旧背景）。 */
+    private enum class BackgroundCheck { OK, UNDECODABLE, RESOLUTION_TOO_LARGE }
+
+    /** 动图验完整可解码（首帧 + 动画 drawable）与分辨率上限，保留动画不转码。 */
+    private fun checkAnimated(file: File): BackgroundCheck {
+        if (Build.VERSION.SDK_INT < 28) {
+            // 无 ImageDecoder：先查 bounds 尺寸再完整解码，超限不进解码。
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeFile(file.absolutePath, bounds) }
+            if (exceedsResolutionLimit(bounds.outWidth, bounds.outHeight)) {
+                return BackgroundCheck.RESOLUTION_TOO_LARGE
+            }
+            return if (isFullyDecodable(file)) BackgroundCheck.OK
+            else BackgroundCheck.UNDECODABLE
+        }
         return try {
             val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(file))
-            drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0
+            val width = drawable.intrinsicWidth
+            val height = drawable.intrinsicHeight
+            when {
+                width <= 0 || height <= 0 -> BackgroundCheck.UNDECODABLE
+                exceedsResolutionLimit(width, height) ->
+                    BackgroundCheck.RESOLUTION_TOO_LARGE
+                else -> BackgroundCheck.OK
+            }
         } catch (e: Exception) {
-            logDecodeFailure("animated", e); false
+            logDecodeFailure("animated", e); BackgroundCheck.UNDECODABLE
         } catch (e: OutOfMemoryError) {
-            logDecodeFailure("animated", e); false
+            logDecodeFailure("animated", e); BackgroundCheck.UNDECODABLE
         }
     }
 
-    /** 视频验可播放：有视频轨、尺寸与时长有效。 */
-    private fun isPlayableVideo(file: File): Boolean {
+    /** 视频验可播放（有视频轨、尺寸与时长有效）与分辨率上限。 */
+    private fun checkVideo(file: File): BackgroundCheck {
         val retriever = android.media.MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
@@ -195,9 +236,16 @@ class BackgroundSettingsRepository @Inject constructor(
             val duration = retriever.extractMetadata(
                 android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
             )?.toLongOrNull() ?: 0L
-            hasVideo && width > 0 && height > 0 && duration > 0
+            when {
+                !hasVideo || width <= 0 || height <= 0 || duration <= 0 ->
+                    BackgroundCheck.UNDECODABLE
+                // 旋转元数据只交换宽高，长边/像素口径不变，不必换算。
+                exceedsResolutionLimit(width, height) ->
+                    BackgroundCheck.RESOLUTION_TOO_LARGE
+                else -> BackgroundCheck.OK
+            }
         } catch (e: Exception) {
-            logDecodeFailure("video", e); false
+            logDecodeFailure("video", e); BackgroundCheck.UNDECODABLE
         } finally {
             runCatching { retriever.release() }
         }
@@ -290,11 +338,12 @@ class BackgroundSettingsRepository @Inject constructor(
         // 与选择新图同一上限：备份还原的超大背景图不登记为当前背景。
         val limit = if (isVideoFile(file)) MAX_BACKGROUND_VIDEO_BYTES else MAX_BACKGROUND_BYTES
         if (!file.isFile || file.length() !in 1..limit) return
-        // 备份里的背景完整验可解码/可播放才登记，避免路径非空却画不出。
+        // 备份里的背景完整验可解码/可播放与分辨率上限才登记，
+        // 避免路径非空却画不出、或超限视频/动图绕过选入校验登记。
         val usable = withContext(Dispatchers.IO) {
             when {
-                isVideoFile(file) -> isPlayableVideo(file)
-                isAnimatedFile(file) -> isAnimatedDecodable(file)
+                isVideoFile(file) -> checkVideo(file) == BackgroundCheck.OK
+                isAnimatedFile(file) -> checkAnimated(file) == BackgroundCheck.OK
                 else -> isFullyDecodable(file)
             }
         }

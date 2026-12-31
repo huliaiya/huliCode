@@ -619,6 +619,7 @@
     <string name="settings_background_image_alpha_zero">已设置背景图，但不透明度为 0%，背景不会显示</string>
     <string name="settings_background_image_set">背景图已设置</string>
     <string name="settings_background_image_too_large">背景图设置失败：图片超过 32MB，旧背景保持不变</string>
+    <string name="settings_background_image_resolution_too_large">背景设置失败：视频/动图分辨率超过 3840×2160 上限，旧背景保持不变</string>
     <string name="settings_background_image_undecodable">背景图设置失败：图片格式无法解码，旧背景保持不变</string>
     <string name="settings_background_image_copy_failed">背景图设置失败：无法读取所选图片，旧背景保持不变</string>
     <string name="provider_cache_anthropic_title">Anthropic 缓存断点</string>

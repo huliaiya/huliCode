@@ -619,6 +619,7 @@
     <string name="settings_background_image_failed">Could not set background: image too large or undecodable format; previous background kept</string>
     <string name="settings_background_image_set">Background image set</string>
     <string name="settings_background_image_too_large">Could not set background: image exceeds 32MB; previous background kept</string>
+    <string name="settings_background_image_resolution_too_large">Could not set background: video/animated image exceeds the 3840×2160 resolution limit; previous background kept</string>
     <string name="settings_background_image_undecodable">Could not set background: undecodable image format; previous background kept</string>
     <string name="settings_background_image_copy_failed">Could not set background: could not read the selected image; previous background kept</string>
     <string name="settings_background_image_alpha_zero">Background is set but opacity is 0%, so it will not show</string>
