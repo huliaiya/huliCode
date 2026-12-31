@@ -79,42 +79,42 @@ class GenerateImageTool @Inject constructor(
         "quality" to ToolParameter(
             name = "quality",
             type = ParameterType.STRING,
-            description = "画质：GPT Image 系列支持 low / medium / high / auto（默认 auto）；dall-e-3 支持 standard / hd（默认 standard）。",
+            description = "画质，默认 auto；dall-e-3 为 standard/hd（默认 standard）",
             required = false,
             enum = listOf("low", "medium", "high", "auto", "standard", "hd")
         ),
         "background" to ToolParameter(
             name = "background",
             type = ParameterType.STRING,
-            description = "背景：transparent / opaque / auto（默认 auto），仅 GPT Image 系列模型支持；transparent 需配合 png 或 webp 输出格式。",
+            description = "背景，默认 auto，仅 GPT Image；transparent 需 png/webp 输出",
             required = false,
             enum = listOf("transparent", "opaque", "auto")
         ),
         "moderation" to ToolParameter(
             name = "moderation",
             type = ParameterType.STRING,
-            description = "内容审核级别：low / auto（默认 auto），仅 GPT Image 系列模型支持。",
+            description = "审核级别，默认 auto，仅 GPT Image",
             required = false,
             enum = listOf("low", "auto")
         ),
         "style" to ToolParameter(
             name = "style",
             type = ParameterType.STRING,
-            description = "风格：vivid / natural，仅 dall-e-3 支持。",
+            description = "风格，仅 dall-e-3",
             required = false,
             enum = listOf("vivid", "natural")
         ),
         "output_format" to ToolParameter(
             name = "output_format",
             type = ParameterType.STRING,
-            description = "输出格式：png / jpeg / webp（默认 png），仅 GPT Image 系列模型支持。",
+            description = "输出格式，默认 png，仅 GPT Image",
             required = false,
             enum = listOf("png", "jpeg", "webp")
         ),
         "output_path" to ToolParameter(
             name = "output_path",
             type = ParameterType.STRING,
-            description = "保存路径（可选）。不传默认保存到 ~/.hulicode/generated-images/；传了则保存到指定路径，如 ~/workspace/assets/image.png。",
+            description = "保存路径（可选）；不传默认 ~/.hulicode/generated-images/，传了存指定路径",
             required = false
         )
     )

@@ -24,12 +24,7 @@ class ManageCredentialsTool @Inject constructor(
 ) : AgentTool() {
 
     override val name = "manageCredentials"
-    override val description = "管理通用凭据（服务器登录、API 密钥、令牌等，非 Git 平台凭据）。" +
-        "action=list 只返回名称/服务器/用户名/掩码，永不返回明文；" +
-        "需要新凭据但用户没给明文时，先用 askUserQuestion 提问问清用途、服务器地址、是否需要用户名、凭据类型（已知项不要重复问），问完再用 request_add 弹窗并预填已知项让用户只填密钥，不要一上来就弹凭证窗，也不要索要明文粘贴到对话；" +
-        "用户已在对话里明确给了明文时可用 add 保存（会弹审批）；" +
-        "要用某条凭据时用 use 请求用户批准，批准后密钥注入容器环境变量，按返回的 source 命令在 Bash 里引用 ${"$"}变量名，不要 cat 环境文件、不要打印变量值；" +
-        "用完可用 revoke 撤销注入。"
+    override val description = "管理通用凭据（服务器登录/API 密钥/令牌，非 Git 平台凭据）。list 只返名称/服务器/用户名/掩码，永不返回明文。需新凭据且用户没给明文：先 askUserQuestion 问清用途、服务器地址、是否需要用户名、凭据类型（已知项不重复问），再 request_add 弹窗预填已知项让用户只填密钥；不要一上来弹凭证窗，不要索要明文粘贴到对话。用户已明确给明文可用 add 保存（弹审批）。use 请求批准后密钥注入环境变量，按返回的 source 命令在 Bash 里引用 \$变量名，不要 cat 环境文件、不要打印变量值；revoke 撤销注入。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG, ToolCapability.USER_INTERACTION)
 
@@ -42,7 +37,7 @@ class ManageCredentialsTool @Inject constructor(
     override val parameters: Map<String, ToolParameter> = mapOf(
         "action" to ToolParameter(
             name = "action", type = ParameterType.STRING,
-            description = "list=列出凭据元数据；add=保存用户已给的明文凭据；request_add=先 askUserQuestion 问清用途/服务器/用户名/类型后再弹窗请用户填写新凭据（预填已知项）；use=请求批准使用并注入本会话专属环境变量文件（批准只绑定弹窗展示的凭据值，审批期间凭据被修改需重新 use）；revoke=撤销注入",
+            description = "list/add/request_add/use/revoke；use 批准只绑定弹窗展示的凭据值，审批期间被修改需重新 use",
             enum = listOf("list", "add", "request_add", "use", "revoke")
         ),
         "name" to ToolParameter("name", ParameterType.STRING, "凭据名称（add/request_add 必填；use 可用名称定位）", required = false),
@@ -51,7 +46,7 @@ class ManageCredentialsTool @Inject constructor(
         "secret" to ToolParameter("secret", ParameterType.STRING, "密码/密钥明文（仅 add 且用户已明确提供时填）", required = false),
         "note" to ToolParameter("note", ParameterType.STRING, "备注（可选）", required = false),
         "type" to ToolParameter(
-            "type", ParameterType.STRING, "类型：PASSWORD/TOKEN/API_KEY/SSH_KEY/OTHER（默认 PASSWORD）",
+            "type", ParameterType.STRING, "类型，默认 PASSWORD",
             required = false, enum = listOf("PASSWORD", "TOKEN", "API_KEY", "SSH_KEY", "OTHER")
         ),
         "credential_id" to ToolParameter("credential_id", ParameterType.STRING, "凭据 id（use 时优先用，list 可查）", required = false),

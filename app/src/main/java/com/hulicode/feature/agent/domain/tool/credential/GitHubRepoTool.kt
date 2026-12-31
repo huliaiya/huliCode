@@ -45,12 +45,7 @@ class GitHubRepoTool @Inject constructor(
 ) : AgentTool() {
 
     override val name = "githubRepo"
-    override val description = "用软件里已授权的 GitHub 账号创建仓库 / 查看授权状态。令牌在宿主侧使用，不会给你明文：" +
-        "不要用 gh、curl 或环境变量找 GitHub 令牌，也不要让用户把令牌粘贴到对话。" +
-        "只有用户在对话里明确要求创建仓库时才能 action=create（name 必填，private 默认 true），" +
-        "不得因为要保存/分享代码就擅自建仓；建仓批准不等于绑定或上传同意，" +
-        "git remote add 与 git push 会另行逐次弹窗确认，未经用户同意不得执行。" +
-        "action=status 查看授权账号、hulicode-app 是否安装及权限范围；建仓或推送报 403/404 时先 status 核对，再按返回提示让用户处理，不要反复重试。"
+    override val description = "用软件里已授权的 GitHub 账号创建仓库/查看授权状态。令牌宿主侧使用、不给明文：不要用 gh/curl/环境变量找令牌，不要让用户粘贴令牌。只有用户明确要求建仓才能 create（name 必填，private 默认 true），不得为保存/分享代码擅自建仓；建仓批准不等于绑定/上传同意，git remote add 与 git push 另行逐次弹窗确认，未经同意不得执行。status 查授权账号、hulicode-app 安装与权限；建仓/推送 403/404 先 status 核对再按提示处理，不要反复重试。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.NETWORK_WRITE)
 
@@ -60,7 +55,7 @@ class GitHubRepoTool @Inject constructor(
     override val parameters: Map<String, ToolParameter> = mapOf(
         "action" to ToolParameter(
             "action", ParameterType.STRING,
-            "create=创建仓库；status=查看 GitHub 授权/安装/权限状态",
+            "create/status",
             enum = listOf("create", "status")
         ),
         "name" to ToolParameter("name", ParameterType.STRING, "仓库名（create 必填，仅字母/数字/._-）", required = false),

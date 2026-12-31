@@ -13,6 +13,7 @@ import com.hulicode.feature.agent.domain.notification.InterjectionQueue
 import com.hulicode.feature.agent.domain.prompt.SystemPromptProvider
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.AIResponse
+import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.domain.provider.toReasoningCapability
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
@@ -69,7 +70,11 @@ class StatefulAgentWorkflow @Inject constructor(
         const val RESPONSE_ABORTED_CODE = "RESPONSE_ABORTED"
         const val TITLE_GENERATOR_FILE = "agent/title-generator.md"
         const val TITLE_MAX_CHARS = 50
+        /** 标题旁路请求级输出封顶：标题只需一行，不继承模型 64k/640k 能力上限。 */
+        const val TITLE_MAX_OUTPUT_TOKENS = 256
         const val COMMIT_GENERATOR_FILE = "agent/commit-generator.md"
+        /** 提交信息旁路请求级输出封顶：只取首行，不继承模型能力上限。 */
+        const val COMMIT_MAX_OUTPUT_TOKENS = 1024
         val LEADING_COMMENT = Regex("(?s)^\\s*<!--.*?-->\\s*")
 
     }
@@ -863,6 +868,15 @@ class StatefulAgentWorkflow @Inject constructor(
         var callError: String? = null
         var usage: AIResponse? = null
         val messages = listOf(AgentMessage.UserMessage(content = request))
+        // 旁路封顶：输出压到标题量级且不带重复惩罚；provider 为独立实例，
+        // 仍在 finally 恢复原值，避免复用时把封顶带进主对话。
+        val originalMaxOutputTokens = provider.maxOutputTokens
+        val originalPenalty = provider.repetitionPenalty
+        provider.maxOutputTokens = minOf(
+            originalMaxOutputTokens?.takeIf { it > 0 } ?: TITLE_MAX_OUTPUT_TOKENS,
+            TITLE_MAX_OUTPUT_TOKENS
+        )
+        provider.repetitionPenalty = RepetitionPenalty.DISABLED
         val response = try {
             val resp = provider.complete(
                 systemPrompt = prompt,
@@ -879,6 +893,8 @@ class StatefulAgentWorkflow @Inject constructor(
             callError = e.message ?: e.javaClass.simpleName
             throw e
         } finally {
+            provider.maxOutputTokens = originalMaxOutputTokens
+            provider.repetitionPenalty = originalPenalty
             val durationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
             val status = if (callCompleted) "success" else "error"
             val resolution = ContextTokenEstimator.resolveUsage(
@@ -929,11 +945,24 @@ class StatefulAgentWorkflow @Inject constructor(
         val prompt = promptProvider.resolvePrompt(COMMIT_GENERATOR_FILE)
             .replace(LEADING_COMMENT, "")
         val truncatedDiff = diff.take(12000)
-        val resp = provider.complete(
-            systemPrompt = prompt,
-            messages = listOf(AgentMessage.UserMessage(content = "git diff:\n```diff\n$truncatedDiff\n```")),
-            tools = emptyList()
+        // 旁路封顶同标题：输出压到提交信息量级且不带重复惩罚，调用后恢复原值。
+        val originalMaxOutputTokens = provider.maxOutputTokens
+        val originalPenalty = provider.repetitionPenalty
+        provider.maxOutputTokens = minOf(
+            originalMaxOutputTokens?.takeIf { it > 0 } ?: COMMIT_MAX_OUTPUT_TOKENS,
+            COMMIT_MAX_OUTPUT_TOKENS
         )
+        provider.repetitionPenalty = RepetitionPenalty.DISABLED
+        val resp = try {
+            provider.complete(
+                systemPrompt = prompt,
+                messages = listOf(AgentMessage.UserMessage(content = "git diff:\n```diff\n$truncatedDiff\n```")),
+                tools = emptyList()
+            )
+        } finally {
+            provider.maxOutputTokens = originalMaxOutputTokens
+            provider.repetitionPenalty = originalPenalty
+        }
         val line = resp.content.lines().firstOrNull { it.isNotBlank() }?.trim()
             ?.removeSurrounding("`")
             ?.removePrefix("\"")

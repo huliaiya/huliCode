@@ -36,9 +36,14 @@ class ToolOutputStore @Inject constructor(
     private companion object {
         const val TAG = "ToolOutputStore"
         const val OUTPUT_DIR = "tool-output"
-        const val HEAD_CHARS = 20_000
-        const val TAIL_CHARS = 20_000
-        const val MAX_INLINE_CHARS = HEAD_CHARS + TAIL_CHARS
+        /**
+         * 内联上限 12k 字符（此前单字段 40k）：工具输出是上下文膨胀主因，
+         * 40k 一条就吃掉小窗口模型大半预算。超限原文落盘、预览带路径，
+         * 模型需要细节时按路径读文件。多大字段时各字段合计同样封顶 12k。
+         */
+        const val MAX_INLINE_CHARS = 12_000
+        /** 多字段截断后序列化允许的元数据/其它小字段余量，超出才整体截断。 */
+        const val SERIALIZED_ALLOWANCE_CHARS = 4_096
         val LARGE_TEXT_FIELDS = listOf("output", "content", "text", "stdout", "stderr", "body", "result")
         val TIMESTAMP_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")
     }
@@ -63,8 +68,13 @@ class ToolOutputStore @Inject constructor(
         }
     }
 
-    fun boundText(toolName: String, callId: String, text: String): StoredToolOutput {
-        if (text.length <= MAX_INLINE_CHARS) {
+    fun boundText(
+        toolName: String,
+        callId: String,
+        text: String,
+        maxChars: Int = MAX_INLINE_CHARS
+    ): StoredToolOutput {
+        if (text.length <= maxChars) {
             return StoredToolOutput(
                 preview = text,
                 truncated = false,
@@ -73,7 +83,7 @@ class ToolOutputStore @Inject constructor(
         }
 
         val writeResult = writeFullOutput(toolName, callId, text)
-        val preview = buildPreview(text, writeResult.outputPath)
+        val preview = buildPreview(text, writeResult.outputPath, maxChars)
         return StoredToolOutput(
             preview = preview,
             truncated = true,
@@ -92,31 +102,57 @@ class ToolOutputStore @Inject constructor(
 
         val obj = element as? JsonObject
         if (obj != null) {
-            val largeField = LARGE_TEXT_FIELDS
-                .mapNotNull { key ->
-                    val field = obj[key] as? JsonPrimitive
-                    val value = if (field?.isString == true) field.content else null
-                    if (value != null && value.length > MAX_INLINE_CHARS) key to value else null
-                }
-                .maxByOrNull { it.second.length }
-
-            if (largeField != null) {
-                // 逐个截断所有超限大字段，避免多个字段合计仍超上限
+            // 大文本字段合计封顶 MAX_INLINE_CHARS：此前每字段各截到 40k、
+            // 序列化放宽到 80k，stdout+stderr 两条就能塞进近 80k。
+            // 单字段超限、或多字段各自未超但合计超限，都走这里分配预算。
+            val textFields = LARGE_TEXT_FIELDS.mapNotNull { key ->
+                val field = obj[key] as? JsonPrimitive
+                val value = if (field?.isString == true) field.content else null
+                if (value != null) key to value else null
+            }
+            if (textFields.sumOf { it.second.length } > MAX_INLINE_CHARS) {
                 val updated = obj.toMutableMap()
-                var lastStored: StoredToolOutput? = null
-                for (key in LARGE_TEXT_FIELDS) {
-                    val field = updated[key] as? JsonPrimitive
-                    val value = if (field?.isString == true) field.content else null
-                    if (value != null && value.length > MAX_INLINE_CHARS) {
-                        val stored = boundText(toolName, callId, value)
+                val shares = allocateShares(textFields.map { it.second.length }, MAX_INLINE_CHARS)
+                var primaryStored: StoredToolOutput? = null
+                var truncatedTotalChars = 0L
+                textFields.forEachIndexed { index, (key, value) ->
+                    val share = shares[index]
+                    if (value.length > share) {
+                        // 每字段原文单独落盘，预览内嵌各自路径，另加
+                        // <字段>_output_path 元数据，路径不被后一字段覆盖。
+                        val stored = boundText(toolName, callId, value, share)
                         updated[key] = JsonPrimitive(stored.preview)
-                        lastStored = stored
+                        updated["${key}_truncated"] = JsonPrimitive(true)
+                        updated["${key}_total_chars"] = JsonPrimitive(stored.totalChars)
+                        stored.outputPath?.let { updated["${key}_output_path"] = JsonPrimitive(it) }
+                        stored.storageError?.let {
+                            updated["${key}_output_storage_error"] = JsonPrimitive(it)
+                        }
+                        truncatedTotalChars += stored.totalChars
+                        // 兼容旧口径的 output_path 指向最大的被截字段。
+                        if (primaryStored == null ||
+                            stored.totalChars > primaryStored!!.totalChars
+                        ) {
+                            primaryStored = stored
+                        }
                     }
                 }
-                lastStored?.let { addMetadata(updated, it) }
+                primaryStored?.let { primary ->
+                    updated["output_truncated"] = JsonPrimitive(true)
+                    updated["output_total_chars"] = JsonPrimitive(truncatedTotalChars)
+                    primary.outputPath?.let { updated["output_path"] = JsonPrimitive(it) }
+                    primary.storageError?.let {
+                        updated["output_storage_error"] = JsonPrimitive(it)
+                    }
+                }
                 val resultObj = JsonObject(updated)
-                if (json.encodeToString(resultObj).length <= MAX_INLINE_CHARS * 2) return resultObj
-                // 仍过大则落入下方整体截断
+                if (json.encodeToString(resultObj).length <=
+                    MAX_INLINE_CHARS + SERIALIZED_ALLOWANCE_CHARS
+                ) {
+                    return resultObj
+                }
+                // 其它非大文本字段仍把序列化撑爆时落入下方整体截断，
+                // 整体原文（含各字段预览与路径）一并落盘。
             }
         }
 
@@ -125,13 +161,6 @@ class ToolOutputStore @Inject constructor(
 
         val stored = boundText(toolName, callId, serialized)
         return stored.toJsonObject("content")
-    }
-
-    private fun addMetadata(target: MutableMap<String, JsonElement>, stored: StoredToolOutput) {
-        target["output_truncated"] = JsonPrimitive(stored.truncated)
-        target["output_total_chars"] = JsonPrimitive(stored.totalChars)
-        stored.outputPath?.let { target["output_path"] = JsonPrimitive(it) }
-        stored.storageError?.let { target["output_storage_error"] = JsonPrimitive(it) }
     }
 
     private fun StoredToolOutput.toJsonObject(primaryField: String): JsonObject {
@@ -145,17 +174,48 @@ class ToolOutputStore @Inject constructor(
         return JsonObject(data)
     }
 
-    private fun buildPreview(text: String, outputPath: String?): String {
-        val omitted = text.length - HEAD_CHARS - TAIL_CHARS
+    /**
+     * 多字段预算注水分配：小字段先拿满原文长度，剩余预算再均分给大字段，
+     * 避免按比例分配时把本可完整保留的小字段（如短 stderr）也截掉。
+     * 返回与 [lengths] 同序的份额，合计不超过 [budget]。
+     */
+    private fun allocateShares(lengths: List<Int>, budget: Int): List<Int> {
+        val shares = IntArray(lengths.size)
+        var remaining = budget.coerceAtLeast(0)
+        val pending = lengths.indices.sortedBy { lengths[it] }.toMutableList()
+        while (pending.isNotEmpty()) {
+            val fairShare = remaining / pending.size
+            val smallest = pending.first()
+            if (lengths[smallest] <= fairShare) {
+                shares[smallest] = lengths[smallest]
+                remaining -= lengths[smallest]
+                pending.removeAt(0)
+            } else {
+                // 剩余字段都超过均分额：均分，余数逐个补给较小字段。
+                pending.forEachIndexed { index, fieldIndex ->
+                    shares[fieldIndex] = fairShare + if (index < remaining % pending.size) 1 else 0
+                }
+                break
+            }
+        }
+        return shares.toList()
+    }
+
+    private fun buildPreview(text: String, outputPath: String?, maxChars: Int): String {
         val storageHint = if (outputPath != null) {
             appContext.getString(R.string.tool_output_saved_hint, outputPath)
         } else {
             appContext.getString(R.string.tool_output_unsaved_hint)
         }
+        // 头尾各占一半，省略说明的字符数从尾部份额里扣，保证预览总长不超上限。
+        val headChars = (maxChars / 2).coerceAtLeast(0)
+        val noteProbe = appContext.getString(R.string.tool_output_omitted, text.length, storageHint)
+        val tailChars = (maxChars - headChars - noteProbe.length).coerceAtLeast(0)
+        val omitted = (text.length - headChars - tailChars).coerceAtLeast(0)
         return buildString {
-            append(text.take(HEAD_CHARS))
+            append(text.take(headChars))
             append(appContext.getString(R.string.tool_output_omitted, omitted, storageHint))
-            append(text.takeLast(TAIL_CHARS))
+            if (tailChars > 0) append(text.takeLast(tailChars))
         }
     }
 

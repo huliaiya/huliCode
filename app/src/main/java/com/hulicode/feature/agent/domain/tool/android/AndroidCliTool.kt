@@ -40,15 +40,7 @@ class AndroidCliTool @Inject constructor(
 ) : AgentTool() {
 
     override val name = "androidCli"
-    override val description = "Google Android CLI 内置工具，在当前执行环境调用官方 android 命令。" +
-        "写/改 Jetpack Compose 界面时自行使用：action=preview_list 列出模块里的 @Preview，" +
-        "action=preview_render 把指定预览渲染成 PNG（不用 IDE/模拟器，渲染图直接附在结果里，" +
-        "对照设计检查遮挡/间距/选中态后再宣称完成；没有 @Preview 先补一个静态预览）。" +
-        "action=status 查 CLI/JDK/SDK 是否就绪；未安装时 action=install 按官方方式安装。" +
-        "action=skills_list/skills_find/skills_add/skills_update 管理 Google 官方 Android 技能" +
-        "（40+，如 jetpack-compose-performance、anr-audit-and-fix；add 后自动同步到 hulicode 技能目录）。" +
-        "action=analyze 分析 APK/AAB（体积/权限/优化）；action=docs_search 检索官方 Android 文档。" +
-        "不要用 Bash 手拼 android 命令，优先本工具。"
+    override val description = "Google Android CLI 内置工具。写/改 Jetpack Compose 界面时自行使用：preview_list 找 @Preview，preview_render 渲染 PNG 对照检查遮挡/间距/选中态后再宣称完成（没有 @Preview 先补静态预览）；status 查 CLI/JDK/SDK 就绪，未装用 install 官方安装；skills_list/find/add/update 管理官方 Android 技能（add 后同步到 hulicode 技能目录）；analyze 分析 APK/AAB，docs_search 查官方文档。不要用 Bash 手拼 android 命令。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.EXECUTE_COMMANDS)
 
@@ -80,26 +72,23 @@ class AndroidCliTool @Inject constructor(
     override val parameters: Map<String, ToolParameter> = mapOf(
         "action" to ToolParameter(
             "action", ParameterType.STRING,
-            "status=查就绪状态；install=安装 Android CLI；preview_list=列 @Preview；" +
-                "preview_render=渲染预览 PNG；skills_list/skills_find/skills_add/skills_update=官方技能管理；" +
-                "analyze=分析 APK/AAB；docs_search=检索官方文档",
+            "操作类型，见枚举",
             enum = AndroidCliCommands.ACTIONS
         ),
         "module" to ToolParameter(
             "module", ParameterType.STRING,
-            "Gradle 模块引用（preview_list/preview_render），如 :app 或 :app@freeDebug，默认 :app",
+            "Gradle 模块引用（preview_* 用），如 :app 或 :app@freeDebug，默认 :app",
             required = false
         ),
         "fqn" to ToolParameter(
             "fqn", ParameterType.ARRAY,
-            "要渲染的 @Preview 全限定名列表（preview_render 必填），如 com.example.HomeKt.HomePreview，可多个",
+            "要渲染的 @Preview 全限定名列表（preview_render 必填），可多个",
             required = false,
             itemsSchema = mapOf("type" to "string")
         ),
         "output" to ToolParameter(
             "output", ParameterType.STRING,
-            "预览产物输出目录（工作区相对路径），默认 build/android-cli-previews；" +
-                "实际写入其下每次渲染唯一的 run-* 子目录，避免附回旧图",
+            "预览输出目录（工作区相对），默认 build/android-cli-previews；实际写入其下唯一 run-* 子目录",
             required = false
         ),
         "component_tree" to ToolParameter(
@@ -109,7 +98,7 @@ class AndroidCliTool @Inject constructor(
         ),
         "skills" to ToolParameter(
             "skills", ParameterType.ARRAY,
-            "官方技能 ID 列表（skills_add 必填；skills_update 省略则更新全部），如 jetpack-compose-performance",
+            "官方技能 ID 列表（skills_add 必填；skills_update 省略更新全部）",
             required = false,
             itemsSchema = mapOf("type" to "string")
         ),
@@ -120,7 +109,7 @@ class AndroidCliTool @Inject constructor(
         ),
         "path" to ToolParameter(
             "path", ParameterType.STRING,
-            "要分析的 APK/AAB/JAR/AAR 路径（analyze 必填，工作区相对或执行环境绝对路径）",
+            "要分析的 APK/AAB/JAR/AAR 路径（analyze 必填）",
             required = false
         ),
         "timeout" to ToolParameter(

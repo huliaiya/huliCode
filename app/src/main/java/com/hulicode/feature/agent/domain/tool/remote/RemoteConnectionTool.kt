@@ -72,10 +72,7 @@ class RemoteConnectionTool @Inject constructor(
 
     override val name = "remoteConnection"
 
-    override val description =
-        "查看和切换 HuliCode 的远程连接与执行环境。可列出已保存的 SSH/SFTP/FTP 连接、当前执行后端与 SSH 工作区，" +
-            "也可切换到某个远程容器（AI 随后的命令、文件读写、终端都会在该服务器上执行）或切回本地容器。" +
-            "切换只改变执行环境，不会修改或删除连接配置。"
+    override val description = "查看/切换远程连接与执行环境：列出已保存 SSH/SFTP/FTP 连接与当前后端，切换到远程容器（后续命令/文件/终端都在该服务器执行）或切回本地。只改执行环境，不改/不删连接配置。"
 
     override val permissionPolicy = ToolPermissionPolicy.ASK
 
@@ -92,7 +89,7 @@ class RemoteConnectionTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list=列出已保存连接；status=当前执行环境与连接状态；use=切换到指定远程容器；use_local=切回本地容器",
+            description = "list/status/use/use_local",
             enum = listOf("list", "status", "use", "use_local")
         ),
         "profile_id" to ToolParameter(

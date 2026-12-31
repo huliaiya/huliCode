@@ -39,9 +39,7 @@ class RootTool @Inject constructor(
 
     override val name = "Root"
 
-    override val description =
-        "通过 root 权限在宿主 Android 系统执行命令（如 pm/am/cmd、pm install -r 安装 APK、修改系统文件等）。" +
-            "需设备已 Root 并授予本应用 root 权限；BUILD/AUTO 模式每次调用均需用户确认、不可记忆（设备类高危工具不随 AUTO 静默放行）。"
+    override val description = "通过 root 权限在宿主 Android 执行命令（pm/am/cmd、pm install -r 装 APK、改系统文件）。需设备已 Root 并授予本应用 root 权限；BUILD/AUTO 每次调用均需用户确认、不可记忆。"
 
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.EXECUTE_COMMANDS)

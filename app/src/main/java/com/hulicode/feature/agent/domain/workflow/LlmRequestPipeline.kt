@@ -180,6 +180,12 @@ class LlmRequestPipeline @Inject constructor(
         const val PERSISTED_AWAIT_TIMEOUT_MS = 8_000L
         /** 插话部分输出发送上限：缓冲满/收集方卡住时不无界挂死整轮。 */
         const val PARTIAL_EMIT_TIMEOUT_MS = 5_000L
+        /**
+         * 主对话单轮请求级输出封顶：元数据 outputTokens 是模型能力上限（如免费模型 640k），
+         * 不是每轮该发的 max_tokens；请求实际下发 min(元数据上限, 本值)，再叠加已学上限、
+         * 预瘦身与输入 clamp 的既有收紧。仅封顶本轮请求，不改模型元数据本身。
+         */
+        const val MAIN_REQUEST_MAX_OUTPUT_TOKENS = 32_768
     }
 
     suspend fun call(
@@ -327,7 +333,11 @@ class LlmRequestPipeline @Inject constructor(
             }
             // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和：按本轮预测输入临时收紧输出上限。
             val contextWindow = effectiveMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
-            var outputLimit = provider.maxOutputTokens?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(effectiveMetadata)
+            var outputLimit = minOf(
+                provider.maxOutputTokens?.takeIf { it > 0 }
+                    ?: ModelContextPolicy.outputReserveTokens(effectiveMetadata),
+                MAIN_REQUEST_MAX_OUTPUT_TOKENS
+            )
             // 跨轮学到的部署实际上限：首发就压到该值，不再每轮先撞一次 400。
             MaxTokensLearning.learnedLimit(provider.providerId, provider.baseUrl, provider.model)
                 ?.let { outputLimit = minOf(outputLimit, it) }

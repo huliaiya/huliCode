@@ -335,10 +335,10 @@ class AIAgentViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** 当前会话的思考强度（默认 MEDIUM）。 */
+    /** 当前会话的思考强度（无会话时回退 HIGH，与新会话默认一致）。 */
     val currentSessionReasoningEffort: StateFlow<ReasoningEffort> =
-        currentSessionState.map { it?.reasoningEffort ?: ReasoningEffort.MEDIUM }
-            .stateIn(viewModelScope, SharingStarted.Eagerly, ReasoningEffort.MEDIUM)
+        currentSessionState.map { it?.reasoningEffort ?: ReasoningEffort.HIGH }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, ReasoningEffort.HIGH)
 
     val currentSessionFastMode: StateFlow<Boolean> = currentSessionState
         .map { it?.fastMode ?: false }

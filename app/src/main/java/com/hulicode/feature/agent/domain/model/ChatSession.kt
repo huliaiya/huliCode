@@ -63,7 +63,8 @@ data class ChatSession(
     val goalStartInputTokens: Int = 0,
     /** 设定 goal 时本会话累计输出 token 快照。 */
     val goalStartOutputTokens: Int = 0,
-    val reasoningEffort: ReasoningEffort = ReasoningEffort.MEDIUM,
+    /** 新会话默认思考档位 HIGH；用户改档后按会话落库保存，不再回落到此默认值。 */
+    val reasoningEffort: ReasoningEffort = ReasoningEffort.HIGH,
     val fastMode: Boolean = false,
     val providerId: String? = null,
     val model: String? = null,

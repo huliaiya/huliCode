@@ -32,7 +32,7 @@ data class ChatSessionEntity(
     val goalTurnCount: Int = 0,
     val goalStartInputTokens: Int = 0,
     val goalStartOutputTokens: Int = 0,
-    val reasoningEffort: String = ReasoningEffort.MEDIUM.name,
+    val reasoningEffort: String = ReasoningEffort.HIGH.name,
     @ColumnInfo(defaultValue = "0")
     val fastMode: Boolean = false,
     val providerId: String? = null,
@@ -74,7 +74,7 @@ data class ChatSessionEntity(
         goalTurnCount = goalTurnCount,
         goalStartInputTokens = goalStartInputTokens,
         goalStartOutputTokens = goalStartOutputTokens,
-        reasoningEffort = runCatching { ReasoningEffort.valueOf(reasoningEffort) }.getOrDefault(ReasoningEffort.MEDIUM),
+        reasoningEffort = runCatching { ReasoningEffort.valueOf(reasoningEffort) }.getOrDefault(ReasoningEffort.HIGH),
         fastMode = fastMode,
         providerId = providerId,
         model = model,

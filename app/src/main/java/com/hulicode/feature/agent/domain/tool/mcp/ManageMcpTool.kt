@@ -55,7 +55,7 @@ class ManageMcpTool @Inject constructor(
     }
 
     override val name = "manageMcp"
-    override val description = "管理 Model Context Protocol (MCP) 服务器。支持添加、删除、列表查询、启停（set_enabled）、改配置（update：url/command/args/env/headers/transport，只改传入字段，端点变化自动停用并清除 OAuth 需重新启用）与禁用单个工具（set_disabled_tools）。远程 http(s) 地址必须直接使用 add_http，禁止用 npx mcp-remote / mcp-proxy 等本地 stdio 包装；只有本地命令型 server 才用 add_stdio。添加默认写入当前项目作用域、保存后默认停用且不自动连接；项目级未信任条目即使 set_enabled 开启也不会连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个须逐条调用逐条审批。env/headers 值只写不回显。不会自动安装 Node/Python 等运行时。GitHub 官方 MCP（https://api.githubcopilot.com/mcp/）直接 add_http 该地址即可：系统自动开启 OAuth 并复用凭证页 GitHub 一键授权令牌（其授权服务器不支持动态注册，不要让用户填 client_id 或粘贴 PAT 到对话）；用户未做一键授权时提醒其先去凭证页授权并安装 hulicode-app。"
+    override val description = "管理 MCP 服务器（添加/删除/列表/启停/update 改配置/set_disabled_tools 禁用单工具）。远程 http(s) 必须直接 add_http，禁止 npx mcp-remote/mcp-proxy 等本地 stdio 包装；只有本地命令型才 add_stdio。添加默认 project 作用域、保存后默认停用不自动连接；项目级未信任条目 set_enabled 也不连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个逐条调用逐条审批。env/headers 只写不回显；不自动安装 Node/Python 等运行时。update 只改传入字段，端点变化自动停用并清除 OAuth 需重新启用。GitHub 官方 MCP（https://api.githubcopilot.com/mcp/）直接 add_http：系统自动 OAuth 复用凭证页 GitHub 一键授权，不要让用户填 client_id 或粘贴 PAT 到对话；未授权时提醒先去凭证页授权并安装 hulicode-app。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -72,7 +72,7 @@ class ManageMcpTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：list=列出服务器；add=自动判断添加（远程地址走 HTTP，本地命令走 stdio，推荐）；import=把用户给的配置/提示词原文放进 config 自动解析添加（一次只导入一个 server，多个逐条调用）；add_stdio=添加本地 stdio 服务；add_http=添加远程 HTTP 服务；remove=移除服务器；set_enabled=启停已有服务器（enabled 必填）；update=改已有服务器配置（url/command/args/env/headers/transport 只改传入字段）；set_disabled_tools=设置禁用工具名单（disabled_tools 数组整体替换，空数组清除）",
+            description = "list；add=自动判断远程/本地（推荐）；import=config 放原文自动解析（一次一个）；add_stdio/add_http；remove；set_enabled（enabled 必填）；update=只改传入字段；set_disabled_tools=disabled_tools 整体替换（空数组清除）",
             enum = listOf(
                 "list", "add", "import", "add_stdio", "add_http", "remove",
                 "set_enabled", "update", "set_disabled_tools"
@@ -87,7 +87,7 @@ class ManageMcpTool @Inject constructor(
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "用户给的 MCP 配置或提示词原文（action=import/add 时优先用）：整段 JSON、代码围栏、带说明的文本、纯远程 URL 或本地命令一行都可，系统自动识别远程 HTTP 与本地 stdio，不要自己改写成 npx mcp-remote 等本地桥接",
+            description = "用户给的 MCP 配置/提示词原文（import/add 优先用）：整段 JSON、代码围栏、带说明文本、纯远程 URL 或本地命令一行都可，自动识别远程/本地，不要改写成 npx mcp-remote 等桥接",
             required = false
         ),
         "command" to ToolParameter(
@@ -112,39 +112,39 @@ class ManageMcpTool @Inject constructor(
         "transport" to ToolParameter(
             name = "transport",
             type = ParameterType.STRING,
-            description = "远程传输方式 (add_http/update 可选)：streamable=Streamable HTTP（默认），sse=旧版 HTTP+SSE",
+            description = "远程传输方式（add_http/update 可选）：streamable 默认，sse 为旧版 HTTP+SSE",
             enum = listOf("streamable", "sse"),
             required = false
         ),
         "headers" to ToolParameter(
             name = "headers",
             type = ParameterType.OBJECT,
-            description = "远程 HTTP 请求头 JSON 对象（add_http 可选；update 传则整体替换，空对象清除，值只写不回显），例如 {\"Authorization\": \"Bearer ...\"}",
+            description = "远程 HTTP 请求头 JSON 对象（add_http 可选；update 整体替换，空对象清除，值只写不回显）",
             required = false
         ),
         "env" to ToolParameter(
             name = "env",
             type = ParameterType.OBJECT,
-            description = "本地 stdio 环境变量 JSON 对象（add_stdio 可选；update 传则整体替换，空对象清除，值只写不回显）",
+            description = "本地 stdio 环境变量 JSON 对象（add_stdio 可选；update 整体替换，空对象清除，值只写不回显）",
             required = false
         ),
         "scope" to ToolParameter(
             name = "scope",
             type = ParameterType.STRING,
-            description = "配置作用域：project（当前项目，仅当前工作区生效）或 global（全局，所有工作区生效）。添加时缺省 project；list 缺省同时列全局与项目；set_enabled/update/remove/set_disabled_tools 缺省按 server_name 在现有条目里自动定位作用域，同名条目在全局与项目同时存在时缺省 scope 会报错，必须显式传 scope 指明操作哪一个",
+            description = "project（默认，仅当前工作区）或 global（所有工作区）；list 缺省列两者；启停/更新/删除缺省按名称定位，同名在双作用域同时存在时必须显式传 scope",
             enum = listOf("global", "project"),
             required = false
         ),
         "enabled" to ToolParameter(
             name = "enabled",
             type = ParameterType.BOOLEAN,
-            description = "启停目标状态（set_enabled 必填）：true 启用并尝试连接（项目级未信任条目仍不连接），false 停用并断开",
+            description = "启停目标（set_enabled 必填）：true 启用并尝试连接（项目级未信任仍不连接），false 停用断开",
             required = false
         ),
         "disabled_tools" to ToolParameter(
             name = "disabled_tools",
             type = ParameterType.ARRAY,
-            description = "禁用工具名数组（set_disabled_tools 必填，整体替换；空数组清除全部禁用；工具名是 server 内的原始名，不带 mcp__ 前缀）",
+            description = "禁用工具名数组（set_disabled_tools 必填，整体替换，空数组清除；原始名不带 mcp__ 前缀）",
             required = false,
             itemsSchema = mapOf("type" to "string")
         )

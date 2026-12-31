@@ -195,7 +195,7 @@ object ReasoningResolver {
     private val ANTHROPIC_BUDGETS = mapOf(
         ReasoningEffort.MINIMAL to 1024,
         ReasoningEffort.LOW to 1024,
-        ReasoningEffort.MEDIUM to 4096,
+        ReasoningEffort.MEDIUM to 8192,
         ReasoningEffort.HIGH to 8192,
         ReasoningEffort.XHIGH to 12288,
         ReasoningEffort.MAX to 16384
@@ -206,7 +206,7 @@ object ReasoningResolver {
         ReasoningEffort.NONE to 0,
         ReasoningEffort.MINIMAL to 512,
         ReasoningEffort.LOW to 1024,
-        ReasoningEffort.MEDIUM to 4096,
+        ReasoningEffort.MEDIUM to 8192,
         ReasoningEffort.HIGH to 8192,
         ReasoningEffort.XHIGH to 12288,
         ReasoningEffort.MAX to 16384

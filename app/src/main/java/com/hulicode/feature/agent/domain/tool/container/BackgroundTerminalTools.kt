@@ -105,8 +105,7 @@ class TerminalSessionTool @Inject constructor(
     }
 
     override val name = "terminal"
-    override val description =
-        "启动和管理当前执行环境（本地容器或远程 SSH）的持续终端会话，适合耗时任务（构建、安装依赖）、常驻服务或需要多次输入的交互命令。支持发送输入、快捷键和读取输出；会自行结束且需等待结果的任务用 start + notify=true，常驻或交互式任务按需 read/send/key。中断前台进程用 key=ctrl+c。send 与 read 默认只返回自上次返回之后新增的输出，需要回看完整历史用 read 的 full=true；read 可用 filter 正则按行筛选本次新增，close 可用 tab_ids 一次关闭多个标签。"
+    override val description = "持续终端会话（本地容器/远程 SSH）：耗时任务（构建、装依赖）、常驻服务、需多次输入的交互命令。会自行结束且需结果用 start+notify=true；常驻/交互按需 read/send/key，中断前台进程用 key=ctrl+c。send/read 默认只返新增输出，full=true 读完整历史，filter 正则筛行，close 可用 tab_ids 批量关。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.EXECUTE_COMMANDS)
 
@@ -121,7 +120,7 @@ class TerminalSessionTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：start=启动后台命令；send=向终端发输入；key=发送快捷键；read=读终端新增输出（full=true 读完整历史，可用 filter 正则筛选）；close=关闭终端标签（可用 tab_ids 批量）",
+            description = "start/send/key/read（full=true 完整历史，filter 筛行）/close（tab_ids 批量）",
             required = true,
             enum = listOf("start", "send", "key", "read", "close")
         ),
@@ -140,32 +139,32 @@ class TerminalSessionTool @Inject constructor(
         "notify" to ToolParameter(
             name = "notify",
             type = ParameterType.BOOLEAN,
-            description = "start 可选：耗时但会自行结束、且需要结果的任务设为 true，结束后通知 AI 并附退出码与末尾输出，无需轮询或 sleep 等待。start 只捕获约 5 秒初始输出。默认 false；常驻服务或交互式任务按需用 read 查看输出。",
+            description = "start 可选：会自行结束且需结果设 true，结束通知附退出码与末尾输出、无需轮询；start 只捕获约 5 秒初始输出。默认 false",
             required = false
         ),
         "tab_id" to ToolParameter(
             name = "tab_id",
             type = ParameterType.STRING,
-            description = "send/key/read/close 用：目标终端标签 id，如 'term-2'；read 省略则列出所有标签；close 可改用 tab_ids 批量关闭",
+            description = "send/key/read/close 用：目标标签 id；read 省略列出全部标签；close 可改用 tab_ids",
             required = false
         ),
         "tab_ids" to ToolParameter(
             name = "tab_ids",
             type = ParameterType.ARRAY,
-            description = "close 可选：要关闭的终端标签 id 数组，可一次关闭多个，如 [\"term-1\",\"term-2\"]；与 tab_id 同时给时合并去重",
+            description = "close 可选：要关闭的标签 id 数组；与 tab_id 同给时合并去重",
             required = false,
             itemsSchema = mapOf("type" to "string")
         ),
         "filter" to ToolParameter(
             name = "filter",
             type = ParameterType.STRING,
-            description = "read 可选：按行筛选本次返回内容的正则表达式（Java 语法，区分大小写，可加 (?i) 忽略大小写），只返回匹配的行；无匹配时返回提示与原输出行数",
+            description = "read 可选：按行筛选的正则（Java 语法，区分大小写，可加 (?i)）；无匹配返回提示与原行数",
             required = false
         ),
         "full" to ToolParameter(
             name = "full",
             type = ParameterType.BOOLEAN,
-            description = "read 可选：设为 true 返回该标签的完整历史输出；默认只返回自上次 send/read 之后新增的部分",
+            description = "read 可选：true 返回完整历史；默认只返自上次 send/read 后的新增",
             required = false
         ),
         "input" to ToolParameter(
@@ -177,7 +176,7 @@ class TerminalSessionTool @Inject constructor(
         "key" to ToolParameter(
             name = "key",
             type = ParameterType.STRING,
-            description = "key 必填：要发送的快捷键/控制字符。常用：ctrl+c 中断前台进程，ctrl+d 发送 EOF，ctrl+z 挂起，esc/tab/enter/方向键用于交互程序",
+            description = "key 必填：快捷键，常用 ctrl+c 中断、ctrl+d EOF、ctrl+z 挂起，esc/tab/enter/方向键给交互程序",
             required = false,
             enum = SUPPORTED_KEYS
         ),
@@ -190,7 +189,7 @@ class TerminalSessionTool @Inject constructor(
         "elevate" to ToolParameter(
             name = "elevate",
             type = ParameterType.BOOLEAN,
-            description = "start/send 的命令被安全防护拒绝且确需执行时，设为 true 重试，通过弹窗申请用户单次授权，不保存为长期规则。PLAN 模式不支持。",
+            description = "命令被安全防护拒绝且确需执行时设 true 重试，弹窗申请单次授权不存规则；PLAN 不支持",
             required = false
         )
     )

@@ -120,7 +120,8 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _sidebarSessionGroupExpansion = MutableStateFlow(SidebarSessionGroupPreference.DEFAULT_EXPANDED)
     val sidebarSessionGroupExpansion: StateFlow<Set<SidebarSessionGroupPreference>> = _sidebarSessionGroupExpansion.asStateFlow()
 
-    private val _compactionThresholdPercent = MutableStateFlow(85)
+    // 初始值与 GeneralSettingsRepository.DEFAULT_COMPACTION_THRESHOLD_PERCENT 一致，避免设置页首帧闪旧默认。
+    private val _compactionThresholdPercent = MutableStateFlow(75)
     val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
 
     private val _sendFileMaxSizeMb = MutableStateFlow(100)

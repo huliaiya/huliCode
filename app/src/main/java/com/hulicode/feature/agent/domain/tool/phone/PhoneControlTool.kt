@@ -36,12 +36,7 @@ class PhoneControlTool @Inject constructor(
 
     override val name = "PhoneControl"
 
-    override val description =
-        "通过无障碍服务直接控制手机界面：dump 读取当前界面节点树；tap/click/longClick/swipe 执行点击、长按、滑动；" +
-            "inputText 向输入框输入文本；globalAction 执行返回/主页/最近任务等系统动作。" +
-            "打开 QQ/微信等 App、给联系人发消息、点击/输入等手机界面操作应直接使用本工具，不要先检查 QQ/微信桥接（ImBridge*）。" +
-            "给指定联系人发消息时优先点顶部搜索框输入联系人名，从搜索结果进入会话后输入并发送，不要先滚动会话列表或进入通讯录逐层找人。" +
-            "需在「设置 → 软件权限 → 无障碍服务」中开启；BUILD/AUTO 模式每次调用均需用户确认、不可记忆（设备类高危工具不随 AUTO 静默放行）。建议先 dump 查看界面再操作。"
+    override val description = "通过无障碍服务直接控制手机界面（dump/tap/click/longClick/swipe/inputText/globalAction）。打开 QQ/微信等 App、给联系人发消息等界面操作直接用本工具，不要先检查 ImBridge 桥接；找人发消息优先顶部搜索框（流程见系统提示词）。需在「设置→软件权限→无障碍服务」开启；BUILD/AUTO 每次调用均需用户确认、不可记忆（不随 AUTO 静默放行）。先 dump 查看界面再操作。"
 
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.CONTROL_DEVICE)
@@ -50,7 +45,7 @@ class PhoneControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：dump（读取界面）、tap（点击坐标）、click（点击节点）、longClick（长按）、swipe（滑动）、inputText（输入文本）、globalAction（系统动作）",
+            description = "操作类型，见枚举",
             required = true,
             enum = listOf("dump", "tap", "click", "longClick", "swipe", "inputText", "globalAction")
         ),
@@ -129,7 +124,7 @@ class PhoneControlTool @Inject constructor(
         "globalAction" to ToolParameter(
             name = "globalAction",
             type = ParameterType.STRING,
-            description = "系统动作：back / home / recents / notifications / quickSettings / powerDialog / lockScreen",
+            description = "系统动作，见枚举",
             required = false,
             enum = listOf("back", "home", "recents", "notifications", "quickSettings", "powerDialog", "lockScreen")
         ),

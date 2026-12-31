@@ -1,7 +1,6 @@
 package com.hulicode.feature.agent.domain.preferences
 
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
-import com.hulicode.feature.agent.domain.provider.RepetitionPenalty
 
 /** 重复思考检测方式。 */
 enum class LoopDetectionMode {
@@ -28,8 +27,8 @@ enum class LoopDetectionMode {
  * - [maxReasoningTokens]：单轮思考 token 上限；0 表示按模型默认（输出上限与上下文一半取小），
  *   非 0 时仍需受 [ReasoningLoopDefaults.ABSOLUTE_MAX_REASONING_TOKENS]（65536）硬上限约束。
  * - [toolLoopRepeatLimit]：同一工具相同参数连续出现多少次判定工具循环（默认 3，范围 2..10）。
- * - [frequencyPenalty] / [presencePenalty]：OpenAI 兼容 Chat Completions 与支持该参数的 Gemini 默认值；
- *   null 表示不发送（跳过）。
+ * - [frequencyPenalty] / [presencePenalty]：OpenAI 兼容 Chat Completions 与支持该参数的 Gemini 的
+ *   重复惩罚；出厂默认 null 表示不发送（跳过），仅用户显式设置后才下发。
  */
 data class ReasoningLoopSettings(
     /** 重复思考检测总开关；关了完全不检测、不打断。 */
@@ -41,8 +40,8 @@ data class ReasoningLoopSettings(
     val maxReasoningDurationSec: Int = 0,
     val maxReasoningTokens: Int = 0,
     val toolLoopRepeatLimit: Int = ReasoningLoopDefaults.DEFAULT_TOOL_LOOP_REPEAT_LIMIT,
-    val frequencyPenalty: Float? = RepetitionPenalty.DEFAULT_FREQUENCY_PENALTY,
-    val presencePenalty: Float? = RepetitionPenalty.DEFAULT_PRESENCE_PENALTY
+    val frequencyPenalty: Float? = null,
+    val presencePenalty: Float? = null
 )
 
 /** 防循环默认值、合法范围与绝对硬上限；代码与设置说明共用同一组常量。 */

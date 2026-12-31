@@ -166,7 +166,14 @@ class ContextCompactor @Inject constructor(
         const val SUMMARY_PARALLELISM = 3
         /** 分块摘要（中间产物）的输出上限：最终摘要由合并调用生成，分块只需保留本块事实。 */
         const val PARTIAL_SUMMARY_MAX_TOKENS = 2_048
-        const val MAX_PREVIOUS_SUMMARY_TOKENS = 2_000
+        /**
+         * 带入下一次摘要的前序摘要上限：2k 时多轮压缩后早期目标/决策被反复截没，
+         * 放宽到 4k（与最终摘要输出上限同量级）；实际带入量仍受摘要预算封顶，
+         * 小窗口模型不会因此把分块材料挤到无处放（previousBudget 取预算余量）。
+         */
+        const val MAX_PREVIOUS_SUMMARY_TOKENS = 4_096
+        /** keep-first 原文保留上限：首条用户要求原文进保留段，超此量只靠摘要延续。 */
+        const val MAX_KEEP_FIRST_TOKENS = 4_096
         const val SUMMARY_TIMEOUT_MS = 90_000L
         /**
          * 摘要总时限：分块数 × 每块重试链 × 单次超时此前无总上限，
@@ -517,6 +524,19 @@ class ContextCompactor @Inject constructor(
             }
 
             val head = messages.take(splitIndex)
+            // keep-first：首条用户要求原文保留进保留段（摘要之后、保留段之前，
+            // 与落库回放 orderHistoryRecords 的「压缩对 + 保留行」顺序一致）。
+            // 它仍进摘要材料（摘要需要知道任务全貌），但不进 headIds 标记：
+            // 原文行未标记，下一轮回放自然带回，不靠内存副本续命；下一次压缩
+            // 时它位于摘要对之后，再次被识别并保留。已在保留段里则不重复插入。
+            val keepFirst = keepFirstCandidate(messages, inputBudget)?.takeIf { candidate ->
+                head.any { it.id == candidate.id } && tail.none { it.id == candidate.id }
+            }
+            if (keepFirst != null) {
+                // 摘要可用空间要先扣掉 keep-first 占的量，避免压完仍超预算再回头截摘要。
+                tailTokens += ContextTokenEstimator.estimate(keepFirst)
+                FileLogger.i(TAG, "keep-first 保留首条用户原文 ${CompactionText.tokens(keepFirst.content)} tokens")
+            }
             val previousSummary = extractPreviousSummary(head)
             val material = (removeCompactionPairs(head) + extraMaterial + tailAlteredOriginals)
                 .distinctBy { it.id }
@@ -554,7 +574,7 @@ class ContextCompactor @Inject constructor(
                         toolRowIdsByCallId[message.id]?.removeFirstOrNull()
                     else -> null
                 }
-            }.distinct()
+            }.distinct().filter { it != keepFirst?.id }
             val tailAlteredBlocksCommit = tailAlteredOriginals.isNotEmpty() || extraMaterial.isNotEmpty()
 
             // tailTokens 已包含 systemPrompt 与工具定义，这里就是摘要可占用的主模型预算。
@@ -652,7 +672,9 @@ class ContextCompactor @Inject constructor(
             fun buildResult(summaryText: String, tailList: List<AgentMessage>): List<AgentMessage> = listOf(
                 AgentMessage.UserMessage(id = markerId, content = CONTEXT_COMPACTION_MARKER, isCompactionMarker = true),
                 AgentMessage.AssistantMessage(id = summaryId, content = summaryText)
-            ) + tailList
+            ) + listOfNotNull(keepFirst?.takeIf { candidate ->
+                tailList.none { it.id == candidate.id }
+            }) + tailList
 
             var storedSummary = summary
             var resultTail = tail
@@ -835,7 +857,10 @@ class ContextCompactor @Inject constructor(
                 putTransientCompaction(
                     sessionId,
                     TransientCompaction(
-                        coveredIds = (headIds + material.map { it.id }).toSet(),
+                        // keep-first 不算已覆盖：复用拼接时它作为未覆盖消息
+                        // 跟在摘要后带回，与落库回放顺序一致。
+                        coveredIds = (headIds + material.map { it.id }).toSet() -
+                            setOfNotNull(keepFirst?.id),
                         markerId = markerId,
                         summaryId = summaryId,
                         summary = storedSummary,
@@ -929,10 +954,14 @@ class ContextCompactor @Inject constructor(
             material, previousSummary, summaryReserve.coerceAtLeast(MIN_SUMMARY_ROOM_TOKENS)
         )
         val summaryId = UUID.randomUUID().toString()
+        // 应急路径同样 keep-first（不落库，原文行本就未标记，下一轮回放带回）。
+        val keepFirst = keepFirstCandidate(messages, inputBudget)?.takeIf { candidate ->
+            head.any { it.id == candidate.id } && tail.none { it.id == candidate.id }
+        }
         val compacted = listOf(
             AgentMessage.UserMessage(id = UUID.randomUUID().toString(), content = CONTEXT_COMPACTION_MARKER, isCompactionMarker = true),
             AgentMessage.AssistantMessage(id = summaryId, content = summary)
-        ) + tail
+        ) + listOfNotNull(keepFirst) + tail
         val compactedTokens = ContextTokenEstimator.estimate(systemPrompt, compacted, tools)
         val estimatedTotal = ContextTokenEstimator.estimate(systemPrompt, messages, tools)
         if (compactedTokens >= estimatedTotal && compactedTokens > inputBudget && fixedTokens < inputBudget) {
@@ -1566,6 +1595,37 @@ class ContextCompactor @Inject constructor(
             append(partial)
             append("\n</partial-summary>")
         }
+    }
+
+    /**
+     * keep-first 候选：会话首条用户消息，或已有压缩对时紧跟摘要的首条用户
+     * 消息（上一次 keep-first 保留下来的原文，回放顺序即如此）。
+     * 最小版限制（超出则不保留、只靠摘要，避免保留本身把压缩顶成无收益）：
+     * 带图首条不保留（图片字节每轮回放）、原文超过预算 1/16（封顶
+     * [MAX_KEEP_FIRST_TOKENS]）不保留——截断副本与未标记原文回放长度
+     * 不一致会让下一轮估算仍超阈值、每轮重复压缩，故宁可不保留也不截断。
+     * 旧版落库摘要（无标记对）开头的会话不识别，避免把中途指令误钉为首条。
+     */
+    private fun keepFirstCandidate(
+        messages: List<AgentMessage>,
+        inputBudget: Int
+    ): AgentMessage.UserMessage? {
+        val first = messages.firstOrNull() ?: return null
+        val candidate = when {
+            first is AgentMessage.UserMessage && !first.isCompactionMarker -> first
+            first is AgentMessage.UserMessage && first.isCompactionMarker &&
+                messages.getOrNull(1) is AgentMessage.AssistantMessage ->
+                messages.getOrNull(2) as? AgentMessage.UserMessage
+            else -> null
+        } ?: return null
+        if (candidate.isCompactionMarker || candidate.content.isBlank() ||
+            candidate.images.isNotEmpty()
+        ) {
+            return null
+        }
+        val cap = (inputBudget / 16).coerceIn(512, MAX_KEEP_FIRST_TOKENS)
+        if (CompactionText.tokens(candidate.content) > cap) return null
+        return candidate
     }
 
     private fun extractPreviousSummary(messages: List<AgentMessage>): String? {

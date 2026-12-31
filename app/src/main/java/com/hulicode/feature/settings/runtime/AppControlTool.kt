@@ -214,8 +214,7 @@ class AppControlTool @Inject constructor(
 ) : AgentTool() {
 
     override val name = "appControl"
-    override val description =
-        "控制 HuliCode 软件内的全部设置、当前会话深度思考配置与插件。可列出/读取/修改应用偏好设置（超级岛/流体云与小狐狸悬浮窗、主题外观与主题包槽位、编辑器、终端、语言、日志、网络代理、更新、通知、后台保活、自动备份、AI 群聊与群聊智能体、提示词片段、执行模式/后端、FTP 服务、浏览器 UA、模型默认选择、提供商配置、容器配置、安全与同步等），调整当前聊天会话的思考强度与快速模式，开关技能/工具/子代理，也可搜索/安装/启停/卸载插件。安装插件支持本地 zip 路径、HTTP(S) URL 或插件商店 ID。密钥类只写不回显；系统权限（通知/悬浮窗/流体云提升）只能查看状态、需用户在系统设置授予。另可管理 IM 桥接账号、远程连接档案、容器档案、网络备份目标、记忆、技能与子代理定义、群聊实体，并查询存储占用、Token 用量与日志、清理可再生缓存。"
+    override val description = "控制 HuliCode 软件设置、当前会话配置与插件/技能/工具/子代理开关。操作前先加载 hulicode-control 技能看各 action 的字段与强确认清单。密钥类只写不回显；系统权限只能查看状态、需用户在系统设置授予。MCP 用 manageMcp、通用凭据用 manageCredentials，不要用本工具代替。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -257,7 +256,7 @@ class AppControlTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作：list_settings=列出全部设置；get_setting=读取一项；set_setting=修改一项；get_session_reasoning=读取会话思考强度；set_session_reasoning=调整会话思考强度；list_providers=列出模型提供商；create_provider=新建提供商；update_provider=修改提供商配置；delete_provider=删除提供商；set_provider_enabled=启停提供商；list_models=列出供应商模型及配置；fetch_model_config=拉取模型配置预览自动填充；add_model=添加模型（自动拉取配置填充）；update_model=修改/重命名模型配置；delete_model=删除模型；list_plugins=列出已安装插件；search_plugins=搜索插件商店；install_plugin=安装插件；set_plugin_enabled=启停插件；uninstall_plugin=卸载插件；list_skills=列出技能；set_skill_enabled=开关技能；list_tools=列出工具；set_tool_enabled=开关工具；list_subagents=列出子代理；set_subagent_enabled=开关子代理；list_permission_rules=只读查看权限规则；list_container_profiles=只读查看容器档案；list_theme_packs=列出已装主题包与各槽位当前选择；list_prompts=列出提示词片段；save_prompt=保存提示词片段覆盖；delete_prompt=删除提示词片段覆盖；list_group_agents=列出群聊智能体；save_group_agent=新建/修改群聊智能体；delete_group_agent=删除群聊智能体；get_session_repo=查看会话绑定的全部仓库（一个对话可绑定多个，主仓库+附加仓库）；set_session_repo=切换主仓库/解除全部绑定（强确认，切换时旧主仓库保留为附加绑定）；list_sessions=列出根会话；rename_session=重命名会话；set_session_pinned=置顶/取消置顶会话；delete_session=删除会话（强确认，不能删当前会话）；set_session_model=切换会话模型（强确认）；set_session_mode=切换会话模式 BUILD/PLAN（AUTO 仅用户手动）；set_session_goal=设定/清除会话目标或改目标状态；list_im_bridges=列出 IM 桥接账号（脱敏）；save_im_bridge=新建/修改 IM 桥接账号（强确认）；delete_im_bridge=删除 IM 桥接账号（强确认）；set_im_bridge_enabled=启停 IM 桥接账号（强确认）；list_remote_connections=列出远程连接档案（脱敏）；save_remote_connection=新建/修改远程连接（强确认）；delete_remote_connection=删除远程连接（强确认）；test_remote_connection=用已存凭证测试远程登录（强确认）；save_container_profile=新建远程 SSH 容器档案/修改已有档案（强确认）；delete_container_profile=删除容器档案记录（强确认，不删 rootfs）；list_backup_targets=列出网络备份目标（脱敏）；save_backup_target=新建/修改备份目标（强确认）；delete_backup_target=删除备份目标（强确认，不删远端文件）；list_memories=列出记忆摘要（memory_name 读单条正文）；save_memory=新建/修改记忆（强确认）；delete_memory=删除记忆（强确认）；save_skill_definition=新建/修改技能定义（强确认）；delete_skill_definition=删除技能定义（强确认）；save_subagent_definition=新建/修改子代理定义（强确认）；delete_subagent_definition=删除子代理定义（强确认）；list_group_chats=列出群聊；save_group_chat=新建/修改群聊（强确认）；delete_group_chat=删除群聊（强确认）；get_storage_usage=查询存储占用；clear_storage_cache=清理可再生缓存（强确认）；get_token_usage=查询 Token 用量；list_logs=列出并读取四类日志尾部（config.source=all/app/ai/crash/jank，lines 行数，file 文件名，query 关键词；应用/AI请求/崩溃/卡顿都可读，脱敏有界）；clear_logs=清空日志（强确认）",
+            description = "操作类型，见枚举。写/敏感类 action 多走强确认（清单见 hulicode-control 技能）；例外：set_session_repo 切换时旧主仓库保留为附加绑定，delete_session 不能删当前会话，set_session_mode 只能 BUILD/PLAN（AUTO 仅用户手动），list_logs 的 config 字段（source/lines/file）与各实体字段见技能。",
             enum = listOf(
                 "list_settings", "get_setting", "set_setting",
                 "get_session_reasoning", "set_session_reasoning", "update_provider",
@@ -324,13 +323,13 @@ class AppControlTool @Inject constructor(
         "query" to ToolParameter(
             name = "query",
             type = ParameterType.STRING,
-            description = "搜索关键词：search_plugins 搜插件商店（可留空列全部）；list_memories 按名称/描述过滤；list_group_chats 按群名/id 过滤；get_storage_usage 可限定分类名；get_token_usage 可传周期 today/last7days/last30days/all；list_logs 为日志尾部关键词过滤",
+            description = "搜索/过滤关键词（search_plugins 可留空列全部；get_token_usage 可传周期 today/last7days/last30days/all；其余按名称/分类过滤）",
             required = false
         ),
         "enabled" to ToolParameter(
             name = "enabled",
             type = ParameterType.BOOLEAN,
-            description = "启用/停用（set_plugin_enabled / set_provider_enabled / set_skill_enabled / set_tool_enabled / set_subagent_enabled / set_im_bridge_enabled）或安装后是否启用（install_plugin，默认 true）",
+            description = "启用/停用目标状态；install_plugin 时为安装后是否启用，默认 true",
             required = false
         ),
         "skill_name" to ToolParameter(
@@ -342,7 +341,7 @@ class AppControlTool @Inject constructor(
         "skill_scope" to ToolParameter(
             name = "skill_scope",
             type = ParameterType.STRING,
-            description = "作用域（set_skill_enabled / set_tool_enabled / set_subagent_enabled / list_memories / save_memory / delete_memory / save_skill_definition / delete_skill_definition / save_subagent_definition / delete_subagent_definition 用，参数名沿用 skill_scope）：global=全局，project=当前工作区；同名跨作用域时必须传对作用域，省略按 global（list_memories 省略列双作用域）",
+            description = "作用域 global/project（参数名沿用 skill_scope）：同名跨作用域须传对作用域，省略按 global（list_memories 省略列双作用域）",
             enum = listOf("global", "project"),
             required = false
         ),
@@ -367,19 +366,19 @@ class AppControlTool @Inject constructor(
         "provider_id" to ToolParameter(
             name = "provider_id",
             type = ParameterType.STRING,
-            description = "模型提供商 ID（set_provider_enabled / update_provider / delete_provider 用，create_provider 可省略自动生成；set_session_model 必填且须与 model_id 成对传）",
+            description = "提供商 ID（create_provider 可省略自动生成；set_session_model 必填且与 model_id 成对）",
             required = false
         ),
         "config" to ToolParameter(
             name = "config",
             type = ParameterType.STRING,
-            description = "配置 JSON 字符串（update_provider / create_provider 用供应商字段，含 apiKeys 多 Key 数组（字符串或 {value,weight,baseUrl} 对象，只写不回显）、sortOrder、vendorProfileId、代理/customHeaders/scriptParams 等；save_group_agent 用智能体字段 id/name/avatar/description/systemPrompt/providerId/model/skills/enabled/proactive/speakFrequency/colorArgb；add_model / update_model 用模型字段 displayName/contextTokens/inputTokens/outputTokens/supportsVision/supportsTools/supportsReasoning/supportsImageOutput/reasoningLevels/reasoningCanDisable/inputCostUsdPerM/outputCostUsdPerM/setAsDefault/setAsSelected 等，省略则自动填充；如 \"{\\\"name\\\":\\\"...\\\",\\\"type\\\":\\\"OPENAI\\\",\\\"baseUrl\\\":\\\"https://...\\\",\\\"defaultModel\\\":\\\"...\\\"}\"；直接传 JSON 对象也可。create_provider 必填 name/type/baseUrl；apiKey/apiKeys 可传新 Key，不回显，掩码占位会被拒绝；未知字段会被拒绝）；实体类 action 同样用 config 传字段：save_im_bridge 用 kind/label/enabled/sessionId/sessionTitle 与各通道凭证字段；save_remote_connection 用 name/host/port/username/protocol/authType/password/token/privateKeyPath/passphrase；save_container_profile 用 name/mode/runtime/shellPath/extraBindings/extraArgs/env/connectionId/remoteWorkspacePath/setAsDefault；save_backup_target 用 name/type/endpoint/basePath/username/password/accessKey/secretKey/sessionToken/bucket/region/pathStyle；save_memory 用 name/description/content；save_skill_definition 用 name/description/instructions/requiredTools；save_subagent_definition 用 name/description/prompt/providerId/model/reasoningEffort/mode/allowedTools/disallowedTools/inject；save_group_chat 用 name/avatar/colorArgb/commanderId/memberIds/addMemberIds/removeMemberIds/announcement/rules；clear_storage_cache 用 kinds 数组；get_token_usage 用 period/providerId/model/kind/status/limit/includeTrend；list_logs/clear_logs 用 source/lines/file。密钥类字段只写不回显、掩码占位会被拒绝，不改密钥就不要给该字段",
+            description = "配置 JSON 字符串或对象，字段按 action 见 hulicode-control 技能。create_provider 必填 name/type/baseUrl；密钥类只写不回显、掩码占位拒绝、不改密钥不要给该字段；未知字段拒绝。",
             required = false
         ),
         "model_id" to ToolParameter(
             name = "model_id",
             type = ParameterType.STRING,
-            description = "模型 ID（list_models 可省略；fetch_model_config / add_model / update_model / delete_model 必填，须同时传 provider_id；set_session_model 必填且须与 provider_id 成对传）",
+            description = "模型 ID（list_models 可省略；其余必填且须同时传 provider_id，set_session_model 与 provider_id 成对）",
             required = false
         ),
         "new_model_id" to ToolParameter(
@@ -397,25 +396,25 @@ class AppControlTool @Inject constructor(
         "session_id" to ToolParameter(
             name = "session_id",
             type = ParameterType.STRING,
-            description = "会话 ID（get/set_session_reasoning、get/set_session_repo、rename_session、set_session_pinned、delete_session、set_session_model、set_session_mode、set_session_goal 用；省略时作用于当前聊天会话，仓库绑定自动归到根会话；delete_session 不能删当前会话）",
+            description = "会话 ID，省略作用于当前会话（仓库绑定归根会话）；delete_session 不能删当前会话",
             required = false
         ),
         "effort" to ToolParameter(
             name = "effort",
             type = ParameterType.STRING,
-            description = "思考强度（set_session_reasoning 用）：none/minimal/low/medium/high/xhigh/max；none 为关闭深度思考；与 fast_mode 至少传一个",
+            description = "思考强度（set_session_reasoning）：none/minimal/low/medium/high/xhigh/max，none 关闭深度思考；与 fast_mode 至少传一个",
             required = false
         ),
         "fast_mode" to ToolParameter(
             name = "fast_mode",
             type = ParameterType.BOOLEAN,
-            description = "会话快速模式（set_session_reasoning 用，可选）：true 开启（OpenAI service_tier=fast，可能更快也更贵）；省略不改，可只传 fast_mode 不传 effort",
+            description = "会话快速模式（set_session_reasoning，可选）：true 开启（可能更快也更贵）；省略不改，可只传它不传 effort",
             required = false
         ),
         "repo_path" to ToolParameter(
             name = "repo_path",
             type = ParameterType.STRING,
-            description = "要绑定到会话的本地仓库目录路径（set_session_repo 用，与 unbind=true 恰好传一个）；传本地目录路径，不要传 https:// 等远程地址，远程仓库请先克隆到本地目录再绑路径",
+            description = "要绑定的本地仓库目录路径（set_session_repo，与 unbind=true 恰好传一个）；不要传远程 URL，先克隆到本地再绑",
             required = false
         ),
         "unbind" to ToolParameter(
@@ -489,7 +488,7 @@ class AppControlTool @Inject constructor(
         "entity_id" to ToolParameter(
             name = "entity_id",
             type = ParameterType.STRING,
-            description = "实体 ID（IM 桥接账号/远程连接/容器档案/备份目标/群聊的 save 改现有、delete、set_im_bridge_enabled、test_remote_connection、list_group_chats 查单个时用，先用对应 list 动作确认；save 省略则新建，也可放 config.id，两者冲突会被拒绝）",
+            description = "实体 ID（save 改现有/delete/启停/测试登录/查单个时用，先对应 list 确认；save 省略新建，也可放 config.id，冲突拒绝）",
             required = false
         ),
         "memory_name" to ToolParameter(

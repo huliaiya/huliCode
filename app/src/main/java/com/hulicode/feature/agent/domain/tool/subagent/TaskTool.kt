@@ -104,7 +104,7 @@ class TaskTool @Inject constructor(
         }
     }
 
-    override val description = "管理子代理：创建、发消息、读取结果、停止、删除、列出。大型项目、跨模块/多文件改动或耗时较长的任务应主动用 tasks 数组一次派发多个子代理并行分工，不要全部由主代理串行完成。子代理拥有独立上下文，按所选代理的工具集工作，不能嵌套创建子代理；并发名额按派发它的会话隔离，每个会话默认最多同时运行 20 个（可在「设置 → 子代理设置」调整）。任务完成后会通知主会话，无需轮询；运行中需要查看进度时可用 task(action=\"read\", id=...) 读取当前状态与已产出内容，用 task(action=\"list\") 查看全部子代理的状态与最近输出片段。运行中也可能主动发消息。用 send 可追加指令或继续追问已完成的子代理。创建时可用 tier 按任务难度选择模型档位（light 只读探索与机械活 / standard 单文件修改与常规修复 / strong 跨模块重构与疑难排查）；档位是否可用取决于用户在「设置 → 子代理设置」里的配置，未配置时按继承处理。通知的 status 为 completed / error / stopped；error 附原生 error_code，用 send 重新唤起续跑后 run 递增。"
+    override val description = "管理子代理：create/send/read/stop/del/list。子代理独立上下文、不能嵌套创建；每会话默认最多同时运行 20 个（「设置→子代理设置」可调）。完成会通知主会话、无需轮询；read 查运行中状态与已产出，list 查全部状态。send 可追加指令或唤醒已完成者继续追问。通知 status=completed/error/stopped，error 附原生 error_code，send 续跑后 run 递增。派发策略见系统提示词，tier 选档见 tier 参数。"
 
     /** tasks 数组中单个任务项的 JSON Schema */
     private val taskItemSchema: Map<String, Any> = mapOf(
@@ -135,7 +135,7 @@ class TaskTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：create（默认，创建子代理并执行任务）/ send（向子代理发一条消息，可反复发送）/ read（读取子代理的状态与当前输出，运行中即可读取）/ stop（停止子代理的执行）/ del（删除子代理会话及其消息）/ list（列出当前会话的全部子代理及其状态与最近输出）",
+            description = "create（默认）/send/read/stop/del/list",
             required = false
         ),
         "id" to ToolParameter(
@@ -159,27 +159,27 @@ class TaskTool @Inject constructor(
         "agent" to ToolParameter(
             name = "agent",
             type = ParameterType.STRING,
-            description = "自定义子代理名（create 可选）：取系统提示词「可用子代理」清单中的名称，按其专属提示词、模型与工具集运行；省略则用继承本会话模型的默认通用子代理",
+            description = "自定义子代理名（create 可选）：取「可用子代理」清单名称，按其提示词/模型/工具集运行；省略用默认通用子代理",
             required = false
         ),
         "tier" to ToolParameter(
             name = "tier",
             type = ParameterType.STRING,
-            description = "模型档位（create 可选）：light（只读探索、批量定位、机械改名）/ standard（单文件修改、常规修复）/ strong（跨模块重构、疑难排查、方案设计）。按本次任务的难度选，不必固定用同一个档位。档位对应的具体模型由用户在设置里配置；未配置或对应提供商不可用时会自动降级并在结果里说明。子代理定义里写死了 model 时该参数被忽略。",
+            description = "模型档位（create 可选）：light 只读探索/批量定位/机械活，standard 单文件修改/常规修复，strong 跨模块重构/疑难排查/方案设计。按任务难度选；模型由用户配置，未配置或不可用自动降级并在结果说明；子代理定义写死 model 时忽略。",
             required = false,
             enum = SubagentModelTier.entries.map { it.apiValue }
         ),
         "tasks" to ToolParameter(
             name = "tasks",
             type = ParameterType.ARRAY,
-            description = "批量创建任务列表（create 可选，与单个 prompt 二选一）：每个元素为一个包含 prompt（必填）、description（可选）、agent（可选）、tier（可选）的对象。一次性批量派发多个子代理。",
+            description = "批量创建列表（create 可选，与单个 prompt 二选一）：元素含 prompt（必填）、description/agent/tier（可选）",
             required = false,
             itemsSchema = taskItemSchema
         ),
         "message" to ToolParameter(
             name = "message",
             type = ParameterType.STRING,
-            description = "发给子代理的消息正文（send 必填）。可反复调用；运行中的子代理会尽快收到，已完成的会被重新唤醒",
+            description = "发给子代理的消息（send 必填，可反复调用；运行中尽快收到，已完成会被唤醒）",
             required = false
         )
     )

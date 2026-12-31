@@ -1,6 +1,7 @@
 package com.hulicode.feature.settings.data.repository
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -30,6 +31,7 @@ private val Context.reasoningLoopDataStore by preferencesDataStore(
  * 数值在仓储层统一归一化与夹紧：时长 0 表示按档位默认，非 0 夹在 10..1800 秒；
  * token 0 表示按模型默认，非 0 夹在 256..65536；工具重复阈值夹在 2..10。
  * 重复惩罚以百分之一为精度存储，null 用 [PENALTY_DISABLED] 哨兵表示不发送。
+ * 出厂默认不发送；旧版落盘的默认组合（30/20）由 [migrateLegacyPenaltyDefaultOnce] 一次性关闭。
  */
 @Singleton
 class ReasoningLoopSettingsRepository @Inject constructor(
@@ -47,8 +49,17 @@ class ReasoningLoopSettingsRepository @Inject constructor(
         val PRESENCE_PENALTY_KEY = intPreferencesKey("presence_penalty_hundredths")
 
         const val PENALTY_DISABLED = Int.MIN_VALUE
-        const val DEFAULT_FREQUENCY_PENALTY_HUNDREDTHS = 30
-        const val DEFAULT_PRESENCE_PENALTY_HUNDREDTHS = 20
+
+        /** 旧出厂默认组合（百分之一精度）：仅供一次性迁移识别，不再作为缺省值下发。 */
+        const val LEGACY_DEFAULT_FREQUENCY_PENALTY_HUNDREDTHS = 30
+        const val LEGACY_DEFAULT_PRESENCE_PENALTY_HUNDREDTHS = 20
+
+        /**
+         * 旧默认 penalty 一次性迁移完成标记。迁移后用户再手动把两值设回 30/20 也不会被清，
+         * 以此区分「迁移前落盘的默认组合」与「迁移后用户显式设置的值」。
+         */
+        val PENALTY_DEFAULT_MIGRATION_DONE_KEY =
+            booleanPreferencesKey("penalty_default_migration_v1_done")
     }
 
     val detectionEnabledFlow: Flow<Boolean> = context.reasoningLoopDataStore.data.map {
@@ -82,7 +93,7 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     }
 
     override suspend fun reasoningLoopSettings(): ReasoningLoopSettings {
-        val prefs = context.reasoningLoopDataStore.data.first()
+        val prefs = migrateLegacyPenaltyDefaultOnce()
         return ReasoningLoopSettings(
             detectionEnabled = prefs[DETECTION_ENABLED_KEY] ?: false,
             detectionMode = LoopDetectionMode.fromStorage(prefs[DETECTION_MODE_KEY]),
@@ -93,12 +104,9 @@ class ReasoningLoopSettingsRepository @Inject constructor(
             toolLoopRepeatLimit = normalizeToolRepeatLimit(
                 prefs[TOOL_LOOP_REPEAT_LIMIT_KEY] ?: ReasoningLoopDefaults.DEFAULT_TOOL_LOOP_REPEAT_LIMIT
             ),
-            frequencyPenalty = decodePenalty(
-                prefs[FREQUENCY_PENALTY_KEY] ?: DEFAULT_FREQUENCY_PENALTY_HUNDREDTHS
-            ),
-            presencePenalty = decodePenalty(
-                prefs[PRESENCE_PENALTY_KEY] ?: DEFAULT_PRESENCE_PENALTY_HUNDREDTHS
-            )
+            // 缺省（从未落盘）即不发送；只有用户显式设置过的值才下发。
+            frequencyPenalty = decodePenalty(prefs[FREQUENCY_PENALTY_KEY] ?: PENALTY_DISABLED),
+            presencePenalty = decodePenalty(prefs[PRESENCE_PENALTY_KEY] ?: PENALTY_DISABLED)
         )
     }
 
@@ -135,11 +143,46 @@ class ReasoningLoopSettingsRepository @Inject constructor(
     }
 
     suspend fun setFrequencyPenalty(penalty: Float?) {
-        context.reasoningLoopDataStore.edit { it[FREQUENCY_PENALTY_KEY] = encodePenalty(penalty) }
+        context.reasoningLoopDataStore.edit {
+            it[FREQUENCY_PENALTY_KEY] = encodePenalty(penalty)
+            // 用户已显式改过 penalty：标记迁移完成，此后手动设回 30/20 不被迁移清除。
+            it[PENALTY_DEFAULT_MIGRATION_DONE_KEY] = true
+        }
     }
 
     suspend fun setPresencePenalty(penalty: Float?) {
-        context.reasoningLoopDataStore.edit { it[PRESENCE_PENALTY_KEY] = encodePenalty(penalty) }
+        context.reasoningLoopDataStore.edit {
+            it[PRESENCE_PENALTY_KEY] = encodePenalty(penalty)
+            it[PENALTY_DEFAULT_MIGRATION_DONE_KEY] = true
+        }
+    }
+
+    /**
+     * 一次性迁移：旧版出厂默认 frequency/presence penalty=0.3/0.2，新版默认不发送。
+     *
+     * 区分办法与局限：旧版只落盘两个百分之一整数、没有「用户手动改过」标记，
+     * 因此「两键同时存在且恰为 30/20」无法区分是落盘的默认组合还是用户手动恰好设成
+     * 同一组合——该组合按默认组合迁移为不发送（用户若确需 0.3/0.2，迁移后在设置里
+     * 重新填一次即可，迁移标记会保证不再被清）。任一值不是 30/20、或只落盘了一个键，
+     * 都视为用户改过，原样保留。无落盘值（新装/从未打开过该设置）直接按新默认不发送。
+     *
+     * 迁移在首次读取设置时于 DataStore edit 内原子完成并落标记，后续读取只走普通读，
+     * 不再写盘；edit 内复查标记，避免并发首读互相覆盖。
+     */
+    private suspend fun migrateLegacyPenaltyDefaultOnce(): Preferences {
+        val current = context.reasoningLoopDataStore.data.first()
+        if (current[PENALTY_DEFAULT_MIGRATION_DONE_KEY] == true) return current
+        return context.reasoningLoopDataStore.edit { prefs ->
+            if (prefs[PENALTY_DEFAULT_MIGRATION_DONE_KEY] != true) {
+                if (prefs[FREQUENCY_PENALTY_KEY] == LEGACY_DEFAULT_FREQUENCY_PENALTY_HUNDREDTHS &&
+                    prefs[PRESENCE_PENALTY_KEY] == LEGACY_DEFAULT_PRESENCE_PENALTY_HUNDREDTHS
+                ) {
+                    prefs[FREQUENCY_PENALTY_KEY] = PENALTY_DISABLED
+                    prefs[PRESENCE_PENALTY_KEY] = PENALTY_DISABLED
+                }
+                prefs[PENALTY_DEFAULT_MIGRATION_DONE_KEY] = true
+            }
+        }
     }
 
     private fun normalizeDurationSec(value: Int): Int =

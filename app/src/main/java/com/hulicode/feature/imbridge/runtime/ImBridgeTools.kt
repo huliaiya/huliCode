@@ -18,10 +18,7 @@ class ImBridgeStatusTool @Inject constructor(
     private val manager: ImBridgeManager
 ) : AgentTool() {
     override val name = "ImBridgeStatus"
-    override val description =
-        "【仅 HuliCode 原生 QQ/微信/企业微信消息桥接功能】查看桥接状态：各账号是否连接、启用状态、固定会话、QQ 白名单与待审批数量。" +
-            "普通打开手机 QQ/微信 App、给联系人发消息不要调用本工具，应直接用 PhoneControl（必要时 Shizuku）；" +
-            "只有用户明确要求查看/管理桥接，或任务与桥接对端相关时才使用。"
+    override val description = "【仅 HuliCode 原生 QQ/微信/企业微信桥接】查看桥接状态（连接/启用/固定会话/QQ 白名单/待审批）。普通打开手机 QQ/微信 App、给联系人发消息不要用，应直接 PhoneControl；仅用户明确要求桥接相关时使用。"
     override val permissionPolicy = ToolPermissionPolicy.AUTO_APPROVE
     override val parameters: Map<String, ToolParameter> = emptyMap()
 
@@ -40,10 +37,7 @@ class ImBridgeSendTool @Inject constructor(
     private val manager: ImBridgeManager
 ) : AgentTool() {
     override val name = "ImBridgeSend"
-    override val description =
-        "【仅 HuliCode 原生 QQ/微信/企业微信消息桥接功能】向桥接会话已绑定的 qq/wx/wecom 机器人对端推送文本消息（省略 peerId 时发给最近活跃的桥接对端），" +
-            "通常用于向桥接聊天汇报进度或投递结果。不要用它在手机 QQ/微信 App 里给普通联系人发消息；" +
-            "这类任务应直接用 PhoneControl 或 Shizuku 操作界面。"
+    override val description = "【仅 HuliCode 原生 QQ/微信/企业微信桥接】向已绑定的 qq/wx/wecom 机器人对端推送文本（省略 peerId 发最近活跃对端），用于向桥接聊天汇报进度/投递结果。不要用它在手机 App 里给普通联系人发消息，那类任务用 PhoneControl/Shizuku。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.NETWORK_WRITE)
 

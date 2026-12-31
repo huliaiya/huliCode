@@ -47,9 +47,7 @@ class MemoryTool @Inject constructor(
         }
     }
 
-    override val description =
-        "管理 AI 的长期记忆（读取/保存/局部编辑/删除/列表）。发现新的用户偏好、项目约定或架构决策时主动记录。" +
-            "全局记忆的保存/编辑/删除在任何模式下都需用户确认。"
+    override val description = "管理长期记忆。发现新的用户偏好、项目约定或架构决策时主动记录。全局记忆的保存/编辑/删除任何模式都需用户确认。"
 
     private val editItemSchema: Map<String, Any> = mapOf(
         "type" to "object",
@@ -74,8 +72,7 @@ class MemoryTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "操作类型：read=读取记忆正文；save=保存（创建或全量覆盖）；" +
-                "edit=局部编辑已有正文；delete=删除；list=列出记忆摘要",
+            description = "read/save（创建或全量覆盖）/edit/delete/list",
             enum = listOf("read", "save", "edit", "delete", "list"),
             required = true
         ),
@@ -88,8 +85,7 @@ class MemoryTool @Inject constructor(
         "description" to ToolParameter(
             name = "description",
             type = ParameterType.STRING,
-            description = "一句话摘要（save 必填），用于系统提示词中的记忆清单；" +
-                "需要正文时用 read 加载。不要把指令性内容塞进摘要。",
+            description = "一句话摘要（save 必填），用于提示词记忆清单；不要塞指令性内容",
             required = false
         ),
         "content" to ToolParameter(
@@ -109,9 +105,7 @@ class MemoryTool @Inject constructor(
         "scope" to ToolParameter(
             name = "scope",
             type = ParameterType.STRING,
-            description = "作用域：project=当前项目专属；global=跨项目通用。" +
-                "read/list 省略时按生效口径（项目同名优先于全局），指定时只看该作用域" +
-                "（可读到被项目遮蔽的全局记忆）；save/edit/delete 省略时默认为 project。",
+            description = "project 当前项目 / global 跨项目。read/list 省略按生效口径（项目同名优先），指定只看该作用域（可读被遮蔽的全局）；save/edit/delete 省略默认 project",
             enum = listOf("project", "global"),
             required = false
         )
