@@ -20,12 +20,12 @@ interface AgentNotificationPreferences {
 
 /** 小狐狸悬浮窗设置；sizeDp/opacityPercent 由仓储层钳制到合法范围。 */
 data class FloatingWindowSettings(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val sizeDp: Int = DEFAULT_SIZE_DP,
     val opacityPercent: Int = DEFAULT_OPACITY_PERCENT,
-    val onlyInBackground: Boolean = true,
+    val onlyInBackground: Boolean = false,
     /** 贴边收起：拖到屏幕左右边缘后完整小狐狸贴边，点击弹出展开。 */
-    val edgeDockEnabled: Boolean = false,
+    val edgeDockEnabled: Boolean = true,
     /** 是否显示状态与会话文案；关闭后只显示小狐狸图标。 */
     val showText: Boolean = true,
     /** 是否显示状态点。 */

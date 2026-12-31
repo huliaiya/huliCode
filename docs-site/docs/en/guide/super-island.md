@@ -48,7 +48,7 @@ All of these are on the "Settings → General → Super Island" page; rows appea
 
 ## Fox floating window (all options)
 
-On older phones or brands without a system island, use the chibi matrix fox floating window instead: it appears when you background the app during a running conversation, tap it to jump back to the session, drag it to move (position is remembered), and rotating or split-screen migrates it proportionally so it never ends up off-screen.
+On older phones or brands without a system island, use the chibi matrix fox floating window instead: **on by default, edge-docked, shown in foreground and background** (hidden until overlay permission is granted — see below). During a running conversation the full fox docks to the edge; **tap the fox to expand and open the info panel** (context breakdown system/skills/conversation, remote load/memory/CPU, updated live), tap again to close it; in the background the info panel stays hidden and tapping jumps back to the session. Drag to move (position is remembered); releasing at the left/right edge docks automatically; rotating or split-screen migrates it proportionally so it never ends up off-screen.
 
 Enable "Fox floating window" at the bottom of "Settings → General → Super Island". If overlay permission is missing, the app jumps straight to system settings so you can allow "display over other apps"; afterwards the "Floating window permission" row on the same page shows the state and re-opens that settings page (the row only appears once the floating window is on). This is the same app-level permission as on the [App Permissions](/en/guide/app-permissions#display-over-other-apps) page; plugin overlays depend on it too, but plugins still need their own authorization.
 
@@ -59,8 +59,8 @@ Once enabled, these options appear (defaults in parentheses):
 | Floating window permission | Shows whether it is granted; if not, tap to allow displaying over other apps in system settings |
 | Floating window size (56 dp) | Fox icon size, 44–80 |
 | Floating window opacity (95%) | 40–100; lower is more transparent |
-| Only in background (on) | Show only after leaving the app; hides automatically when you return. Turn off to also show in the foreground |
-| Edge dock (off) | When on: dragging all the way to the left/right screen edge and releasing docks immediately; releasing mid-screen auto-collapses to the nearest edge after a few seconds. Docked, the fox shows in full (never half-clipped); long-pressing/dragging the docked fox does not expand it — it drags as the small fox and docks or stays mid-screen on release; only a tap pops it expanded (still hugging the edge), tapping again jumps to the session |
+| Only in background (off) | Show only after leaving the app; hides automatically when you return. Turn off to also show in the foreground |
+| Edge dock (on) | When on: dragging all the way to the left/right screen edge and releasing docks immediately; releasing mid-screen auto-collapses to the nearest edge after a few seconds. Docked, the fox shows in full (never half-clipped); long-pressing/dragging the docked fox does not expand it — it drags as the small fox and docks or stays mid-screen on release; only a tap pops it expanded (still hugging the edge), tapping again jumps to the session |
 | Show text (on) | Show status and session name; when off, only the fox icon is shown |
 | Show status dot (on) | Colored dot for thinking / tool call / waiting approval / compacting / done / error |
 
@@ -77,4 +77,4 @@ Just ask in chat, e.g. "turn the super island off" or "turn the super island on"
 2. Is notification permission on? If the "Notifications are off" guide row appears on the page, tap it to enable.
 3. Check the brand's system switch: Xiaomi — allow focus notifications / super island; vivo — enable atomic notifications under system "Notifications & status bar → Atomic Island"; OPPO — allow this app in system Fluid Cloud settings, and on ColorOS 16 also allow live-update notifications via the "Fluid Cloud / Live Updates permission" row on the page.
 4. Everything is on but only an ordinary notification shows: most likely the vendor whitelist has not approved the app yet (common on older Fluid Cloud and vivo Atomic Island), or your brand is not adapted. Enable the [fox floating window](#fox-floating-window-all-options) instead of toggling permissions repeatedly.
-5. The fox does not show: confirm "Fox floating window" is on and "Floating window permission" is granted; with "Only in background" on, it appears only after backgrounding during a running conversation.
+5. The fox does not show: confirm "Fox floating window" is on (default), "Floating window permission" is granted, and a conversation is running; if you turned "Only in background" on, it appears only after backgrounding. Tapping does not open info: tap inside the app (background tap jumps to the session) and make sure context/load data exists.

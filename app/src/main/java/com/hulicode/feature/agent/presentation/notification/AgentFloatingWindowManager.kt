@@ -148,7 +148,7 @@ class AgentFloatingWindowManager @Inject constructor(
             }
         }
         scope.launch {
-            combine(preferences.floatingWindowSettings, content, foreground) { s, c, fg ->
+            combine(preferences.floatingWindowSettings, content, foreground, infoLinesFlow) { s, c, fg, _ ->
                 Triple(s, c, fg)
             }.collect { (s, c, fg) ->
                 settings = s
@@ -422,11 +422,15 @@ class AgentFloatingWindowManager @Inject constructor(
             if (collapsed) {
                 collapsed = false
                 collapsedAtEdge = false
+                // 贴边小狐狸点击直接展开并打开信息面板（上下文构成/负载），
+                // 不用再点第二次；后台信息件不显示，点击跳回会话。
+                infoExpanded = infoLines.isNotEmpty() && foreground.value
                 render(settings, content.value, foreground.value)
                 scheduleCollapse(settings)
             } else if (infoLines.isNotEmpty() && foreground.value) {
                 // 点小狐狸先展开/收起信息面板；无信息时保持原行为跳回会话。
                 infoExpanded = !infoExpanded
+                if (infoExpanded) collapseJob?.cancel() else scheduleCollapse(settings)
                 render(settings, content.value, foreground.value)
             } else {
                 openSession(content.value?.sessionId)
@@ -517,10 +521,10 @@ class AgentFloatingWindowManager @Inject constructor(
     /** 贴边模式下展开几秒后自动收成完整小狐狸贴在最近一侧边缘。 */
     private fun scheduleCollapse(s: FloatingWindowSettings) {
         collapseJob?.cancel()
-        if (!s.edgeDockEnabled || collapsed || dragging) return
+        if (!s.edgeDockEnabled || collapsed || dragging || infoExpanded) return
         collapseJob = scope.launch {
             delay(3000)
-            if (settings.edgeDockEnabled && content.value != null && !dragging) {
+            if (settings.edgeDockEnabled && content.value != null && !dragging && !infoExpanded) {
                 val (screenWidth, _) = screenSize()
                 val density = context.resources.displayMetrics.density
                 val expandedWidthPx =
@@ -559,8 +563,12 @@ class AgentFloatingWindowManager @Inject constructor(
 
     companion object {
         private const val TAG = "FloatingWindow"
-        /** 对话页发布的上下文构成/负载行，点小狐狸展开查看；后台强制收起。 */
-        @Volatile var sharedInfoLines: List<String> = emptyList()
+        /** 对话页发布的上下文构成/负载行，点小狐狸展开查看；后台强制收起。
+         *  走 StateFlow：数据变化实时触发悬浮窗重渲染，不等下一次状态变化。 */
+        val infoLinesFlow = MutableStateFlow<List<String>>(emptyList())
+        var sharedInfoLines: List<String>
+            get() = infoLinesFlow.value
+            set(value) { infoLinesFlow.value = value }
     }
 }
 

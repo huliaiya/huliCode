@@ -348,11 +348,11 @@ class GeneralSettingsRepository @Inject constructor(
         context.generalDataStore.edit { it[SUPER_ISLAND_ENABLED_KEY] = enabled }
     }
 
-    /** 自带小狐狸悬浮窗：默认关闭（需用户先授予悬浮窗权限再开启）。 */
+    /** 自带小狐狸悬浮窗：默认开启、贴边收起、前后台都显示（无悬浮窗权限时不显示，设置页引导授权）；用户关过则尊重已存值。 */
     val floatingWindowSettingsFlow: Flow<com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings> =
         context.generalDataStore.data.map { prefs ->
             com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings(
-                enabled = prefs[FLOATING_WINDOW_ENABLED_KEY] ?: false,
+                enabled = prefs[FLOATING_WINDOW_ENABLED_KEY] ?: true,
                 sizeDp = (prefs[FLOATING_WINDOW_SIZE_DP_KEY]
                     ?: com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.DEFAULT_SIZE_DP)
                     .coerceIn(
@@ -365,8 +365,8 @@ class GeneralSettingsRepository @Inject constructor(
                         com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MIN_OPACITY_PERCENT,
                         com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings.MAX_OPACITY_PERCENT
                     ),
-                onlyInBackground = prefs[FLOATING_WINDOW_ONLY_BACKGROUND_KEY] ?: true,
-                edgeDockEnabled = prefs[FLOATING_WINDOW_EDGE_DOCK_KEY] ?: false,
+                onlyInBackground = prefs[FLOATING_WINDOW_ONLY_BACKGROUND_KEY] ?: false,
+                edgeDockEnabled = prefs[FLOATING_WINDOW_EDGE_DOCK_KEY] ?: true,
                 showText = prefs[FLOATING_WINDOW_SHOW_TEXT_KEY] ?: true,
                 showStatusDot = prefs[FLOATING_WINDOW_SHOW_STATUS_DOT_KEY] ?: true,
                 positionX = prefs[FLOATING_WINDOW_X_KEY] ?: -1,

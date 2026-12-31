@@ -177,7 +177,7 @@
     <string name="settings_xiaomi_focus_notification">小米焦点通知</string>
     <string name="settings_xiaomi_focus_notification_desc">小米/Redmi/POCO 需在系统设置里允许本应用的焦点通知/超级岛，并开启通知权限；未授权时只显示普通实时通知。点这里打开本应用通知设置</string>
     <string name="settings_floating_window">小狐狸悬浮窗</string>
-    <string name="settings_floating_window_desc">老手机不支持超级岛时可用：对话运行中退到后台显示小狐狸悬浮窗，点击跳回会话，可拖动并记住位置</string>
+    <string name="settings_floating_window_desc">默认开启：对话运行中贴边显示完整小狐狸，点击展开查看上下文构成/负载信息，再点收起；后台点击跳回会话，可拖动并记住位置</string>
     <string name="settings_floating_window_permission">悬浮窗权限</string>
     <string name="settings_floating_window_permission_desc">未授予，点这里去系统设置允许显示在其他应用上层</string>
     <string name="settings_floating_window_permission_granted">已授予悬浮窗权限</string>
@@ -190,7 +190,7 @@
     <string name="settings_floating_window_only_background">仅后台显示</string>
     <string name="settings_floating_window_only_background_desc">开启后只在退到后台时显示悬浮窗，回到应用内自动收起</string>
     <string name="settings_floating_window_edge_dock">贴边收起</string>
-    <string name="settings_floating_window_edge_dock_desc">一直拖到屏幕左右边缘会自动贴边，完整显示小狐狸，点击弹出展开，再点跳回会话</string>
+    <string name="settings_floating_window_edge_dock_desc">默认开启：一直拖到屏幕左右边缘会自动贴边，完整显示小狐狸，点击弹出并查看信息，再点收起</string>
     <string name="settings_floating_window_show_text">显示文案</string>
     <string name="settings_floating_window_show_text_desc">显示状态与会话名；关闭后只显示小狐狸图标</string>
     <string name="settings_floating_window_show_status_dot">显示状态点</string>
