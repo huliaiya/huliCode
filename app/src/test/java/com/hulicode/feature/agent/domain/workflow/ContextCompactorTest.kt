@@ -159,6 +159,9 @@ class ContextCompactorTest {
         val summary = LocalFallbackSummary.build(material, "旧摘要".repeat(2_000), maxTokens = 400)
         assertTrue(CompactionText.tokens(summary) <= 400)
         assertTrue(summary.contains("最新要求：保留这个目标"))
+        // 覆盖范围可核对，早期要求也进摘要。
+        assertTrue(summary.contains("覆盖范围：共 3 条早期消息"))
+        assertTrue(summary.contains("旧要求"))
         assertTrue(summary.contains("未完成与待办"))
         assertTrue(summary.contains("修复登录超时"))
     }
@@ -577,11 +580,24 @@ class ContextCompactorTest {
         assertTrue(callsAfterFirst > 0)
         assertEquals(1, compactor.backoff.failures("backoff"))
 
-        // 冷却期内自动压缩直走本地兜底，不再重试模型摘要（防每轮白花调用）。
-        val second = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true)
+        // 冷却期内复用未落库的本地兜底摘要+保留段：不重试模型摘要、
+        // 不重跑本地兜底、不弹压缩进度，新消息拼在摘要之后。
+        val secondEvents = mutableListOf<AgentEvent>()
+        val appended = original + AgentMessage.UserMessage(id = "next", content = "上下文是不是消失了")
+        val second = compactor.compactIfNeeded(
+            appended, provider, sessionId = "backoff", force = true,
+            onEvent = { secondEvents.add(it) }
+        )
         assertTrue(second.compacted)
+        assertFalse(second.committed)
         assertEquals(callsAfterFirst, calls.get())
         assertEquals(1, compactor.backoff.failures("backoff"))
+        assertTrue(secondEvents.none { it is AgentEvent.CompactionStarted })
+        assertEquals(
+            (first.messages[1] as AgentMessage.AssistantMessage).content,
+            (second.messages[1] as AgentMessage.AssistantMessage).content
+        )
+        assertEquals("next", second.messages.last().id)
 
         // 手动压缩不受退避限制，立即重试模型摘要。
         val manual = compactor.compactIfNeeded(original, provider, sessionId = "backoff", force = true, manual = true)

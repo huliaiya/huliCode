@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.presentation.component
 import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -115,7 +116,10 @@ internal fun ChatFloatingLayer(
                     R.string.chat_context_breakdown,
                     share(parts.system), share(parts.skills), share(parts.conversation)
                 ),
-                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = floatingPanelAlpha }
+                // 构成条垫近不透明底且滚动时不淡出：此前无底色悬浮在消息
+                // 列表上，正文从字底透出重叠、滚动时 alpha 0.4 更看不清。
+                modifier = Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                     .padding(horizontal = Spacing.md, vertical = Spacing.xs),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.labelSmall,
@@ -133,7 +137,8 @@ internal fun ChatFloatingLayer(
                     stats.memoryUsedPercent,
                     stats.cpuUsedPercent
                 ),
-                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = floatingPanelAlpha }
+                modifier = Modifier.fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                     .padding(horizontal = Spacing.md, vertical = Spacing.xs),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 style = MaterialTheme.typography.labelSmall,

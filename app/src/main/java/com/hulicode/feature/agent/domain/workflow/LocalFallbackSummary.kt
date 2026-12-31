@@ -18,6 +18,8 @@ internal object LocalFallbackSummary {
     private const val MAX_USER_ITEMS = 20
     private const val MAX_ASSISTANT_ITEMS = 20
     private const val MAX_EXTRACTED_ITEMS = 30
+    /** 待办/关键行抽取给早期消息保留的名额，避免只抽最近。 */
+    private const val EARLY_EXTRACT_ITEMS = 6
     private const val MAX_TOOL_ITEMS = 30
     private const val USER_ITEM_CHARS = 300
     private const val ASSISTANT_ITEM_CHARS = 200
@@ -68,13 +70,22 @@ internal object LocalFallbackSummary {
         if (toolItems.isNotEmpty()) {
             sections += ("## 工具调用状态\n" + itemsText(toolItems, MAX_TOOL_ITEMS)) to (budget / 5).coerceAtLeast(64)
         }
+        // 覆盖范围可核对：早期对话是否进摘要看这行条数与下方各段，
+        // 用户要求/结论段保留开头与最近条目，待办/关键路径段给早期留名额。
+        val coverage = "覆盖范围：共 ${material.size} 条早期消息" +
+            "（用户 ${material.count { it is AgentMessage.UserMessage }} 条、" +
+            "助手 ${material.count { it is AgentMessage.AssistantMessage }} 条、" +
+            "工具 ${material.count { it is AgentMessage.ToolResultMessage }} 条）" +
+            "已抽取为下方要点，原文仍保留在历史中可搜索核对。"
         if (sections.isEmpty()) {
-            return CompactionText.trimToTokens(HEADER + "\n\n（历史中没有可抽取的文本要点。）", budget).ifBlank { HEADER }
+            return CompactionText.trimToTokens(
+                HEADER + "\n\n" + coverage + "\n\n（历史中没有可抽取的文本要点。）", budget
+            ).ifBlank { HEADER }
         }
-        val headerTokens = CompactionText.tokens(HEADER)
+        val headerTokens = CompactionText.tokens(HEADER) + CompactionText.tokens(coverage) + 2
         var remaining = (budget - headerTokens).coerceAtLeast(0)
         val text = buildString {
-            append(HEADER)
+            append(HEADER).append("\n\n").append(coverage)
             sections.forEachIndexed { index, (section, cap) ->
                 if (remaining <= 0) return@forEachIndexed
                 // 后面的段至少各留一点空间，避免前段吃满预算。
@@ -96,23 +107,28 @@ internal object LocalFallbackSummary {
 
     private fun extractTodoLines(material: List<AgentMessage>): List<String> {
         val found = LinkedHashSet<String>()
-        // 从最近往前扫：待办以最新状态为准，旧的已完成事项不占名额。
-        for (message in material.asReversed()) {
-            if (found.size >= MAX_EXTRACTED_ITEMS) break
-            val raw = when (message) {
-                is AgentMessage.UserMessage -> message.content
-                is AgentMessage.AssistantMessage -> message.content
-                is AgentMessage.ToolResultMessage -> continue
-            }
-            clean(raw).take(EXTRACT_SCAN_CHARS).lineSequence().forEach { line ->
-                val trimmed = line.trim().trimStart('-', '*', '•', ' ')
-                if (trimmed.length in 4..300 && TODO_LINE.containsMatchIn(trimmed) &&
-                    found.size < MAX_EXTRACTED_ITEMS
-                ) {
-                    found.add(trimmed)
+        // 从最近往前扫：待办以最新状态为准；但给早期留名额再正向补扫，
+        // 否则两万条历史里最早的目标/待办永远进不了摘要。
+        fun scan(messages: List<AgentMessage>, cap: Int) {
+            for (message in messages) {
+                if (found.size >= cap) break
+                val raw = when (message) {
+                    is AgentMessage.UserMessage -> message.content
+                    is AgentMessage.AssistantMessage -> message.content
+                    is AgentMessage.ToolResultMessage -> continue
+                }
+                clean(raw).take(EXTRACT_SCAN_CHARS).lineSequence().forEach { line ->
+                    val trimmed = line.trim().trimStart('-', '*', '•', ' ')
+                    if (trimmed.length in 4..300 && TODO_LINE.containsMatchIn(trimmed) &&
+                        found.size < cap
+                    ) {
+                        found.add(trimmed)
+                    }
                 }
             }
         }
+        scan(material.asReversed(), MAX_EXTRACTED_ITEMS - EARLY_EXTRACT_ITEMS)
+        scan(material, MAX_EXTRACTED_ITEMS)
         return found.reversed().toList()
     }
 
@@ -136,28 +152,33 @@ internal object LocalFallbackSummary {
 
     private fun extractKeyLines(material: List<AgentMessage>): List<String> {
         val found = LinkedHashSet<String>()
-        for (message in material.asReversed()) {
-            if (found.size >= MAX_EXTRACTED_ITEMS) break
-            val raw = when (message) {
-                is AgentMessage.UserMessage -> message.content
-                is AgentMessage.AssistantMessage -> message.content
-                is AgentMessage.ToolResultMessage -> message.modelResult ?: message.result
-            }
-            val text = clean(raw).take(EXTRACT_SCAN_CHARS)
-            PATH_PATTERN.findAll(text).forEach { if (found.size < MAX_EXTRACTED_ITEMS) found.add(it.value) }
-            BACKTICK_PATTERN.findAll(text).forEach {
-                val value = it.groupValues[1].trim()
-                if (value.isNotBlank() && found.size < MAX_EXTRACTED_ITEMS) found.add(value)
-            }
-            text.lineSequence().forEach { line ->
-                val trimmed = line.trim()
-                if (trimmed.length in 4..300 && ERROR_LINE.containsMatchIn(trimmed) &&
-                    found.size < MAX_EXTRACTED_ITEMS
-                ) {
-                    found.add(trimmed)
+        // 同待办：最近优先，但给早期关键文件/命令留名额正向补扫。
+        fun scan(messages: List<AgentMessage>, cap: Int) {
+            for (message in messages) {
+                if (found.size >= cap) break
+                val raw = when (message) {
+                    is AgentMessage.UserMessage -> message.content
+                    is AgentMessage.AssistantMessage -> message.content
+                    is AgentMessage.ToolResultMessage -> message.modelResult ?: message.result
+                }
+                val text = clean(raw).take(EXTRACT_SCAN_CHARS)
+                PATH_PATTERN.findAll(text).forEach { if (found.size < cap) found.add(it.value) }
+                BACKTICK_PATTERN.findAll(text).forEach {
+                    val value = it.groupValues[1].trim()
+                    if (value.isNotBlank() && found.size < cap) found.add(value)
+                }
+                text.lineSequence().forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.length in 4..300 && ERROR_LINE.containsMatchIn(trimmed) &&
+                        found.size < cap
+                    ) {
+                        found.add(trimmed)
+                    }
                 }
             }
         }
+        scan(material.asReversed(), MAX_EXTRACTED_ITEMS - EARLY_EXTRACT_ITEMS)
+        scan(material, MAX_EXTRACTED_ITEMS)
         return found.reversed().toList()
     }
 
