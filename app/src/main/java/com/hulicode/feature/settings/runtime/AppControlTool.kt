@@ -1549,6 +1549,9 @@ class AppControlTool @Inject constructor(
         put("floatingWindow.edgeDockEnabled", floating.edgeDockEnabled)
         put("floatingWindow.showText", floating.showText)
         put("floatingWindow.showStatusDot", floating.showStatusDot)
+        put("floatingWindow.showContextInfo", floating.showContextInfo)
+        put("floatingWindow.showSshInfo", floating.showSshInfo)
+        put("floatingWindow.showRemoteStatsInfo", floating.showRemoteStatsInfo)
         put("floatingWindow.positionX", floating.positionX)
         put("floatingWindow.positionY", floating.positionY)
         put("floatingWindow.overlayPermissionGranted", Settings.canDrawOverlays(context))
@@ -1808,6 +1811,9 @@ class AppControlTool @Inject constructor(
             "floatingwindow.edgedockenabled" -> generalSettings.setFloatingWindowEdgeDock(bool())
             "floatingwindow.showtext" -> generalSettings.setFloatingWindowShowText(bool())
             "floatingwindow.showstatusdot" -> generalSettings.setFloatingWindowShowStatusDot(bool())
+            "floatingwindow.showcontextinfo" -> generalSettings.setFloatingWindowShowContextInfo(bool())
+            "floatingwindow.showsshinfo" -> generalSettings.setFloatingWindowShowSshInfo(bool())
+            "floatingwindow.showremotestatsinfo" -> generalSettings.setFloatingWindowShowRemoteStatsInfo(bool())
             "floatingwindow.positionx" -> {
                 val x = int().also {
                     require(it >= -1) { "floatingWindow.positionX 需 >= -1（-1 为默认位置）" }

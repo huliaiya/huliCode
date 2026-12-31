@@ -92,6 +92,9 @@ class GeneralSettingsRepository @Inject constructor(
         private val FLOATING_WINDOW_EDGE_DOCK_KEY = booleanPreferencesKey("floating_window_edge_dock")
         private val FLOATING_WINDOW_SHOW_TEXT_KEY = booleanPreferencesKey("floating_window_show_text")
         private val FLOATING_WINDOW_SHOW_STATUS_DOT_KEY = booleanPreferencesKey("floating_window_show_status_dot")
+        private val FLOATING_WINDOW_SHOW_CONTEXT_INFO_KEY = booleanPreferencesKey("floating_window_show_context_info")
+        private val FLOATING_WINDOW_SHOW_SSH_INFO_KEY = booleanPreferencesKey("floating_window_show_ssh_info")
+        private val FLOATING_WINDOW_SHOW_REMOTE_STATS_INFO_KEY = booleanPreferencesKey("floating_window_show_remote_stats_info")
         private val FLOATING_WINDOW_X_KEY = intPreferencesKey("floating_window_x")
         private val FLOATING_WINDOW_Y_KEY = intPreferencesKey("floating_window_y")
         private val RUN_MESSAGE_DELIVERY_MODE_KEY = stringPreferencesKey("run_message_delivery_mode")
@@ -369,6 +372,9 @@ class GeneralSettingsRepository @Inject constructor(
                 edgeDockEnabled = prefs[FLOATING_WINDOW_EDGE_DOCK_KEY] ?: true,
                 showText = prefs[FLOATING_WINDOW_SHOW_TEXT_KEY] ?: true,
                 showStatusDot = prefs[FLOATING_WINDOW_SHOW_STATUS_DOT_KEY] ?: true,
+                showContextInfo = prefs[FLOATING_WINDOW_SHOW_CONTEXT_INFO_KEY] ?: true,
+                showSshInfo = prefs[FLOATING_WINDOW_SHOW_SSH_INFO_KEY] ?: true,
+                showRemoteStatsInfo = prefs[FLOATING_WINDOW_SHOW_REMOTE_STATS_INFO_KEY] ?: true,
                 positionX = prefs[FLOATING_WINDOW_X_KEY] ?: -1,
                 positionY = prefs[FLOATING_WINDOW_Y_KEY] ?: -1
             )
@@ -410,6 +416,18 @@ class GeneralSettingsRepository @Inject constructor(
 
     suspend fun setFloatingWindowShowStatusDot(show: Boolean) {
         context.generalDataStore.edit { it[FLOATING_WINDOW_SHOW_STATUS_DOT_KEY] = show }
+    }
+
+    suspend fun setFloatingWindowShowContextInfo(show: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_SHOW_CONTEXT_INFO_KEY] = show }
+    }
+
+    suspend fun setFloatingWindowShowSshInfo(show: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_SHOW_SSH_INFO_KEY] = show }
+    }
+
+    suspend fun setFloatingWindowShowRemoteStatsInfo(show: Boolean) {
+        context.generalDataStore.edit { it[FLOATING_WINDOW_SHOW_REMOTE_STATS_INFO_KEY] = show }
     }
 
     suspend fun saveFloatingWindowPosition(x: Int, y: Int) {

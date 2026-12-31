@@ -55,7 +55,10 @@ internal fun SuperIslandSettingsSection(
     onToggleFloatingWindowOnlyBackground: (Boolean) -> Unit = {},
     onToggleFloatingWindowEdgeDock: (Boolean) -> Unit = {},
     onToggleFloatingWindowShowText: (Boolean) -> Unit = {},
-    onToggleFloatingWindowShowStatusDot: (Boolean) -> Unit = {}
+    onToggleFloatingWindowShowStatusDot: (Boolean) -> Unit = {},
+    onToggleFloatingWindowShowContextInfo: (Boolean) -> Unit = {},
+    onToggleFloatingWindowShowSshInfo: (Boolean) -> Unit = {},
+    onToggleFloatingWindowShowRemoteStatsInfo: (Boolean) -> Unit = {}
 ) {
     var editingFloatingSize by remember { mutableStateOf(false) }
     var editingFloatingOpacity by remember { mutableStateOf(false) }
@@ -296,6 +299,42 @@ internal fun SuperIslandSettingsSection(
                         AppSwitch(
                             checked = floatingWindowSettings.showStatusDot,
                             onCheckedChange = onToggleFloatingWindowShowStatusDot
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_show_context_info),
+                    subtitle = stringResource(R.string.settings_floating_window_show_context_info_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.showContextInfo,
+                            onCheckedChange = onToggleFloatingWindowShowContextInfo
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_show_ssh_info),
+                    subtitle = stringResource(R.string.settings_floating_window_show_ssh_info_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.showSshInfo,
+                            onCheckedChange = onToggleFloatingWindowShowSshInfo
+                        )
+                    }
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.settings_floating_window_show_remote_stats_info),
+                    subtitle = stringResource(R.string.settings_floating_window_show_remote_stats_info_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = floatingWindowSettings.showRemoteStatsInfo,
+                            onCheckedChange = onToggleFloatingWindowShowRemoteStatsInfo
                         )
                     }
                 )

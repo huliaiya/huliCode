@@ -195,6 +195,16 @@
     <string name="settings_floating_window_show_text_desc">Show status and chat name; when off, only the fox icon is shown</string>
     <string name="settings_floating_window_show_status_dot">Show status dot</string>
     <string name="settings_floating_window_show_status_dot_desc">Colored dot for thinking, tools, approval, compaction, done and errors</string>
+    <string name="settings_floating_window_show_context_info">Info panel · Context breakdown</string>
+    <string name="settings_floating_window_show_context_info_desc">Show system/skills/conversation share in the fox info panel; off hides the line</string>
+    <string name="settings_floating_window_show_ssh_info">Info panel · SSH connection</string>
+    <string name="settings_floating_window_show_ssh_info_desc">Show SSH connection status in the fox info panel; off hides the line</string>
+    <string name="settings_floating_window_show_remote_stats_info">Info panel · Remote load</string>
+    <string name="settings_floating_window_show_remote_stats_info_desc">Show load/memory/CPU in the fox info panel; off hides the line</string>
+    <string name="fox_info_ssh_connected">SSH: connected</string>
+    <string name="fox_info_ssh_connecting">SSH: connecting</string>
+    <string name="fox_info_ssh_disconnected">SSH: disconnected</string>
+    <string name="fox_info_ssh_failed">SSH: connection failed</string>
     <string name="floating_window_running_count">%1$d chats running</string>
     <string name="super_island_awaiting_approval">Waiting for approval</string>
     <string name="super_island_compacting">Compacting context</string>

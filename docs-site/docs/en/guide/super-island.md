@@ -48,7 +48,7 @@ All of these are on the "Settings → General → Super Island" page; rows appea
 
 ## Fox floating window (all options)
 
-On older phones or brands without a system island, use the chibi matrix fox floating window instead: **on by default, edge-docked, shown in foreground and background** (hidden until overlay permission is granted — see below). During a running conversation the full fox docks to the edge; **tap the fox to expand and open the info panel** (context breakdown system/skills/conversation, remote load/memory/CPU, updated live), tap again to close it; in the background the info panel stays hidden and tapping jumps back to the session. Drag to move (position is remembered); releasing at the left/right edge docks automatically; rotating or split-screen migrates it proportionally so it never ends up off-screen.
+On older phones or brands without a system island, use the chibi matrix fox floating window instead: **on by default, edge-docked, shown in foreground and background** (hidden until overlay permission is granted — see below). During a running conversation the full fox docks to the edge; **tap the fox to expand and open the info panel** (context breakdown system/skills/conversation, SSH connection status, remote load/memory/CPU, updated live; each line has its own switch below, all on by default — with all off, tapping the fox jumps back to the session), tap again to close it; in the background the info panel stays hidden and tapping jumps back to the session. Drag to move (position is remembered); releasing at the left/right edge docks automatically; rotating or split-screen migrates it proportionally so it never ends up off-screen.
 
 Enable "Fox floating window" at the bottom of "Settings → General → Super Island". If overlay permission is missing, the app jumps straight to system settings so you can allow "display over other apps"; afterwards the "Floating window permission" row on the same page shows the state and re-opens that settings page (the row only appears once the floating window is on). This is the same app-level permission as on the [App Permissions](/en/guide/app-permissions#display-over-other-apps) page; plugin overlays depend on it too, but plugins still need their own authorization.
 
@@ -63,12 +63,15 @@ Once enabled, these options appear (defaults in parentheses):
 | Edge dock (on) | When on: dragging all the way to the left/right screen edge and releasing docks immediately; releasing mid-screen auto-collapses to the nearest edge after a few seconds. Docked, the fox shows in full (never half-clipped); long-pressing/dragging the docked fox does not expand it — it drags as the small fox and docks or stays mid-screen on release; only a tap pops it expanded (still hugging the edge), tapping again jumps to the session |
 | Show text (on) | Show status and session name; when off, only the fox icon is shown |
 | Show status dot (on) | Colored dot for thinking / tool call / waiting approval / compacting / done / error |
+| Info panel · Context breakdown (on) | Show system/skills/conversation share in the fox panel; off hides the line |
+| Info panel · SSH connection (on) | Show SSH connection status in the panel; off hides the line |
+| Info panel · Remote load (on) | Show load/memory/CPU in the panel; off hides the line |
 
 ## Let the AI change the configuration
 
 Just ask in chat, e.g. "turn the super island off" or "turn the super island on". The AI reads and writes settings through the built-in [app-control skill](/en/guide/skills#built-in-app-control-skill) (the `appControl` tool):
 
-- **The AI can change all Super Island and fox options**: `superIsland.enabled` (legacy `general.superIslandEnabled` alias) and `floatingWindow.*` (switch, size, opacity, background-only, edge dock, text, status dot, position) are readable and writable; enabling either asks for strong confirmation. Permission states and device manufacturer are read-only so the AI checks first and guides you to grant them.
+- **The AI can change all Super Island and fox options**: `superIsland.enabled` (legacy `general.superIslandEnabled` alias) and `floatingWindow.*` (switch, size, opacity, background-only, edge dock, text, status dot, the three info-panel lines `floatingWindow.showContextInfo`/`showSshInfo`/`showRemoteStatsInfo`, position) are readable and writable; enabling either asks for strong confirmation. Permission states and device manufacturer are read-only so the AI checks first and guides you to grant them.
 - **The AI cannot grant system permissions for you**: notification permission, Fluid Cloud / Live Updates permission, overlay permission, and the system focus-notification / atomic-island switches must be enabled by you in system settings; the AI can only tell you which page to open.
 
 ## Troubleshooting, in order

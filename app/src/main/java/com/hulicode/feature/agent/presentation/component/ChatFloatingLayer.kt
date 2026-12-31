@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hulicode.R
 import com.hulicode.core.theme.Spacing
 import com.hulicode.core.ui.formatTokenCount
+import com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings
 import com.hulicode.feature.agent.domain.provider.model.ModelContextPolicy
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.EnqueueAgentRequestResult
@@ -128,10 +129,30 @@ internal fun ChatFloatingLayer(
         // 点箭头展开不透字面板，可拖到任意位置、松手自动靠边并记住位置；
         // 在应用内绘制，软件放后台自然不显示。
         val remoteStats by hiltViewModel<RemoteSystemStatsViewModel>().stats.collectAsStateWithLifecycle()
-        val shownRemoteStats = remoteStats.takeIf { state.connection.isBuiltinRemoteSsh }
-        val breakdown = contextUsage?.breakdown?.takeIf { it.total > 0 }
-        if (breakdown != null || shownRemoteStats != null) {
+        // 小狐狸信息面板逐项开关：关掉的行不发布，全关时 lines 为空，
+        // 点小狐狸不展开空面板（回退跳会话）。
+        val foxInfoSettings = settingsViewModel?.floatingWindowSettings
+            ?.collectAsStateWithLifecycle()?.value ?: FloatingWindowSettings()
+        val shownRemoteStats = remoteStats.takeIf {
+            state.connection.isBuiltinRemoteSsh && foxInfoSettings.showRemoteStatsInfo
+        }
+        val breakdown = contextUsage?.breakdown?.takeIf {
+            it.total > 0 && foxInfoSettings.showContextInfo
+        }
+        val sshLineRes = if (state.connection.isBuiltinRemoteSsh && foxInfoSettings.showSshInfo) {
+            when (state.connection.connectionState) {
+                com.hulicode.feature.execution.domain.ConnectionState.CONNECTED ->
+                    R.string.fox_info_ssh_connected
+                com.hulicode.feature.execution.domain.ConnectionState.CONNECTING ->
+                    R.string.fox_info_ssh_connecting
+                com.hulicode.feature.execution.domain.ConnectionState.FAILED ->
+                    R.string.fox_info_ssh_failed
+                else -> R.string.fox_info_ssh_disconnected
+            }
+        } else null
+        if (breakdown != null || shownRemoteStats != null || sshLineRes != null) {
             val lines = buildList {
+                sshLineRes?.let { add(stringResource(it)) }
                 breakdown?.let { parts ->
                     fun share(count: Int) =
                         "${formatTokenCount(count.toLong())} (${(1000L * count / parts.total) / 10.0}%)"
@@ -153,6 +174,10 @@ internal fun ChatFloatingLayer(
             }
             androidx.compose.runtime.SideEffect { com.hulicode.feature.agent.presentation.notification.AgentFloatingWindowManager.sharedInfoLines = lines }
             EdgeInfoWidget(lines = lines)
+        } else {
+            androidx.compose.runtime.SideEffect {
+                com.hulicode.feature.agent.presentation.notification.AgentFloatingWindowManager.sharedInfoLines = emptyList()
+            }
         }
         val refreshDashboard: (String) -> Unit = { reason ->
             activeProvider?.let { provider ->

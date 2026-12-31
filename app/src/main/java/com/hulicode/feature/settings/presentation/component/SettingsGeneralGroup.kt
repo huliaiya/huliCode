@@ -139,7 +139,10 @@ internal fun SettingsGeneralGroupBody(
                     onToggleFloatingWindowOnlyBackground = { viewModel.setFloatingWindowOnlyInBackground(it) },
                     onToggleFloatingWindowEdgeDock = { viewModel.setFloatingWindowEdgeDock(it) },
                     onToggleFloatingWindowShowText = { viewModel.setFloatingWindowShowText(it) },
-                    onToggleFloatingWindowShowStatusDot = { viewModel.setFloatingWindowShowStatusDot(it) }
+                    onToggleFloatingWindowShowStatusDot = { viewModel.setFloatingWindowShowStatusDot(it) },
+                    onToggleFloatingWindowShowContextInfo = { viewModel.setFloatingWindowShowContextInfo(it) },
+                    onToggleFloatingWindowShowSshInfo = { viewModel.setFloatingWindowShowSshInfo(it) },
+                    onToggleFloatingWindowShowRemoteStatsInfo = { viewModel.setFloatingWindowShowRemoteStatsInfo(it) }
                 )
                 SettingsSection.BackgroundRun -> BackgroundRunSection(
                     keepaliveEnabled = keepaliveEnabled,

@@ -80,7 +80,10 @@ internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
                 floatingWindowOnlyInBackground = fw.onlyInBackground,
                 floatingWindowEdgeDock = fw.edgeDockEnabled,
                 floatingWindowShowText = fw.showText,
-                floatingWindowShowStatusDot = fw.showStatusDot
+                floatingWindowShowStatusDot = fw.showStatusDot,
+                floatingWindowShowContextInfo = fw.showContextInfo,
+                floatingWindowShowSshInfo = fw.showSshInfo,
+                floatingWindowShowRemoteStatsInfo = fw.showRemoteStatsInfo
             )
         }.getOrNull()
     } else null
@@ -375,6 +378,9 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
                 g.setFloatingWindowEdgeDock(extra.floatingWindowEdgeDock)
                 g.setFloatingWindowShowText(extra.floatingWindowShowText)
                 g.setFloatingWindowShowStatusDot(extra.floatingWindowShowStatusDot)
+                g.setFloatingWindowShowContextInfo(extra.floatingWindowShowContextInfo)
+                g.setFloatingWindowShowSshInfo(extra.floatingWindowShowSshInfo)
+                g.setFloatingWindowShowRemoteStatsInfo(extra.floatingWindowShowRemoteStatsInfo)
             }.onFailure { failures++ }
         }
     }

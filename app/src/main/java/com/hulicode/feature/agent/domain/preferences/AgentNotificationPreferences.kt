@@ -30,6 +30,12 @@ data class FloatingWindowSettings(
     val showText: Boolean = true,
     /** 是否显示状态点。 */
     val showStatusDot: Boolean = true,
+    /** 信息面板逐项开关（默认全开）：上下文构成。 */
+    val showContextInfo: Boolean = true,
+    /** 信息面板逐项开关：SSH 连接状态。 */
+    val showSshInfo: Boolean = true,
+    /** 信息面板逐项开关：远端负载/内存/CPU。 */
+    val showRemoteStatsInfo: Boolean = true,
     val positionX: Int = -1,
     val positionY: Int = -1
 ) {

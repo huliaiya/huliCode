@@ -168,7 +168,10 @@ data class ExtraGeneralSettingsDto(
     val floatingWindowOnlyInBackground: Boolean = true,
     val floatingWindowEdgeDock: Boolean = false,
     val floatingWindowShowText: Boolean = true,
-    val floatingWindowShowStatusDot: Boolean = true
+    val floatingWindowShowStatusDot: Boolean = true,
+    val floatingWindowShowContextInfo: Boolean = true,
+    val floatingWindowShowSshInfo: Boolean = true,
+    val floatingWindowShowRemoteStatsInfo: Boolean = true
 )
 
 @Serializable

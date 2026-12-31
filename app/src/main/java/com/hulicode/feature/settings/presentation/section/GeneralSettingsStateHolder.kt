@@ -565,6 +565,18 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch { generalSettingsRepository.setFloatingWindowShowStatusDot(show) }
     }
 
+    fun setFloatingWindowShowContextInfo(show: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowShowContextInfo(show) }
+    }
+
+    fun setFloatingWindowShowSshInfo(show: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowShowSshInfo(show) }
+    }
+
+    fun setFloatingWindowShowRemoteStatsInfo(show: Boolean) {
+        viewModelScope.launch { generalSettingsRepository.setFloatingWindowShowRemoteStatsInfo(show) }
+    }
+
     /** 运行中发送文字：排队等待下一轮或插入当前对话。 */
     fun setRunMessageDeliveryMode(mode: RunMessageDeliveryMode) {
         viewModelScope.launch {

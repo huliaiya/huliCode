@@ -195,6 +195,16 @@
     <string name="settings_floating_window_show_text_desc">显示状态与会话名；关闭后只显示小狐狸图标</string>
     <string name="settings_floating_window_show_status_dot">显示状态点</string>
     <string name="settings_floating_window_show_status_dot_desc">用彩色圆点区分思考、工具、审批、压缩、完成与异常</string>
+    <string name="settings_floating_window_show_context_info">信息面板 · 上下文构成</string>
+    <string name="settings_floating_window_show_context_info_desc">点小狐狸查看的面板中显示系统/技能/对话占比；关闭后不显示该行</string>
+    <string name="settings_floating_window_show_ssh_info">信息面板 · SSH 连接</string>
+    <string name="settings_floating_window_show_ssh_info_desc">点小狐狸查看的面板中显示 SSH 连接状态；关闭后不显示该行</string>
+    <string name="settings_floating_window_show_remote_stats_info">信息面板 · 远端负载</string>
+    <string name="settings_floating_window_show_remote_stats_info_desc">点小狐狸查看的面板中显示负载/内存/CPU；关闭后不显示该行</string>
+    <string name="fox_info_ssh_connected">SSH：已连接</string>
+    <string name="fox_info_ssh_connecting">SSH：连接中</string>
+    <string name="fox_info_ssh_disconnected">SSH：未连接</string>
+    <string name="fox_info_ssh_failed">SSH：连接失败</string>
     <string name="floating_window_running_count">%1$d 个对话运行中</string>
     <string name="super_island_awaiting_approval">等待审批</string>
     <string name="super_island_compacting">正在压缩上下文</string>

@@ -314,6 +314,9 @@ class SettingsViewModel @Inject constructor(
     fun setFloatingWindowEdgeDock(enabled: Boolean) = generalHolder.setFloatingWindowEdgeDock(enabled)
     fun setFloatingWindowShowText(show: Boolean) = generalHolder.setFloatingWindowShowText(show)
     fun setFloatingWindowShowStatusDot(show: Boolean) = generalHolder.setFloatingWindowShowStatusDot(show)
+    fun setFloatingWindowShowContextInfo(show: Boolean) = generalHolder.setFloatingWindowShowContextInfo(show)
+    fun setFloatingWindowShowSshInfo(show: Boolean) = generalHolder.setFloatingWindowShowSshInfo(show)
+    fun setFloatingWindowShowRemoteStatsInfo(show: Boolean) = generalHolder.setFloatingWindowShowRemoteStatsInfo(show)
     fun setRunMessageDeliveryMode(mode: com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode) =
         generalHolder.setRunMessageDeliveryMode(mode)
     fun setAutoExpandReasoning(enabled: Boolean) = generalHolder.setAutoExpandReasoning(enabled)
