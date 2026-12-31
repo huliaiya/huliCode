@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.hulicode.core.theme.Spacing
+import com.hulicode.core.ui.globalTopBarSurface
 import com.hulicode.feature.editor.domain.lsp.LspDocumentState
 import com.hulicode.feature.editor.domain.model.EditorShortcutAction
 import com.hulicode.feature.editor.domain.model.EditorShortcutBarConfig
