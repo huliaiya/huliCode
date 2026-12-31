@@ -80,7 +80,7 @@ Type keywords from the body in the sidebar search box and tap a result to jump t
 
 Sidebar sessions are grouped by Pinned, Today, Yesterday, Last 7 days, Last 30 days and earlier (by month); only Pinned and Today expand by default. Adjust the default expanded groups in [Preferences](/en/guide/general) under "Sidebar default expanded groups"; tapping a group title still expands/collapses temporarily.
 
-While the right-side project tools drawer is open, pressing Back closes the drawer first instead of leaving the conversation; leaving the chat page also closes it automatically, so it never stays overlaid on other pages.
+While either the left session drawer or the right-side project tools drawer is open, pressing Back closes the drawer first and stays in the conversation; press Back again to leave. Leaving the chat page also closes drawers automatically, so they never stay overlaid on the conversation list or other pages.
 
 ### Right-side Message Navigator
 
