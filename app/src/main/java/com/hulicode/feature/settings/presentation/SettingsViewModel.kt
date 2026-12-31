@@ -461,6 +461,7 @@ class SettingsViewModel @Inject constructor(
     val activeBackendId: StateFlow<String> get() = containerHolder.activeBackendId
     val pluginExecutionBackends: StateFlow<List<ExecutionBackend>> get() = containerHolder.pluginExecutionBackends
     val connectionState: StateFlow<ConnectionState> get() = containerHolder.connectionState
+    val sshConnectError: StateFlow<String?> get() = containerHolder.sshConnectError
     val instaBoxStatus get() = containerHolder.instaBoxStatus
 
     /** 当前激活本地容器是否已安装就绪（IO 线程调用，见 ContainerSettingsStateHolder）。 */

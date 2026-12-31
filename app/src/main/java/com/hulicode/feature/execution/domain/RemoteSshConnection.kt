@@ -291,6 +291,10 @@ class RemoteSshConnection @Inject constructor(
     /** 连接状态流，供 UI 显示指示器、工作区初始化等待连接就绪。 */
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    private val _lastConnectError = MutableStateFlow<String?>(null)
+    /** 最近一次建连失败原因，供首页 SSH 卡展示；连接成功后清空。 */
+    val lastConnectError: StateFlow<String?> = _lastConnectError.asStateFlow()
+
     /** InstaBox 沙盒保活/冷却状态，供界面提示「冷却至 HH:mm 自动唤醒」。 */
     val instaBoxStatus: StateFlow<InstaBoxKeepaliveStatus> get() = instaBoxKeepalive.status
 
@@ -402,6 +406,7 @@ class RemoteSshConnection @Inject constructor(
             // 已知冷却中绝不建连：网关可能接受认证却拒绝 exec，
             // 连上也只是假「已连接」。等监督协程到点唤醒再连。
             _connectionState.value = ConnectionState.FAILED
+            _lastConnectError.value = "InstaBox 沙盒冷却中，到点自动唤醒重连"
             throw java.io.IOException("InstaBox 沙盒冷却中，到点自动唤醒重连")
         }
         val reconnecting = this.config != null
@@ -474,6 +479,7 @@ class RemoteSshConnection @Inject constructor(
                 FileLogger.i(TAG, "SSH 已连接 ${config.host}:${config.port} as ${config.username}")
             }
             _connectionState.value = ConnectionState.CONNECTED
+            _lastConnectError.value = null
             lastVerifiedAliveMs = System.nanoTime() / 1_000_000
             _pendingHostKey.value = null
             dismissedHostKey = null
@@ -490,6 +496,8 @@ class RemoteSshConnection @Inject constructor(
         } catch (e: Exception) {
             inFlightConnectClient.set(null)
             _connectionState.value = ConnectionState.FAILED
+            _lastConnectError.value = e.message?.takeIf { it.isNotBlank() }
+                ?: e.javaClass.simpleName
             publishPendingHostKey()
             throw e
         }

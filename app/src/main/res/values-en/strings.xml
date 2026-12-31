@@ -690,6 +690,8 @@
     <string name="home_ssh_connecting">Connecting</string>
     <string name="home_ssh_failed">Connection failed</string>
     <string name="home_ssh_disconnected">Disconnected</string>
+    <string name="home_ssh_retry">Tap to retry connection</string>
+    <string name="home_ssh_error">Error: %1$s</string>
     <string name="home_stats_sampling">Sampling CPU / memory usage…</string>
     <string name="home_stats_unavailable">Usage data unavailable for now</string>
     <string name="home_container_memory">Mem %1$s (%2$d%%)</string>

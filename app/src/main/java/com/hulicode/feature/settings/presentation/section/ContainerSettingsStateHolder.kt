@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.execution.domain.ActiveRemoteConnectionResolver
 import com.hulicode.feature.execution.domain.ConnectionState
 import com.hulicode.feature.execution.domain.ContainerImageCatalog
 import com.hulicode.feature.execution.domain.ContainerImageEntry
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -61,6 +63,7 @@ class ContainerSettingsStateHolder @Inject constructor(
     private val executionBackendRegistry: ExecutionBackendRegistry,
     private val executionBackendSwitchCoordinator: ExecutionBackendSwitchCoordinator,
     private val remoteSshConnection: RemoteSshConnection,
+    private val activeRemoteConnectionResolver: ActiveRemoteConnectionResolver,
     private val remoteRepository: RemoteRepository,
     private val lspLocalRuntime: LspLocalRuntime,
     generalHolder: GeneralSettingsStateHolder
@@ -150,6 +153,9 @@ class ContainerSettingsStateHolder @Inject constructor(
 
     /** 远程 SSH 连接状态，供 UI 显示指示器。 */
     val connectionState: StateFlow<ConnectionState> = remoteSshConnection.connectionState
+
+    /** 最近一次 SSH 建连失败原因，首页卡展示。 */
+    val sshConnectError: StateFlow<String?> = remoteSshConnection.lastConnectError
     val instaBoxStatus get() = remoteSshConnection.instaBoxStatus
 
     /**
@@ -179,7 +185,20 @@ class ContainerSettingsStateHolder @Inject constructor(
         remoteSshConnection.clearHostKeyDismissal()
         viewModelScope.launch {
             try {
-                remoteSshConnection.tryReconnectIfDisconnected()
+                if (remoteSshConnection.config == null) {
+                    // 启动竞态/配置未就绪时手动重试也要重新解析已配置 SSH，
+                    // 不能因 config 为空直接返回、点重试毫无反应。
+                    val config = activeRemoteConnectionResolver.activeConfigFlow.first()
+                    if (config != null) {
+                        remoteSshConnection.connect(config)
+                    } else {
+                        FileLogger.w("SettingsViewModel", "手动重连 SSH：未解析到连接配置")
+                    }
+                } else if (!remoteSshConnection.isConnected()) {
+                    // 手动重试走 connect 清显式断开标记：tryReconnect 会被
+                    // 启动期 disconnect() 置的标记挡住、点了没反应。
+                    remoteSshConnection.connect(remoteSshConnection.config!!)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -118,6 +118,7 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
     val executionMode by settingsViewModel.executionMode.collectAsStateWithLifecycle()
     val activeBackend by settingsViewModel.activeBackend.collectAsStateWithLifecycle()
     val connectionState by settingsViewModel.connectionState.collectAsStateWithLifecycle()
+    val sshConnectError by settingsViewModel.sshConnectError.collectAsStateWithLifecycle()
     val profiles by settingsViewModel.profiles.collectAsStateWithLifecycle()
     val activeProfileId by settingsViewModel.activeProfileId.collectAsStateWithLifecycle()
     val isSsh = activeBackend.id == ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID ||
@@ -220,6 +221,23 @@ internal fun HomeEnvironmentCard(settingsViewModel: SettingsViewModel) {
                 ),
                 ok = connectionState == ConnectionState.CONNECTED
             )
+            if (connectionState == ConnectionState.FAILED ||
+                connectionState == ConnectionState.DISCONNECTED
+            ) {
+                // 失败/未连接可手动点击重试，不必等自动重连或进对话页。
+                sshConnectError?.takeIf { it.isNotBlank() }?.let { error ->
+                    DashboardLine(stringResource(R.string.home_ssh_error, error))
+                }
+                Text(
+                    stringResource(R.string.home_ssh_retry),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { settingsViewModel.reconnectSsh() }
+                        .padding(vertical = Spacing.xs)
+                )
+            }
             val stats = remoteStats
             if (connectionState == ConnectionState.CONNECTED && stats != null) {
                 StatsLines(stats)

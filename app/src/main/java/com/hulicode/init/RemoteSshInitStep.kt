@@ -39,6 +39,10 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
                 }.distinctUntilChanged(),
                 app.containerSettingsRepository.activeProfileIdFlow
             ) { config, isRemoteSsh, profileId -> Triple(config, isRemoteSsh, profileId) }
+                // 启动期 DataStore 多路重复发射同值时不要 collectLatest 取消
+                // 正在进行的建连：此前重复发射会把首次自动连接取消掉，
+                // 首页停在「未连接」且无人再触发。
+                .distinctUntilChanged()
                 .collectLatest { (config, isRemoteSsh, profileId) ->
                     if (!isRemoteSsh) {
                         cancelDocsSync()
@@ -73,6 +77,9 @@ class RemoteSshInitStep(private val appScope: CoroutineScope) : AppInitStep {
                         remoteIdentity
                     )
                     if (config == null) {
+                        // 已选远程 SSH 但解析不出连接配置（通道被删/未绑定）：
+                        // 明确记日志，首页卡会显示未连接可点重试/去配置。
+                        FileLogger.w(AIEditorApp.TAG, "远程 SSH 未解析到连接配置，跳过自动连接 profile=$profileId")
                         cancelDocsSync()
                         return@collectLatest
                     }
