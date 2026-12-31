@@ -239,7 +239,7 @@ fun FloatingSelectionBar(
                 .fillMaxWidth()
                 .padding(outerPadding)
                 .shadow(
-                    elevation = 6.dp,
+                    elevation = if (barStyle == FloatingTabBarStyle.DEFAULT) 6.dp else 1.dp,
                     shape = shape,
                     ambientColor = if (isLight) Color.Black.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.36f),
                     spotColor = if (isLight) Color.Black.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.50f)

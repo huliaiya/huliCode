@@ -1,7 +1,6 @@
 package com.hulicode.core.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -256,14 +255,14 @@ fun Modifier.liquidGlassSurface(
             },
             highlight = {
                 // 高光只做边缘反光，不再与描边/InnerShadow 三层叠成双框线。
-                val base = if (strongRefraction) 0.85f else if (imeAnimating) 0.40f else if (reducedWeak) 0.45f else 0.55f
+                val base = if (strongRefraction) 0.85f else if (imeAnimating) 0.22f else if (reducedWeak) 0.24f else 0.30f
                 Highlight.Default.copy(alpha = base * highlightAlphaScale)
             },
-            shadow = { Shadow(alpha = if (imeAnimating) 0.04f else if (strongRefraction) 0.28f else if (reducedWeak) 0.03f else 0.06f) },
+            shadow = { Shadow(alpha = if (imeAnimating) 0.02f else if (strongRefraction) 0.28f else if (reducedWeak) 0.015f else 0.03f) },
             innerShadow = {
                 InnerShadow(
                     radius = if (strongRefraction) 5.dp else 3.dp,
-                    alpha = (if (strongRefraction) 0.18f else if (reducedWeak) 0.05f else 0.07f) * highlightAlphaScale
+                    alpha = (if (strongRefraction) 0.18f else if (reducedWeak) 0.025f else 0.035f) * highlightAlphaScale
                 )
             },
             onDrawSurface = { drawRect(if (imeAnimating) tint.copy(alpha = (tint.alpha + 0.08f).coerceAtMost(0.6f)) else tint) }
@@ -290,7 +289,7 @@ fun Modifier.liquidGlassSurface(
                         // 长组/极低内存磨砂改吃卡片透明度滑块全程映射
                         // 0.40~0.72：此前 tint 公式实际只在 0.55~0.62 间动，
                         // 滑杆全程只变 0.067 且与短组真折射材质断层。
-                        (0.40f + 0.32f * ((com.hulicode.core.theme.LocalCardAlpha.current
+                        (0.30f + 0.30f * ((com.hulicode.core.theme.LocalCardAlpha.current
                             .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)) * alphaScale
                     } else if (frostedOverlay || !hasBackdrop && !strongRefraction) {
                         // 弹层内弱档卡面默认按磨砂口径：容器已全不透明兜底
@@ -305,7 +304,7 @@ fun Modifier.liquidGlassSurface(
                     }
                 )
             )
-            .border(0.75.dp, navBarGlassBorderBrush(light), shape)
+            // 不再叠描边：高光/内阴影已给边缘，再加 border 就是一圈圈线。
     }
 }
 

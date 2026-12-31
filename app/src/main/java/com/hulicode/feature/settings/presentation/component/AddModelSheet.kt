@@ -349,8 +349,10 @@ internal fun AddModelSheet(
                                 if (it) supportsReasoning = true
                             }
                         )
+                        // 档位行间不加分隔线：「最高（max）」上方那条横线
+                        // 就是这里逐行前置的 SettingsDivider，与卡片描边
+                        // 叠成杂线；靠行高与开关状态区分即可。
                         EDITABLE_REASONING_LEVELS.forEach { level ->
-                            SettingsDivider()
                             ReasoningLevelRow(
                                 title = level.reasoningLabel(),
                                 checked = level.apiValue in reasoningLevels,

@@ -439,8 +439,12 @@ class MainActivity : ComponentActivity() {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .layerBackdrop(glassBackdrop)
+                                // 底色在录入层之外先画：此前 background 排在
+                                // layerBackdrop 之后，底色+背景图只进录入层、
+                                // 页面间隙实际露出的是窗口白底，选图后整页
+                                // 纯白、拖不透明度无变化（rc.34 真机视频）。
                                 .background(pageBaseColor)
+                                .layerBackdrop(glassBackdrop)
                         ) {
                             BackgroundImageOverlay(
                                 path = appearance.settings.backgroundPath,
@@ -660,11 +664,15 @@ private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, blurDp: Flo
             bitmap = it,
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            alpha = imageAlpha.coerceIn(0f, 1f),
             modifier = Modifier
                 .fillMaxSize()
                 // 背景图模糊（个性化调节）；Compose blur 在 Android 12 以下自动无效果。
                 .then(if (blurDp > 0f) Modifier.blur(blurDp.dp) else Modifier)
-                .backgroundWithOverlayHoles(overlayState.bounds, imageAlpha.coerceIn(0f, 1f))
+                .then(
+                    if (overlayState.bounds.isEmpty()) Modifier
+                    else Modifier.backgroundWithOverlayHoles(overlayState.bounds, 1f)
+                )
         )
     }
 }

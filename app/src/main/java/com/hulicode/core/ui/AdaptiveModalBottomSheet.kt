@@ -213,11 +213,11 @@ fun AdaptiveModalBottomSheet(
                 // 弹窗圆角跟随卡片圆角设置（下限 16dp 保弹层辨识）。
                 shape = RoundedCornerShape(
                     if (miuiGlobal) 16.dp
-                    else maxOf(12f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
+                    else maxOf(16f, com.hulicode.core.theme.LocalCardCornerRadiusDp.current).dp
                 ),
                 color = effectiveContainerColor,
                 contentColor = effectiveContentColor,
-                tonalElevation = tonalElevation
+                tonalElevation = 0.dp
             ) {
                 CompositionLocalProvider(LocalGlassBackdrop provides null) {
                     Column(

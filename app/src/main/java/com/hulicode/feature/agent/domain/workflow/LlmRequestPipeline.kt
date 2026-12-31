@@ -343,6 +343,8 @@ class LlmRequestPipeline @Inject constructor(
             var invalidParamsRecoveriesUsed = 0
             // 本地请求体 16 MiB 守卫（request_too_large）瘦身重发级数，独立计数。
             var requestTooLargeRecoveriesUsed = 0
+            // 上下文超窗 400 内层逐级瘦身/压缩重发级数，独立计数。
+            var overflowRecoveriesUsed = 0
             var multimodalStripped = false
             var maxTokensCorrections = 0
             var maxTokensFieldSwitched = false
@@ -552,7 +554,7 @@ class LlmRequestPipeline @Inject constructor(
                     multimodalStripped, maxTokensCorrections,
                     maxTokensFieldSwitched, disableRepetitionPenalty,
                     retriesConsumed, invalidParamsRecoveriesUsed,
-                    requestTooLargeRecoveriesUsed,
+                    requestTooLargeRecoveriesUsed, overflowRecoveriesUsed,
                     gatewayRecoveriesUsed, compactedMessages, currentState,
                     currentBaselineUsage, currentBaselineEstimate, predictedInput
                 )
@@ -577,6 +579,7 @@ class LlmRequestPipeline @Inject constructor(
                     retriesConsumed = recoveryState.retriesConsumed
                     invalidParamsRecoveriesUsed = recoveryState.invalidParamsRecoveriesUsed
                     requestTooLargeRecoveriesUsed = recoveryState.requestTooLargeRecoveriesUsed
+                    overflowRecoveriesUsed = recoveryState.overflowRecoveriesUsed
                     gatewayRecoveriesUsed = recoveryState.gatewayRecoveriesUsed
                     compactedMessages = recoveryState.compactedMessages
                     currentState = recoveryState.currentState
@@ -871,7 +874,7 @@ class LlmRequestPipeline @Inject constructor(
             }
             // 已吐字后超限同样恢复：部分输出先落库并带进压缩后上下文
             // 续跑，此前直接报错整轮结束、用户只能手动重发再撞一次。
-            if (nextAction == null &&
+            if (nextAction == null && provider.maxNetworkRetries > 0 &&
                 overflowRecoveries < MAX_OVERFLOW_RECOVERIES && isContextOverflowError(error)
             ) {
                 overflowRecoveries++
@@ -1124,6 +1127,7 @@ class LlmRequestPipeline @Inject constructor(
         var retriesConsumed: Int,
         var invalidParamsRecoveriesUsed: Int,
         var requestTooLargeRecoveriesUsed: Int,
+        var overflowRecoveriesUsed: Int,
         var gatewayRecoveriesUsed: Int,
         var compactedMessages: List<AgentMessage>,
         var currentState: AgentSessionState,
@@ -1808,6 +1812,89 @@ class LlmRequestPipeline @Inject constructor(
                     "beforeBytes=${fitted.second}, afterBytes=$afterBytes, budgetBytes=$budgetBytes, " +
                     "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
             )
+            stream.onChunk(
+                AIStreamChunk.Retrying(
+                    state.retriesConsumed, userMaxRetries,
+                    RetryErrorInfo(RetryErrorKind.SERVER_ERROR, 400)
+                )
+            )
+            return
+        }
+        // 上下文超窗 400（如「Your input exceeds the context window of
+        // this model. Please adjust your input and try again.
+        // (type=invalid_request_error)」）：此前只靠外层 catch 压缩恢复，
+        // 压缩压不动（单条巨型工具输出/系统+工具本身吃满）时
+        // recovery.compacted=false 就直接把 400 抛给用户，不自动处理。
+        // 这里内层逐级瘦身兜底：裁工具输出 -> 激进裁剪 -> 临时压缩
+        // （压不动再全量最小包），每级复估、瘦身不足跳下一级不原样
+        // 重发。计入用户重试次数，填 0 不重发；已吐字不走内层重发
+        // （外层部分落库续跑口径不变）。上限先学习：文案明示数字按
+        // 数字学，没数字按本次预测 85% 推断，下一轮首发即封顶。
+        if (gatewayError !is CancellationException && isContextOverflowError(gatewayError)) {
+            val learnedLimit = ContextLimitLearning.observe(
+                provider.providerId, provider.baseUrl, provider.model, gatewayError
+            ) ?: ContextLimitLearning.observeInferred(
+                provider.providerId, provider.baseUrl, provider.model,
+                maxOf(attemptPredicted, state.predictedInput)
+            )
+            if (stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
+                state.retriesConsumed >= userMaxRetries ||
+                state.overflowRecoveriesUsed >= MAX_OVERFLOW_RECOVERIES
+            ) {
+                throw gatewayError
+            }
+            var beforeEstimate = attemptPredicted
+            while (true) {
+                state.overflowRecoveriesUsed++
+                state.attemptEffort = GatewayTimeoutRecovery.lowerEffort(state.attemptEffort)
+                when (state.overflowRecoveriesUsed) {
+                    1 -> state.attemptMessages = GatewayTimeoutRecovery.trimOldToolOutputs(
+                        state.attemptMessages, keepRecent = 3, maxChars = 1_000
+                    ).first
+                    2 -> state.attemptMessages =
+                        GatewayTimeoutRecovery.aggressiveTrim(state.attemptMessages).first
+                    else -> {
+                        val recovery = runCompactor.recoverFromOverflow(
+                            state.compactedMessages, context, compactionProvider(), provider,
+                            attemptPrompt, tools, state.predictedInput, roomSessionId,
+                            compactionEvent,
+                            contextLimitHint = GatewayTimeoutRecovery.overflowRecoveryHint(
+                                learnedLimit, state.overflowRecoveriesUsed,
+                                maxOf(attemptPredicted, state.predictedInput),
+                                maxOf(attemptPredicted, state.predictedInput)
+                            ),
+                            transient = true
+                        )
+                        state.attemptMessages = if (recovery.compacted) {
+                            recovery.messages
+                        } else {
+                            GatewayTimeoutRecovery.aggressiveTrim(
+                                state.attemptMessages, keepRecentMessages = 0
+                            ).first
+                        }
+                    }
+                }
+                refitRecoveryAttempt(state, attemptPrompt, tools, supportsVision)
+                val afterEstimate = ContextTokenEstimator.estimate(
+                    attemptPrompt, state.attemptMessages, tools
+                )
+                FileLogger.w(
+                    TAG,
+                    "上下文超窗400瘦身重试(${state.overflowRecoveriesUsed}/" +
+                        "$MAX_OVERFLOW_RECOVERIES): beforeEstimate=$beforeEstimate, " +
+                        "afterEstimate=$afterEstimate, learnedLimit=$learnedLimit, " +
+                        "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
+                )
+                // 瘦身不足两成且还有下一级：不发送本级包，跳下一级。
+                if (state.overflowRecoveriesUsed >= MAX_OVERFLOW_RECOVERIES ||
+                    afterEstimate < beforeEstimate * 0.8
+                ) {
+                    state.predictedInput = afterEstimate
+                    break
+                }
+                beforeEstimate = afterEstimate
+            }
+            state.retriesConsumed++
             stream.onChunk(
                 AIStreamChunk.Retrying(
                     state.retriesConsumed, userMaxRetries,

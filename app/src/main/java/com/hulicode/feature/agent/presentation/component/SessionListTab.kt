@@ -201,7 +201,7 @@ private fun SessionListContent(state: SessionListTabState) {
                     val previousPinned = index > 0 && extGroup.sessions[index - 1].isPinned
                     Column(modifier = Modifier.padding(start = Spacing.md)) {
                         // 置顶卡片有独立圆角背景，相邻置顶之间不再画分割线，并留出呼吸间距，避免视觉上粘叠。
-                        if (index > 0 && !(extSession.isPinned && previousPinned)) SettingsDivider()
+                        if (index > 0 && !extSession.isPinned && !previousPinned) SettingsDivider()
                         Box(modifier = Modifier.padding(vertical = if (extSession.isPinned) Spacing.xs else 0.dp)) {
                             val extState = state.agentStates[extSession.id]
                             val isExecuting = extSession.running ||
@@ -266,7 +266,7 @@ private fun SessionListContent(state: SessionListTabState) {
                     val previousPinned = index > 0 && group.sessions[index - 1].isPinned
                     Column(modifier = Modifier.padding(start = Spacing.md)) {
                         // 置顶卡片有独立圆角背景，相邻置顶之间不再画分割线，并留出呼吸间距，避免视觉上粘叠。
-                        if (index > 0 && !(session.isPinned && previousPinned)) SettingsDivider()
+                        if (index > 0 && !session.isPinned && !previousPinned) SettingsDivider()
                         val sessionState = state.agentStates[session.id]
                         val isExecuting = sessionState is AgentUIState.Loading || sessionState is AgentUIState.Streaming
                         val subSessions = state.subSessionsByParent[session.id].orEmpty()

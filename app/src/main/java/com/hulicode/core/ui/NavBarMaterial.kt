@@ -131,11 +131,8 @@ fun Modifier.navBarBorder(style: FloatingTabBarStyle, shape: Shape): Modifier {
         FloatingTabBarStyle.LIQUID_GLASS -> border(0.75.dp, navBarGlassBorderBrush(light), shape)
         // miuix 导航/分段容器无描边，靠明度差分层；描边会成一圈线。
         FloatingTabBarStyle.MIUI -> this
-        FloatingTabBarStyle.DEFAULT -> border(
-            0.5.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-            shape
-        )
+        // 默认档已有阴影分层，再加描边是双线。
+        FloatingTabBarStyle.DEFAULT -> this
     }
 }
 

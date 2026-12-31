@@ -75,7 +75,14 @@ private val CONTEXT_LIMIT_PATTERNS = listOf(
 
 internal fun isContextOverflowError(error: Throwable): Boolean {
     val text = errorTextChain(error)
-    return CONTEXT_OVERFLOW_PATTERNS.any { it in text }
+    if (CONTEXT_OVERFLOW_PATTERNS.any { it in text }) return true
+    // OpenAI 兼容网关形态：HTTP 400 + type=invalid_request_error +
+    // 「Your input exceeds the context window of this model. Please adjust
+    // your input and try again.」invalid_request_error 本身是普通参数错
+    // 的通用类型，必须与 context window + exceed/adjust your input 同现
+    // 才判超窗，普通 400 参数错误不误判、不无限重试。
+    return "invalid_request_error" in text && "context window" in text &&
+        ("exceed" in text || "adjust your input" in text)
 }
 
 internal fun contextLimitFromOverflowError(error: Throwable): Int? =
@@ -179,6 +186,24 @@ object ContextLimitLearning {
         if (error == null || !isContextOverflowError(error)) return null
         val limit = contextLimitFromOverflowError(error) ?: return null
         return observeLimit(providerId, baseUrl, model, limit)
+    }
+
+    /**
+     * 超限文案没明示上限数字时（如「input exceeds the context window of
+     * this model」）按本次预测输入推断：真实上限必小于实际输入，取预测
+     * 的 85% 作为保守上限跨轮学习，避免每轮按元数据大窗口再撞一次 400。
+     * 后续成功请求若超过该值，observeSuccess 会立即撤销误学。
+     */
+    fun observeInferred(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        predictedInputTokens: Int
+    ): Int? {
+        if (predictedInputTokens < MIN_LEARNABLE_LIMIT) return null
+        val inferred = (predictedInputTokens * 0.85).toInt()
+        if (inferred < MIN_LEARNABLE_LIMIT) return null
+        return observeLimit(providerId, baseUrl, model, inferred)
     }
 
     fun observeText(providerId: String, baseUrl: String, model: String, text: String?): Int? {

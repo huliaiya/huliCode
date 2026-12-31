@@ -188,14 +188,7 @@ private fun FloatingCapsuleBottomBar(
                         MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
                     )
                 )
-                // MIUI 无描边靠明度分层，与子导航一致。
-                .then(
-                    if (miui) Modifier else Modifier.border(
-                        width = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(50)
-                    )
-                )
+                // 无描边靠阴影+明度分层：shadow 与 border 同画是双线。
                 .padding(4.dp)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically

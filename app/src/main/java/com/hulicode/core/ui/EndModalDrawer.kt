@@ -315,7 +315,8 @@ fun EndModalDrawer(
                     ) {
                         // 直角轮廓用 0 圆角：RectangleShape 不是
                         // CornerBasedShape，传给 Kyant lens 会崩（同左抽屉）。
-                        Modifier.liquidGlassSurface(
+                        // 同左抽屉：近不透明磨砂垫底，整高采样失效不透字。
+                        Modifier.background(drawerContainerColor()).liquidGlassSurface(
                             RoundedCornerShape(0.dp),
                             // 与左抽屉同一低 tint：采样面不透明已盖住
                             // 下层文字，高 tint 只会把背景洗成大白。

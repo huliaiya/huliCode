@@ -259,7 +259,11 @@ fun ChatDrawerContent(
                     // 洗成整块大白、看不出液态玻璃（真机反馈）；降到与
                     // 全局卡片同一量级，背景透出、边缘折射。无 Backdrop
                     // 时 liquidGlassSurface 兜底仍近不透明，不透字。
-                    Modifier.liquidGlassSurface(
+                    // 近不透明磨砂垫底 + 折射面单层合成：整高 drawBackdrop
+                    // 采样失效时此前整面透明、下层正文透字重叠（rc.34
+                    // 真机）；垫 drawerContainerColor 0.92 后采样失效也
+                    // 只剩磨砂面，采样正常时壁纸仍从折射面透出。
+                    Modifier.background(drawerContainerColor()).liquidGlassSurface(
                         RoundedCornerShape(0.dp),
                         tintAlpha = 0.14f + 0.12f * com.hulicode.core.theme.LocalCardAlpha.current,
                         allowTallRefraction = true,

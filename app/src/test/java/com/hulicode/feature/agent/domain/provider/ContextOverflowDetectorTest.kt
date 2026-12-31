@@ -83,6 +83,41 @@ class ContextOverflowDetectorTest {
     }
 
     @Test
+    fun invalidRequestErrorContextWindow_isOverflowAndLearnsInferredLimit() {
+        val error = IllegalStateException(
+            "HTTP 400: Your input exceeds the context window of this model. " +
+                "Please adjust your input and try again. " +
+                "(type=invalid_request_error) · HTTP 400 Bad Request"
+        )
+        assertTrue(isContextOverflowError(error))
+        // 文案没明示上限数字：按预测输入 85% 推断学习。
+        assertNull(contextLimitFromOverflowError(error))
+        ContextLimitLearning.clear()
+        try {
+            assertEquals(
+                170_000,
+                ContextLimitLearning.observeInferred(
+                    "p1", "https://example.com/v1", "m", 200_000
+                )
+            )
+            assertEquals(
+                170_000,
+                ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "m")
+            )
+        } finally {
+            ContextLimitLearning.clear()
+        }
+        // 普通 invalid_request_error 参数错不误判超窗。
+        assertFalse(
+            isContextOverflowError(
+                IllegalStateException(
+                    "HTTP 400: Invalid parameter: temperature (type=invalid_request_error)"
+                )
+            )
+        )
+    }
+
+    @Test
     fun contextLimitParsing_supportsCommaAndComparisonWording() {
         assertEquals(
             128_000,
