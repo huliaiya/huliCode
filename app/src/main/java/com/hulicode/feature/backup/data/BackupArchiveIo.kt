@@ -137,9 +137,62 @@ internal class TarSource(
 }
 
 /**
+ * tar 条目名规范化（重复判定用）：去掉空段与 `.` 段、词法解析 `..`，
+ * 使 `a/b`、`a//b`、`./a/b`、`a/x/../b` 归一为同一键，防用等价路径
+ * 绕过重复检测后在还原时互相覆盖。`..` 逃出根时保留 `..` 段，
+ * 与正常条目永不相等（还原侧另行拒绝穿越）。
+ */
+internal fun normalizeTarEntryName(name: String): String {
+    val parts = ArrayDeque<String>()
+    for (segment in name.split('/')) {
+        when (segment) {
+            "", "." -> Unit
+            ".." -> if (parts.isNotEmpty() && parts.last() != "..") {
+                parts.removeLast()
+            } else {
+                parts.addLast(segment)
+            }
+            else -> parts.addLast(segment)
+        }
+    }
+    return parts.joinToString("/")
+}
+
+/**
+ * 重复 tar 条目追踪：同一规范化路径出现第二个普通文件条目即拒绝
+ * （预览/扫描看到一份、还原后写覆盖先写是混淆攻击面，MERGE 下
+ * 第二份还可能绕过「已有不覆盖」语义）。目录条目允许重复
+ * （导出侧可能重复写目录），但文件与目录同路径冲突同样拒绝。
+ */
+internal class TarDuplicateTracker {
+    private val fileNames = mutableSetOf<String>()
+    private val dirNames = mutableSetOf<String>()
+
+    /** 登记一条条目；重复/冲突抛 [BackupCorruptedException]。 */
+    fun check(name: String, isDirectory: Boolean) {
+        val key = normalizeTarEntryName(name)
+        if (key.isEmpty()) {
+            if (!isDirectory) throw BackupCorruptedException()
+            return
+        }
+        if (isDirectory) {
+            if (key in fileNames) throw BackupCorruptedException()
+            dirNames += key
+        } else {
+            if (key in fileNames || key in dirNames) throw BackupCorruptedException()
+            fileNames += key
+        }
+    }
+}
+
+/** 单个 tar 文件条目的还原结果：MERGE 跳过既有文件不算成功也不算失败。 */
+internal enum class TarEntryRestoreOutcome { RESTORED, SKIPPED, FAILED }
+
+/**
  * 第一遍扫描 tar 清单：统计条目数/总量（超限拒绝）、工作区与插件区段实际内容、
  * 聊天 jsonl 是否存在；[onMetadata] 收到 metadata/snapshot 原始字节供解析。
  * 不写任何数据。条目内容除 metadata 外只计数不保留。
+ * 重复普通文件条目在此拒绝，保证预览与还原看到的是同一份内容。
  */
 internal fun scanTarEntries(
     tar: TarArchiveInputStream,
@@ -163,6 +216,7 @@ internal fun scanTarEntries(
     val lineCounts = mutableMapOf<String, Int>()
     val jsonlBudget = JsonlRowBudget()
     var metadataSeen = false
+    val duplicates = TarDuplicateTracker()
     var entry = tar.nextEntry
     while (entry != null) {
         entryCount++
@@ -172,6 +226,7 @@ internal fun scanTarEntries(
             entry.isBlockDevice || entry.isFIFO
         ) throw BackupCorruptedException()
         if (entry.size < 0) throw BackupCorruptedException()
+        duplicates.check(entry.name, entry.isDirectory)
         val size = entry.size
         totalBytes += size
         BackupSecurity.checkTarBudget(entryCount, totalBytes)

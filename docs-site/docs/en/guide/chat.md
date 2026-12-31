@@ -132,3 +132,5 @@ In newer versions, each new local session gets its own repository directory unde
 - Entry: tap Chat in the bottom bar first; the sidebar opens inside the chat page.
 
 - When the retained tail is slimmed, compaction commits by marking only the head originals while the retained tail stays intact, instead of re-summarizing every turn; with no new material or a local fallback it stays in memory and originals are not marked away. 504 recovery summarizes the unslimmed history, and the inserted-message fast-path size anchor is also computed from the unslimmed history, so it never skips compaction and resends the full body into another 504; switching workspaces restores the previous session.
+
+Tap the fox floating window to expand context breakdown and remote load; the info panel auto-collapses in background while the fox follows its own settings. Overflow-400 recovery and outer compaction retries share one retry budget (0 disables auto-resend); learned context limits expire and are revoked on successful over-limit calls.

@@ -22,10 +22,15 @@ import java.io.File
  * 保住它不被 74 再清一次。旧登录 id（huli-gateway）与多 Key 覆盖
  * 地址指向旧网关的行是存量账号令牌清理对象，不抢救。
  *
- * fail-closed：快照失败或库版本读不出（=0）时绝不放行迁移——无快照
- * 跑 73/74 等于眼睁睁清掉付费 Key。调用方必须看 [SnapshotResult]，
- * [shouldBlockMigration] 为真时阻断打开（原库未动），下次启动重试
- * 快照；宁可暂时进不去，也不无快照清 Key。
+ * fail-closed：快照失败或库版本读不出（=0）时绝不直接放行迁移——
+ * 无快照跑 73/74 等于眼睁睁清掉付费 Key。调用方必须看
+ * [SnapshotResult] 并按 [decide] 处理。但 fail-closed 不能变成永久
+ * 卡死：库已确定性损坏（malformed/表缺失等）时迁移本就跑不了，
+ * 隔离原库（改名保留）后空库重建，数据在隔离文件与升级前备份里；
+ * 其他失败（锁/磁盘/未知）先阻断重试，连续失败达
+ * [MAX_SNAPSHOT_ATTEMPTS] 次后降级——升级前备份完整时跳过救援
+ * 继续迁移（付费 Key 仍在备份文件里可人工找回），备份不完整时
+ * 同样隔离保留原库重建。任何路径都不删原库、不无备份清 Key。
  */
 object PaidProviderRescue {
 
@@ -34,19 +39,135 @@ object PaidProviderRescue {
 
     enum class SnapshotOutcome { NOT_NEEDED, SNAPSHOT_OK, FAILED }
 
+    /** 快照失败分类：确定性损坏与可重试的其他失败走不同降级路径。 */
+    enum class FailureKind { NONE, CORRUPT, OTHER }
+
     data class SnapshotResult(
         val outcome: SnapshotOutcome,
         val paidRows: Int = 0,
-        val edgeRows: Int = 0
+        val edgeRows: Int = 0,
+        val failureKind: FailureKind = FailureKind.NONE
     )
 
+    /** 调用方对快照结果的处置。 */
+    enum class Decision {
+        /** 正常打开（快照成功/不需要/已越过误清窗口）。 */
+        PROCEED,
+
+        /** 阻断本次打开、原库未动，下次启动重试快照。 */
+        BLOCK_RETRY,
+
+        /** 库已损坏或降级无备份：隔离原库保留后空库重建，不跑迁移。 */
+        QUARANTINE_REBUILD,
+
+        /** 重试达上限且升级前备份完整：跳过救援继续迁移，Key 在备份里。 */
+        SKIP_RESCUE_DEGRADED
+    }
+
+    /** 非损坏类快照失败的阻断重试上限，达上限后降级不再永久卡死。 */
+    const val MAX_SNAPSHOT_ATTEMPTS = 5
+
     /**
-     * 是否必须阻断迁移：版本不超过 73（73/74 尚未全部执行）或版本
-     * 未知（<=0，读不出就不能假设已越过误清窗口）且快照失败时阻断。
-     * 已在 74+ 的设备误清已发生、快照与否都救不回，不阻断正常打开。
+     * 快照结果处置：版本不超过 73（73/74 尚未全部执行）或版本未知
+     * （<=0，读不出就不能假设已越过误清窗口）且快照失败时才需要
+     * 处置；已在 74+ 的设备误清已发生、快照与否都救不回，正常打开。
+     * [failedAttempts] 为含本次在内的连续失败次数（持久化计数），
+     * [preUpgradeBackupComplete] 为升级前备份是否完整落盘。
      */
-    fun shouldBlockMigration(currentVersion: Int, result: SnapshotResult): Boolean =
-        result.outcome == SnapshotOutcome.FAILED && currentVersion <= 73
+    fun decide(
+        currentVersion: Int,
+        result: SnapshotResult,
+        failedAttempts: Int = 0,
+        preUpgradeBackupComplete: Boolean = false
+    ): Decision {
+        if (result.outcome != SnapshotOutcome.FAILED || currentVersion >= 74) {
+            return Decision.PROCEED
+        }
+        // 确定性损坏：迁移 UPDATE 同样会撞上损坏，跑迁移只会失败；
+        // 隔离保留原库重建，绝不让损坏库每启动都卡在救援阻断上。
+        if (result.failureKind == FailureKind.CORRUPT) {
+            return Decision.QUARANTINE_REBUILD
+        }
+        if (failedAttempts >= MAX_SNAPSHOT_ATTEMPTS) {
+            return if (preUpgradeBackupComplete) {
+                Decision.SKIP_RESCUE_DEGRADED
+            } else {
+                Decision.QUARANTINE_REBUILD
+            }
+        }
+        return Decision.BLOCK_RETRY
+    }
+
+    /** 是否阻断本次打开等待重试（[decide] 的 BLOCK_RETRY 分支）。 */
+    fun shouldBlockMigration(
+        currentVersion: Int,
+        result: SnapshotResult,
+        failedAttempts: Int = 0,
+        preUpgradeBackupComplete: Boolean = false
+    ): Boolean = decide(
+        currentVersion, result, failedAttempts, preUpgradeBackupComplete
+    ) == Decision.BLOCK_RETRY
+
+    /**
+     * 按异常链分类快照失败：malformed/不是数据库/表列缺失/完整性
+     * 失败等确定性损坏归 [FailureKind.CORRUPT]；锁、磁盘满、IO、
+     * 行数不一致等归 [FailureKind.OTHER] 先重试。
+     */
+    fun classifyFailure(t: Throwable): FailureKind {
+        var current: Throwable? = t
+        var depth = 0
+        while (current != null && depth < 6) {
+            val name = current.javaClass.name
+            val message = current.message?.lowercase().orEmpty()
+            if (name.contains("SQLiteDatabaseCorruptException") ||
+                CORRUPT_MESSAGES.any { message.contains(it) }
+            ) {
+                return FailureKind.CORRUPT
+            }
+            current = current.cause
+            depth++
+        }
+        return FailureKind.OTHER
+    }
+
+    private val CORRUPT_MESSAGES = listOf(
+        "database disk image is malformed", "file is not a database",
+        "file is encrypted or is not a database", "no such table",
+        "no such column", "has no column", "integrity check failed",
+        "database is corrupted", "corrupt database",
+        "ai_providers 表或 id 列缺失"
+    )
+
+    private fun attemptsFile(dbFile: File): File =
+        File(dbFile.parentFile, dbFile.name + ".rescue-attempts")
+
+    /**
+     * 记录一次快照失败并返回含本次的连续失败次数（跨启动持久化，
+     * 按库版本计：版本变化或成功后清零）。计数文件写不进去时仍
+     * 返回本次计数，阻断路径不因此放行。
+     */
+    fun recordFailedAttempt(dbFile: File, currentVersion: Int): Int {
+        val file = attemptsFile(dbFile)
+        val prior = runCatching {
+            val parts = file.readText().trim().split(":")
+            if (parts.getOrNull(1)?.toIntOrNull() == currentVersion) {
+                parts.getOrNull(0)?.toIntOrNull() ?: 0
+            } else {
+                0
+            }
+        }.getOrDefault(0)
+        val count = prior + 1
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText("$count:$currentVersion")
+        }
+        return count
+    }
+
+    /** 快照成功/不需要/已降级处置后清除失败计数。 */
+    fun clearFailedAttempts(dbFile: File) {
+        runCatching { attemptsFile(dbFile).delete() }
+    }
 
     /** 快照列：73/74 第二条 UPDATE 会清掉或改写的付费行字段。 */
     private val textColumns = listOf(
@@ -65,9 +186,11 @@ object PaidProviderRescue {
 
     /**
      * 在 Room 触发迁移前调用。版本已知且已越过 73（>=74）时不需要
-     * 快照；版本 <=73 或未知（<=0）时必须快照成功才可放行迁移，
-     * 失败返回 [SnapshotOutcome.FAILED] 由调用方阻断打开、下次启动
-     * 重试，绝不无快照清付费 Key。
+     * 快照；版本 <=73 或未知（<=0）时先快照，失败返回
+     * [SnapshotOutcome.FAILED] 并带 [FailureKind]，调用方按 [decide]
+     * 阻断重试/隔离重建/降级跳过，绝不无备份无快照清付费 Key，
+     * 也不因救援失败永久卡死启动。版本未知时以库内实际
+     * user_version 为准：实际已 >=74 的库不写救援表、不阻断。
      */
     fun snapshotBeforeFrozenCleanup(dbFile: File, currentVersion: Int): SnapshotResult {
         if (currentVersion >= 74) return SnapshotResult(SnapshotOutcome.NOT_NEEDED)
@@ -75,15 +198,23 @@ object PaidProviderRescue {
             // 版本已知却没有库文件是状态不一致，按失败阻断；版本未知且
             // 无文件是全新安装，没有存量 Key 可清，放行建库。
             return if (currentVersion in 1..73) {
-                SnapshotResult(SnapshotOutcome.FAILED)
+                SnapshotResult(SnapshotOutcome.FAILED, failureKind = FailureKind.OTHER)
             } else {
                 SnapshotResult(SnapshotOutcome.NOT_NEEDED)
             }
         }
+        var failureKind = FailureKind.OTHER
         return runCatching {
             SQLiteDatabase.openDatabase(
                 dbFile.path, null, SQLiteDatabase.OPEN_READWRITE
             ).use { db ->
+                // 版本未知（调用方只读打开失败读成 0）时以库内实际
+                // 版本为准：实际已越过误清窗口的库不需要快照，
+                // 更不能因救援表写入失败阻断一个新版库的正常打开。
+                val actualVersion = runCatching { db.version }.getOrDefault(0)
+                if (actualVersion >= 74) {
+                    return@use SnapshotResult(SnapshotOutcome.NOT_NEEDED)
+                }
                 val columns = mutableSetOf<String>()
                 db.rawQuery("PRAGMA table_info(`ai_providers`)", null).use { cursor ->
                     while (cursor.moveToNext()) columns += cursor.getString(1)
@@ -161,7 +292,28 @@ object PaidProviderRescue {
                 try {
                     val paidExpected = countWhere(paidWhere)
                     val edgeExpected = countWhere(edgeWhere)
-                    db.execSQL(
+                    // 救援表是本机制的暂存表：上次崩溃/旧版残留的同名表
+                    // 若列结构不符，CREATE IF NOT EXISTS 会留着坏表让
+                    // 后续 INSERT 每启动都失败、永久阻断。结构不符直接
+                    // 丢弃重建（表内只是上次未完成的快照副本，原行还在
+                    // ai_providers 里，本次重新快照）。
+                    fun ensureRescueTable(
+                        name: String,
+                        expectedColumns: List<String>,
+                        createSql: String
+                    ) {
+                        val existing = mutableListOf<String>()
+                        db.rawQuery("PRAGMA table_info(`$name`)", null).use { cursor ->
+                            while (cursor.moveToNext()) existing += cursor.getString(1)
+                        }
+                        if (existing.isNotEmpty() && existing != expectedColumns) {
+                            db.execSQL("DROP TABLE IF EXISTS `$name`")
+                        }
+                        db.execSQL(createSql)
+                    }
+                    ensureRescueTable(
+                        RESCUE_TABLE,
+                        listOf("id") + textColumns + intColumns,
                         "CREATE TABLE IF NOT EXISTS `$RESCUE_TABLE` (" +
                             "`id` TEXT PRIMARY KEY, " +
                             textColumns.joinToString(", ") { "`$it` TEXT NOT NULL DEFAULT ''" } +
@@ -169,7 +321,10 @@ object PaidProviderRescue {
                             intColumns.joinToString(", ") { "`$it` INTEGER NOT NULL DEFAULT 0" } +
                             ")"
                     )
-                    db.execSQL(
+                    ensureRescueTable(
+                        EDGE_RESCUE_TABLE,
+                        listOf("id") + edgeTextColumns + edgeIntColumns +
+                            listOf("vendor_profile_id"),
                         "CREATE TABLE IF NOT EXISTS `$EDGE_RESCUE_TABLE` (" +
                             "`id` TEXT PRIMARY KEY, " +
                             edgeTextColumns.joinToString(", ") { "`$it` TEXT NOT NULL DEFAULT ''" } +
@@ -221,7 +376,13 @@ object PaidProviderRescue {
                 )
             }
         }.onFailure {
-            FileLogger.w("PaidProviderRescue", "付费供应商快照失败，阻断迁移下次启动重试", it)
-        }.getOrDefault(SnapshotResult(SnapshotOutcome.FAILED))
+            failureKind = classifyFailure(it)
+            FileLogger.w(
+                "PaidProviderRescue",
+                "付费供应商快照失败（$failureKind），按 decide 处置", it
+            )
+        }.getOrDefault(
+            SnapshotResult(SnapshotOutcome.FAILED, failureKind = failureKind)
+        )
     }
 }

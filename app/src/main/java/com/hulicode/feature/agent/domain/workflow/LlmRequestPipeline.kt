@@ -138,6 +138,19 @@ internal fun isHistoryStructureError(error: Throwable): Boolean {
             text.contains("function") || text.contains("reasoning") || text.contains("block"))
 }
 
+
+/**
+ * 用户重试预算共享判定：内层超窗瘦身、参数纠正、provider 原样重试
+ * 与外层压缩后 InitRequest 重发共用同一份 [consumed] 计数，
+ * 总重发次数不超过用户设置。填 0 永不自动重发。
+ */
+internal fun sharedRetryBudgetAllows(consumed: Int, userMaxRetries: Int): Boolean =
+    userMaxRetries > 0 && consumed.coerceAtLeast(0) < userMaxRetries
+
+/** 消费一次共享预算；预算不足返回 null（调用方不得重发）。 */
+internal fun consumeSharedRetryBudget(consumed: Int, userMaxRetries: Int): Int? =
+    if (sharedRetryBudgetAllows(consumed, userMaxRetries)) consumed.coerceAtLeast(0) + 1 else null
+
 /**
  * 单次模型请求的流水线：请求前压缩与输入预算判定、派发请求级 hook、流式调用与用量结算、
  * 签名失效 / 上下文超限的恢复重发、失败时的部分输出落库，以及调用统计记录与模型直出图片落盘。
@@ -182,6 +195,9 @@ class LlmRequestPipeline @Inject constructor(
         overflowRecoveryCount: Int,
         hook: RunHookContext,
         snapshotRecoveryTried: Boolean = false,
+        // 上一轮 InitRequest 重发带入的已消耗用户重试次数：内层瘦身与
+        // 外层压缩重发共用预算，重入不重置（见 LlmCallResult.retriesConsumed）。
+        retriesAlreadyConsumed: Int = 0,
         // 插话重发快速通道：上一请求刚以同一提示词/工具/历史前缀发送过，
         // 工作流给出锚点预测量+新增尾部增量。>0 且未超预算时跳过固定开销
         // 估算、请求前压缩检查与首发预压缩——这些在上一请求已判定过，
@@ -194,7 +210,7 @@ class LlmRequestPipeline @Inject constructor(
             state, context, tools, provider, systemPrompt, modelMetadata,
             baselineEstimate, baselineUsage, compactionFailureCount,
             overflowRecoveryCount, hook, snapshotRecoveryTried,
-            knownPredictedInput, sendEvent
+            retriesAlreadyConsumed, knownPredictedInput, sendEvent
         )) {
             is PrepareOutcome.Early -> return outcome.result
             is PrepareOutcome.Ready -> outcome.prep
@@ -279,6 +295,13 @@ class LlmRequestPipeline @Inject constructor(
         // 插话锚点预测必须按未瘦身历史复估，不能用瘦身副本的体量——
         // 否则插话快速通道跳过压缩、实际重发全量再撞 504。
         var slimmedAttempt = false
+        // 用户设置的重试总次数（不含首次请求）：填 1000 就是 1000、
+        // 填 0 不自动重发。内层超窗瘦身/参数纠正/provider 原样重试
+        // 与外层压缩 InitRequest 重发共用这一份预算（retriesConsumed
+        // 跨重入带入不重置），此前外层只看 >0 且重入清零，内+外
+        // 叠加可远超用户设置。504 网关瘦身重发不计入（级数单独预留）。
+        val userMaxRetries = provider.maxNetworkRetries.coerceAtLeast(0)
+        var retriesConsumed = retriesAlreadyConsumed.coerceAtLeast(0)
 
         try {
             val supportsVision = modelResolver.supportsVision(context)
@@ -353,13 +376,6 @@ class LlmRequestPipeline @Inject constructor(
             var disableRepetitionPenalty = PenaltyLearning.shouldDisable(
                 provider.providerId, provider.baseUrl, provider.model
             )
-            // 用户设置的重试总次数（不含首次请求）：管普通/原样重试，填 1000
-            // 就是 1000、填 0 不自动重发。网关瘦身重发不计入此次数（见下方
-            // 504 恢复）：默认 6 次曾被原样重发+瘦身吃光，轮到压缩零余量。
-            val userMaxRetries = provider.maxNetworkRetries.coerceAtLeast(0)
-            // 本轮已消耗的用户重试次数：重试层原样重试 + 参数纠正重发，
-            // 不含网关瘦身重发（瘦身级数单独预留、由 gatewayRecoveriesUsed 限次）。
-            var retriesConsumed = 0
             // 本轮已消耗的已吐字断流重发次数：限次按整轮计数，纠正/瘦身进入
             // 新阶段时不清零（此前每阶段各拿一份限次，重复生成重复计费）。
             var postContentResendsUsed = 0
@@ -528,7 +544,7 @@ class LlmRequestPipeline @Inject constructor(
                     hook, responseMessageId, currentState,
                     currentBaselineEstimate, currentBaselineUsage,
                     compactionFailures, overflowRecoveries,
-                    snapshotRecoveryTriedState, predictedInput, sendEvent
+                    snapshotRecoveryTriedState, predictedInput, retriesConsumed, sendEvent
                 )) {
                     is LoopInterruptOutcome.Retry -> {
                         autoRetriesUsed = outcome.autoRetriesUsed
@@ -615,7 +631,11 @@ class LlmRequestPipeline @Inject constructor(
 
             var contextExceededUnrecovered = false
             if (aiResponse.stopReason == "model_context_window_exceeded") {
-              if (overflowRecoveries < MAX_OVERFLOW_RECOVERIES) {
+              // 外层压缩重发与内层瘦身共用用户预算：填 0 或预算已被
+              // 内层吃光时不重发（此前此处连 >0 都不查，填 0 也重发）。
+              if (overflowRecoveries < MAX_OVERFLOW_RECOVERIES &&
+                sharedRetryBudgetAllows(retriesConsumed, userMaxRetries)
+              ) {
                 overflowRecoveries++
                 val knownLimit = ContextLimitLearning.observeText(
                     provider.providerId, provider.baseUrl, provider.model, aiResponse.stopDetail
@@ -636,6 +656,8 @@ class LlmRequestPipeline @Inject constructor(
                     )
                 )
                 if (recovery.compacted) {
+                    retriesConsumed = consumeSharedRetryBudget(retriesConsumed, userMaxRetries)
+                        ?: retriesConsumed
                     currentState = currentState.copy(messages = recovery.messages)
                     currentBaselineUsage = 0
                     currentBaselineEstimate = 0
@@ -848,9 +870,13 @@ class LlmRequestPipeline @Inject constructor(
             callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
             val noPartialOutput = stream.text.isEmpty() && stream.reasoning.isEmpty()
             // 签名校验失败：按官方恢复步骤清掉报错位置及其后的 thinking 快照、落库，再重发一次。
-            if (!snapshotRecoveryTriedState && error is ThinkingSignatureInvalidException && noPartialOutput) {
+            if (!snapshotRecoveryTriedState && error is ThinkingSignatureInvalidException && noPartialOutput &&
+                sharedRetryBudgetAllows(retriesConsumed, userMaxRetries)
+            ) {
                 val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, error.fromMessageId)
                 if (changedIds.isNotEmpty()) {
+                    retriesConsumed = consumeSharedRetryBudget(retriesConsumed, userMaxRetries)
+                        ?: retriesConsumed
                     snapshotRecoveryTriedState = true
                     currentState = currentState.copy(messages = stripped)
                     // 只清 Room 会话的快照：外部会话 id 与 Room 共用
@@ -873,8 +899,12 @@ class LlmRequestPipeline @Inject constructor(
                 learnedContextLimit
             }
             // 已吐字后超限同样恢复：部分输出先落库并带进压缩后上下文
-            // 续跑，此前直接报错整轮结束、用户只能手动重发再撞一次。
-            if (nextAction == null && provider.maxNetworkRetries > 0 &&
+            // 续跑（不是原样重发已吐内容），此前直接报错整轮结束、
+            // 用户只能手动重发再撞一次。内层已吐字不瘦身重发的口径
+            // 不变。预算与内层共用：此前只查 maxNetworkRetries > 0，
+            // 内层瘦身已吃光预算后外层仍压缩重发、重入再清零叠加超发。
+            if (nextAction == null &&
+                sharedRetryBudgetAllows(retriesConsumed, userMaxRetries) &&
                 overflowRecoveries < MAX_OVERFLOW_RECOVERIES && isContextOverflowError(error)
             ) {
                 overflowRecoveries++
@@ -932,6 +962,8 @@ class LlmRequestPipeline @Inject constructor(
                     } else {
                         recovery.messages
                     }
+                    retriesConsumed = consumeSharedRetryBudget(retriesConsumed, userMaxRetries)
+                        ?: retriesConsumed
                     currentState = currentState.copy(messages = resumed)
                     currentBaselineUsage = 0
                     currentBaselineEstimate = 0
@@ -943,10 +975,13 @@ class LlmRequestPipeline @Inject constructor(
             // 普通 400 直接报错，避免误清历史。
             if (nextAction == null && !snapshotRecoveryTriedState && noPartialOutput &&
                 error !is ThinkingSignatureInvalidException &&
+                sharedRetryBudgetAllows(retriesConsumed, userMaxRetries) &&
                 isHistoryStructureError(error)
             ) {
                 val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, null)
                 if (changedIds.isNotEmpty()) {
+                    retriesConsumed = consumeSharedRetryBudget(retriesConsumed, userMaxRetries)
+                        ?: retriesConsumed
                     snapshotRecoveryTriedState = true
                     currentState = currentState.copy(messages = stripped)
                     // 只清 Room 会话的快照：外部会话 id 与 Room 共用
@@ -1051,7 +1086,8 @@ class LlmRequestPipeline @Inject constructor(
             hookToolCalls,
             checkNotNull(nextAction),
             snapshotRecoveryTried = snapshotRecoveryTriedState,
-            predictedInputTokens = anchorPredicted
+            predictedInputTokens = anchorPredicted,
+            retriesConsumed = retriesConsumed
         )
     }
 
@@ -1151,6 +1187,7 @@ class LlmRequestPipeline @Inject constructor(
         overflowRecoveryCount: Int,
         hook: RunHookContext,
         snapshotRecoveryTried: Boolean,
+        retriesAlreadyConsumed: Int,
         knownPredictedInput: Int,
         sendEvent: suspend (AgentEvent) -> Unit
     ): PrepareOutcome {
@@ -1244,7 +1281,8 @@ class LlmRequestPipeline @Inject constructor(
                     overflowRecoveries,
                     0,
                     AgentAction.LlmError(detail, "model_context_too_small"),
-                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                    snapshotRecoveryTried = snapshotRecoveryTriedState,
+                    retriesConsumed = retriesAlreadyConsumed.coerceAtLeast(0)
                 ))
             }
 
@@ -1287,7 +1325,8 @@ class LlmRequestPipeline @Inject constructor(
                     overflowRecoveries,
                     0,
                     AgentAction.LlmError(detail, "input_budget_exceeded"),
-                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                    snapshotRecoveryTried = snapshotRecoveryTriedState,
+                    retriesConsumed = retriesAlreadyConsumed.coerceAtLeast(0)
                 ))
             }
 
@@ -1393,7 +1432,8 @@ class LlmRequestPipeline @Inject constructor(
                     overflowRecoveries,
                     0,
                     AgentAction.LlmError(detail, "input_budget_exceeded"),
-                    snapshotRecoveryTried = snapshotRecoveryTriedState
+                    snapshotRecoveryTried = snapshotRecoveryTriedState,
+                    retriesConsumed = retriesAlreadyConsumed.coerceAtLeast(0)
                 ))
             }
 
@@ -1505,6 +1545,7 @@ class LlmRequestPipeline @Inject constructor(
         overflowRecoveries: Int,
         snapshotRecoveryTriedState: Boolean,
         predictedInput: Int,
+        retriesConsumed: Int,
         sendEvent: suspend (AgentEvent) -> Unit
     ): LoopInterruptOutcome {
         var autoRetriesUsed = autoRetriesUsedIn
@@ -1653,7 +1694,8 @@ class LlmRequestPipeline @Inject constructor(
                     reasonCode = LoopKinds.REASONING_LOOP_ERROR_CODE
                 ),
                 snapshotRecoveryTried = snapshotRecoveryTriedState,
-                predictedInputTokens = predictedInput
+                predictedInputTokens = predictedInput,
+                retriesConsumed = retriesConsumed
             ),
             callDurationMillis, messageUsageForEvent,
             messageUsageStatus, callError
@@ -1838,9 +1880,11 @@ class LlmRequestPipeline @Inject constructor(
                 maxOf(attemptPredicted, state.predictedInput)
             )
             if (stream.text.isNotEmpty() || stream.reasoning.isNotEmpty() ||
-                state.retriesConsumed >= userMaxRetries ||
+                !sharedRetryBudgetAllows(state.retriesConsumed, userMaxRetries) ||
                 state.overflowRecoveriesUsed >= MAX_OVERFLOW_RECOVERIES
             ) {
+                // 已吐字不内层重发（外层部分落库续跑）、填 0/预算吃光
+                // 不重发：抛回外层，外层同样受共享预算闸门约束。
                 throw gatewayError
             }
             var beforeEstimate = attemptPredicted

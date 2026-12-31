@@ -32,9 +32,9 @@ class ManageCredentialsToolTest {
         override suspend fun requestUse(idOrName: String, purpose: String, sessionId: String) =
             useFailure?.let { CredentialToolPort.RequestUseResult.Failed(it) }
                 ?: CredentialToolPort.RequestUseResult.Approved(
-                    CredentialToolPort.UseResult("id1", "srv", "HULICODE_CRED_SRV", "source ~/.hulicode/credential-env.sh")
+                    CredentialToolPort.UseResult("id1", "srv", "HULICODE_CRED_SRV", "source ~/.hulicode/credential-env-0123456789abcdef.sh")
                 )
-        override suspend fun revokeUse() = true
+        override suspend fun revokeUse(sessionId: String) = true
     }
 
     private fun args(vararg pairs: Pair<String, String>) =
@@ -87,5 +87,17 @@ class ManageCredentialsToolTest {
         )
         assertFalse(request.argsPreview.contains("topsecret"))
         assertFalse(request.details.contains("topsecret"))
+    }
+
+    @Test
+    fun useCredentialChanged_notReportedAsUserRejected() = runBlocking {
+        val port = FakePort().apply {
+            useFailure = CredentialToolPort.Failure.CREDENTIAL_CHANGED
+        }
+        val result = ManageCredentialsTool(port).execute(args("action" to "use", "name" to "srv"))
+        assertTrue(result is ToolResult.Error)
+        val message = (result as ToolResult.Error).message
+        assertTrue(message.contains("审批期间被修改"))
+        assertTrue(message.contains("不是用户拒绝"))
     }
 }

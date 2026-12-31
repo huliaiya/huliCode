@@ -146,18 +146,41 @@ private val UNICODE_ESCAPE_REGEX = Regex("""\\+u([0-9a-fA-F]{4})""")
  */
 object ContextLimitLearning {
 
-    private data class Learned(val limit: Int, val learnedAtMs: Long)
+    /**
+     * [explicit] 区分证据强度：错误文案明示数字（explicit）与按预测
+     * 输入 85% 推断（inferred）。推断值有效期短得多、不能刷新或
+     * 覆盖明示值，防止一次估算偏差把预算长期钉死在小值。
+     * [firstLearnedAtMs] 是绝对过期锚点：反复命中刷新 [learnedAtMs]
+     * 也不能把同一上限无限续命。
+     */
+    private data class Learned(
+        val limit: Int,
+        val learnedAtMs: Long,
+        val firstLearnedAtMs: Long,
+        val explicit: Boolean
+    ) {
+        fun isExpired(nowMs: Long): Boolean {
+            val ttl = if (explicit) LEARNED_LIMIT_TTL_MS else INFERRED_LIMIT_TTL_MS
+            return nowMs - learnedAtMs > ttl ||
+                nowMs - firstLearnedAtMs > LEARNED_LIMIT_MAX_AGE_MS
+        }
+    }
 
     private val limits = ConcurrentHashMap<String, Learned>()
 
-    fun learnedLimit(providerId: String, baseUrl: String, model: String): Int? {
+    fun learnedLimit(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int? {
         val key = key(providerId, baseUrl, model) ?: return null
         val learned = limits[key] ?: return null
         // 学到的上限会过期：渠道放宽、或当初误学偏小（把 max_tokens
         // 上限/单条消息上限误认成上下文上限）时，只降不升会永久把
         // 预算钉死在小值、每轮过度压缩。过期后重新按元数据走，
         // 真超限时再学一次即可。
-        if (System.currentTimeMillis() - learned.learnedAtMs > LEARNED_LIMIT_TTL_MS) {
+        if (learned.isExpired(nowMs)) {
             limits.remove(key, learned)
             return null
         }
@@ -182,47 +205,83 @@ object ContextLimitLearning {
     }
 
     /** 记录一次超限失败里明示的上限；解析不到返回 null 且不学习。 */
-    fun observe(providerId: String, baseUrl: String, model: String, error: Throwable?): Int? {
+    fun observe(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        error: Throwable?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int? {
         if (error == null || !isContextOverflowError(error)) return null
         val limit = contextLimitFromOverflowError(error) ?: return null
-        return observeLimit(providerId, baseUrl, model, limit)
+        return observeLimit(providerId, baseUrl, model, limit, explicit = true, nowMs = nowMs)
     }
 
     /**
      * 超限文案没明示上限数字时（如「input exceeds the context window of
      * this model」）按本次预测输入推断：真实上限必小于实际输入，取预测
      * 的 85% 作为保守上限跨轮学习，避免每轮按元数据大窗口再撞一次 400。
-     * 后续成功请求若超过该值，observeSuccess 会立即撤销误学。
+     * 后续成功请求若超过该值，observeSuccess 会立即撤销误学；
+     * 推断值短有效期且重复推断不续命，估算偏差不会长期钉死。
      */
     fun observeInferred(
         providerId: String,
         baseUrl: String,
         model: String,
-        predictedInputTokens: Int
+        predictedInputTokens: Int,
+        nowMs: Long = System.currentTimeMillis()
     ): Int? {
         if (predictedInputTokens < MIN_LEARNABLE_LIMIT) return null
         val inferred = (predictedInputTokens * 0.85).toInt()
         if (inferred < MIN_LEARNABLE_LIMIT) return null
-        return observeLimit(providerId, baseUrl, model, inferred)
+        return observeLimit(providerId, baseUrl, model, inferred, explicit = false, nowMs = nowMs)
     }
 
-    fun observeText(providerId: String, baseUrl: String, model: String, text: String?): Int? {
+    fun observeText(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        text: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): Int? {
         val limit = text?.let { contextLimitFromOverflowText(it) } ?: return null
-        return observeLimit(providerId, baseUrl, model, limit)
+        return observeLimit(providerId, baseUrl, model, limit, explicit = true, nowMs = nowMs)
     }
 
-    private fun observeLimit(providerId: String, baseUrl: String, model: String, limit: Int): Int? {
+    private fun observeLimit(
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        limit: Int,
+        explicit: Boolean,
+        nowMs: Long
+    ): Int? {
         val key = key(providerId, baseUrl, model) ?: return null
         // 过小的数字多半是误解析（输出上限、单消息上限等），只供本次
         // 恢复参考、不跨轮学习，避免把预算钉死在几千 token。
         if (limit < MIN_LEARNABLE_LIMIT) return limit
-        val now = System.currentTimeMillis()
-        val stored = limits.merge(key, Learned(limit, now)) { old, new ->
-            // 同一上限重复命中刷新时效；更小的新上限覆盖并重新计时。
-            if (new.limit <= old.limit) new else old.copy(learnedAtMs = now)
+        val candidate = Learned(limit, nowMs, nowMs, explicit)
+        val stored = limits.merge(key, candidate) { old, new ->
+            when {
+                // 旧值已过期：新证据直接取代，重新计时。
+                old.isExpired(nowMs) -> new
+                // 推断证据弱于明示值：不覆盖、不续命明示上限。
+                !new.explicit && old.explicit -> old
+                // 重复推断只许压低、不刷新 learnedAt/firstLearned：
+                // 否则每轮推断都续命，误学推断值永不过期。
+                !new.explicit -> old.copy(limit = minOf(old.limit, new.limit))
+                // 明示值以最新一次为准，包括比旧值大：此前更大明示值
+                // 只刷新旧小值的时效，误学小上限被反复续命、永不过期，
+                // 且真实大上限永远学不进来。渠道收紧时下一次超限
+                // 明示小值会再压回来。
+                new.limit > old.limit -> new
+                // 明示同值/更小：覆盖并刷新，但保留 firstLearned 锚点，
+                // 绝对过期到点仍强制重新学习。
+                else -> new.copy(firstLearnedAtMs = old.firstLearnedAtMs)
+            }
         }
         while (limits.size > MAX_ENTRIES) {
-            val victim = limits.keys.firstOrNull() ?: break
+            val victim = limits.entries.minByOrNull { it.value.learnedAtMs }?.key ?: break
             limits.remove(victim)
         }
         return stored?.limit
@@ -250,9 +309,18 @@ object ContextLimitLearning {
 
     private const val MAX_ENTRIES = 256
 
-    /** 学到上限的有效期：过期重新学习，防误学/渠道变更后永久钉死。 */
+    /** 明示上限的有效期：过期重新学习，防误学/渠道变更后永久钉死。 */
     private const val LEARNED_LIMIT_TTL_MS = 30 * 60 * 1000L
 
-    /** 低于此值的「上限」不跨轮学习（多半误解析了输出/单消息上限）。 */
-    private const val MIN_LEARNABLE_LIMIT = 8_192
+    /** 推断上限的有效期：证据弱，短效防估算偏差钉死预算。 */
+    private const val INFERRED_LIMIT_TTL_MS = 5 * 60 * 1000L
+
+    /** 同一上限的绝对最长存活：反复命中刷新也不能无限续命。 */
+    private const val LEARNED_LIMIT_MAX_AGE_MS = 2 * 60 * 60 * 1000L
+
+    /**
+     * 低于此值的「上限」不跨轮学习（多半误解析了输出/单消息上限，
+     * 常见输出上限就在 16k 以内）；只返回给本次恢复参考。
+     */
+    private const val MIN_LEARNABLE_LIMIT = 16_384
 }

@@ -127,7 +127,15 @@ internal suspend fun BackupManagerImpl.importFromStream(
                 }
                 snapshot = captureRollbackSnapshot(journal.dir)
                 openTar(file.inputStream(), null).use { source ->
-                    restoreFromTar(source.tar, selected, conflictPolicy, selectedWorkspaces, onProgress, journal)
+                    // 把第一遍预扫描解析出的 metadata 传给第二遍：metadata
+                    // 不在 tar 首位时，会话/工作区条目也不再以 metadata=null
+                    // 处理（跨环境重映射、工作区解析不依赖条目顺序）。
+                    // 旧格式 snapshot 仍走 restoreFromTar 内的整包校验路径。
+                    restoreFromTar(
+                        source.tar, selected, conflictPolicy, selectedWorkspaces,
+                        onProgress, journal,
+                        knownMetadata = if (scan.hasLegacySnapshot) null else meta
+                    )
                 }
             } catch (e: Throwable) {
                 val captured = snapshot
@@ -1013,18 +1021,29 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
     conflictPolicy: ConflictPolicy,
     selectedWorkspaces: Set<String>?,
     onProgress: (Int) -> Unit = {},
-    journal: RestoreJournal? = null
+    journal: RestoreJournal? = null,
+    /**
+     * 第一遍预扫描已解析校验的 metadata（非旧格式时传入）。传入后
+     * metadata 在 tar 中的位置不再影响会话/工作区条目的处理；tar 内
+     * metadata 条目仍逐字解析并与预扫描结果比对，不一致即拒绝，
+     * 防扫描与还原看到两份不同 metadata。
+     */
+    knownMetadata: BackupMetadata? = null
 ): RestoreStats {
     val restoreMapping = mutableMapOf<String, Workspace>()
     val importedPlugins = mutableSetOf<String>()
     val pluginDirs = mutableMapOf<String, String?>()
     val pluginBytes = mutableMapOf<String, Long>()
-    var metadata: BackupMetadata? = null
+    var metadata: BackupMetadata? = knownMetadata
+    var metadataEntrySeen = false
     var legacySnapshot: BackupSnapshot? = null
     var nonLegacyEntries = 0
     val jsonlBudget = com.hulicode.feature.backup.domain.JsonlRowBudget()
+    val duplicates = TarDuplicateTracker()
     var stats = RestoreStats()
-    var workspaceTotal = 0
+    var workspaceTotal = knownMetadata?.workspaces
+        ?.filter { selectedWorkspaces == null || it.name in selectedWorkspaces }
+        ?.sumOf { it.fileCount } ?: 0
     var workspaceDone = 0
     var pluginEntries = 0
     val existingProviderIds = if (conflictPolicy == ConflictPolicy.MERGE) aiProviderDao.getAllProvidersOnce().map { it.id }.toSet() else emptySet()
@@ -1049,6 +1068,10 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
             if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
                 entry.isBlockDevice || entry.isFIFO || entry.size < 0
             ) throw BackupCorruptedException()
+            // 重复条目第二遍同样拒绝（预扫描已拦，这里防绕过预扫描的
+            // 直接调用与扫描/还原之间文件被换）：后写覆盖先写、MERGE
+            // 下第二份覆盖第一份刚补入的文件，都不允许。
+            duplicates.check(entry.name, entry.isDirectory)
             totalBytes += entry.size
             BackupSecurity.checkTarBudget(entryCount, totalBytes)
             if (entry.name != FILE_LEGACY_SNAPSHOT && !entry.isDirectory) nonLegacyEntries++
@@ -1059,7 +1082,9 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
             when (entry.name) {
                 FILE_LEGACY_SNAPSHOT -> {
                     if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
-                    if (metadata != null || legacySnapshot != null) throw BackupCorruptedException()
+                    if (metadataEntrySeen || legacySnapshot != null ||
+                        knownMetadata != null
+                    ) throw BackupCorruptedException()
                     val plain = readEntryCapped(tar, BackupSecurity.MAX_METADATA_BYTES)
                     val snapshot = json.decodeFromString(BackupSnapshot.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(snapshot.schemaVersion)
@@ -1072,11 +1097,17 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                 }
                 FILE_METADATA -> {
                     if (entry.size > BackupSecurity.MAX_METADATA_BYTES) throw BackupCorruptedException()
-                    if (metadata != null || legacySnapshot != null) throw BackupCorruptedException()
+                    if (metadataEntrySeen || legacySnapshot != null) throw BackupCorruptedException()
+                    metadataEntrySeen = true
                     val plain = readEntryCapped(tar, BackupSecurity.MAX_METADATA_BYTES)
                     val meta = json.decodeFromString(BackupMetadata.serializer(), String(plain, Charsets.UTF_8))
                     checkVersion(meta.schemaVersion)
                     checkFormat(meta)
+                    // 预扫描与还原必须看到同一份 metadata：不一致说明
+                    // 两遍之间文件被换或包内混淆，直接拒绝不写元数据段。
+                    if (knownMetadata != null && meta != knownMetadata) {
+                        throw BackupCorruptedException()
+                    }
                     metadata = meta
                     workspaceTotal = meta.workspaces
                         .filter { selectedWorkspaces == null || it.name in selectedWorkspaces }
@@ -1189,9 +1220,10 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                                 entry = tar.nextEntry
                                 continue
                             }
-                            if (!restorePluginEntry(
-                                    tar, entry, importedPlugins, pluginDirs, pluginBytes
-                                )
+                            if (restorePluginEntry(
+                                    tar, entry, importedPlugins, pluginDirs, pluginBytes,
+                                    conflictPolicy
+                                ) == TarEntryRestoreOutcome.FAILED
                             ) {
                                 stats += RestoreStats(failures = 1)
                             }
@@ -1214,9 +1246,14 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
                             // 新增段单文件封顶 64MiB（背景图/字体/群聊消息足够），
                             // 超限按损坏包拒绝，不整读撑爆内存。
                             val content = readEntryCapped(tar, 64L * 1024 * 1024)
-                            val ok = restoreExtraFileEntry(entry.name, content)
+                            val outcome = restoreExtraFileEntry(
+                                entry.name, content, conflictPolicy
+                            )
                             stats += when {
-                                !ok -> RestoreStats(failures = 1)
+                                outcome == TarEntryRestoreOutcome.FAILED ->
+                                    RestoreStats(failures = 1)
+                                outcome == TarEntryRestoreOutcome.SKIPPED ->
+                                    RestoreStats()
                                 entry.name.startsWith(GROUPCHAT_PREFIX) ->
                                     RestoreStats(groupChatFiles = 1)
                                 entry.name.startsWith(APPEARANCE_PREFIX) ->
@@ -1258,6 +1295,8 @@ internal suspend fun BackupManagerImpl.restoreFromTar(
             onProgress(100)
             return legacy
         }
+        // 预扫描见过 metadata、第二遍却没有：两遍之间文件被换，拒绝。
+        if (knownMetadata != null && !metadataEntrySeen) throw BackupCorruptedException()
         val meta = metadata ?: run {
             FileLogger.e(TAG, "导入失败：tar 中缺少 metadata.json")
             throw BackupNotBackupException()
@@ -1442,9 +1481,11 @@ internal suspend fun BackupManagerImpl.restoreMeta(
             // 以还原当下本地实际 id 为准（旧格式路径未预传 existing 集合）。
             val existing = existingProviderIds +
                 aiProviderDao.getAllProvidersOnce().map { it.id }
-            meta.providers.filter { it.id !in existing }
+            // 同 id 重复条目只认第一条，防第二条覆盖第一条刚写入的
+            // 供应商（含其 Key）或绕过 MERGE 既有检查。
+            meta.providers.distinctBy { it.id }.filter { it.id !in existing }
         } else {
-            meta.providers
+            meta.providers.distinctBy { it.id }
         }
         val entities = providers.map { it.toEntity(aiProviderDao.getProviderById(it.id)) }
         if (entities.isNotEmpty()) aiProviderDao.insertAllProviders(entities)
@@ -1459,9 +1500,10 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         val connections = if (conflictPolicy == ConflictPolicy.MERGE) {
             val existing = existingConnectionIds +
                 remoteConnectionDao.getAllConnectionsOnce().map { it.id }
-            meta.remoteConnections.filter { it.id !in existing }
+            meta.remoteConnections.distinctBy { it.id }
+                .filter { it.id !in existing }
         } else {
-            meta.remoteConnections
+            meta.remoteConnections.distinctBy { it.id }
         }
         val entities = connections.mapNotNull {
             it.toEntity(remoteConnectionDao.getConnectionById(it.id))
@@ -1479,7 +1521,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         } else {
             emptySet()
         }
-        val mounts = meta.remoteMounts.map { it.toEntity() }
+        val mounts = meta.remoteMounts.distinctBy { it.id }.map { it.toEntity() }
             .filter { it.connectionId in connectionIds && it.id !in existingMountIds }
         if (mounts.isNotEmpty()) remoteConnectionDao.insertAllMounts(mounts)
         restoredRemoteMounts = mounts.map { it.id }.distinct().size
@@ -1787,7 +1829,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         } else {
             emptySet()
         }
-        meta.modelParameters.forEach { dto ->
+        meta.modelParameters.distinctBy { it.key }.forEach { dto ->
             // MERGE 只补充缺失的模型参数，已有自定义参数不被覆盖。
             if (dto.key in existingKeys) return@forEach
             customModelMetadataStore.put(dto.providerId ?: "", dto.id, dto.toModelMetadata())
@@ -1814,7 +1856,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     restoreStage = context.getString(R.string.backup_restore_stage_skills)
     if (selected == null || RestoreCategory.SKILLS in selected) {
         val skillsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, SKILLS_DIR)
-        meta.skills.forEach { dto ->
+        meta.skills.distinctBy { it.path }.forEach { dto ->
             val target = safeRestoreTarget(skillsDir, dto.path.removePrefix("$SKILLS_DIR/")) ?: run { restoreFailures++; return@forEach }
             // MERGE 只补充缺失文件，已有技能文件不被覆盖。
             if (conflictPolicy == ConflictPolicy.MERGE &&
@@ -1833,7 +1875,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     restoreStage = context.getString(R.string.backup_restore_stage_prompts)
     if (selected == null || RestoreCategory.PROMPTS in selected) {
         val promptsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, PROMPTS_CUSTOM_DIR)
-        meta.promptFiles.forEach { dto ->
+        meta.promptFiles.distinctBy { it.path }.forEach { dto ->
             val target = safeRestoreTarget(promptsDir, dto.path) ?: run { restoreFailures++; return@forEach }
             if (conflictPolicy == ConflictPolicy.MERGE &&
                 (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath()))
@@ -1842,7 +1884,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 .onSuccess { restoredPrompts++ }.onFailure { restoreFailures++ }
         }
         val agentsDir = com.hulicode.core.security.HostPrivateDir.privateDir(containerInstaller.hulicodeDir, AGENTS_DIR)
-        meta.agentDefinitions.forEach { dto ->
+        meta.agentDefinitions.distinctBy { it.path }.forEach { dto ->
             val target = safeRestoreTarget(agentsDir, dto.path.removePrefix("$AGENTS_DIR/")) ?: run { restoreFailures++; return@forEach }
             if (conflictPolicy == ConflictPolicy.MERGE &&
                 (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath()))
@@ -1857,7 +1899,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
         // 只接受全局 `<名>.md` 与私有项目 `projects/<库>/<名>.md` 两种形态，
         // 其余路径一律拒绝落入记忆目录；合并策略下已有文件跳过不覆盖。
         val memoryDir = com.hulicode.core.security.HostPrivateDir.migrateDir(containerInstaller.hulicodeDir, MEMORY_DIR)
-        meta.memoryFiles.forEach { dto ->
+        meta.memoryFiles.distinctBy { it.path }.forEach { dto ->
             val segments = dto.path.split('/')
             val shapeOk = when (segments.size) {
                 1 -> segments[0].endsWith(".md", ignoreCase = true)
@@ -1888,7 +1930,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     }
     restoreStage = context.getString(R.string.backup_restore_stage_plugins)
     if (selected == null || RestoreCategory.PLUGINS in selected) {
-        meta.plugins.forEach { dto ->
+        meta.plugins.distinctBy { it.id }.forEach { dto ->
             val installed = pluginManager.plugins.value.firstOrNull { it.id == dto.id }
             if (installed == null) return@forEach
             restoredPlugins++
@@ -1905,7 +1947,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     restoredGitCredentials = 0
     restoredGenericCredentials = 0
     if (selected == null || RestoreCategory.CREDENTIALS in selected) {
-        meta.gitCredentials.forEach { dto ->
+        meta.gitCredentials.distinctBy { it.id }.forEach { dto ->
             if (conflictPolicy == ConflictPolicy.MERGE &&
                 credentialRepository.findById(dto.id) != null
             ) return@forEach
@@ -1913,7 +1955,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
                 .onSuccess { restoredGitCredentials++ }
                 .onFailure { restoreFailures++; FileLogger.w(TAG, "恢复 Git 凭据失败: ${it.message}") }
         }
-        meta.genericCredentials.forEach { dto ->
+        meta.genericCredentials.distinctBy { it.id }.forEach { dto ->
             if (conflictPolicy == ConflictPolicy.MERGE &&
                 genericCredentialRepository.findById(dto.id) != null
             ) return@forEach

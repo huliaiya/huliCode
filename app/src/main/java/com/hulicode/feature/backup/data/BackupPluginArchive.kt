@@ -43,27 +43,37 @@ internal suspend fun BackupManagerImpl.restorePluginEntry(
     entry: TarArchiveEntry,
     imported: MutableSet<String>,
     dirs: MutableMap<String, String?>,
-    bytesByPlugin: MutableMap<String, Long>
-): Boolean {
-    if (entry.isDirectory) return true
+    bytesByPlugin: MutableMap<String, Long>,
+    conflictPolicy: com.hulicode.feature.backup.domain.ConflictPolicy =
+        com.hulicode.feature.backup.domain.ConflictPolicy.OVERWRITE
+): TarEntryRestoreOutcome {
+    if (entry.isDirectory) return TarEntryRestoreOutcome.SKIPPED
     val segments = entry.name.split("/", limit = 3)
-    if (segments.size != 3) return false
+    if (segments.size != 3) return TarEntryRestoreOutcome.FAILED
     val pluginId = segments[1]
     val relative = segments[2]
-    if (!pluginArchive.isValidSectionPath(relative)) return false
+    if (!pluginArchive.isValidSectionPath(relative)) return TarEntryRestoreOutcome.FAILED
+    // MERGE 只补充缺失：本地已安装插件的数据不被备份覆盖。此前插件段
+    // 无视 conflictPolicy，MERGE 也会暂存并在 import.finished 时由插件
+    // 写回覆盖现有数据。已装插件整段跳过（不触发 finishImport）；
+    // 未装插件按新增导入。
+    if (conflictPolicy ==
+        com.hulicode.feature.backup.domain.ConflictPolicy.MERGE &&
+        pluginManager.plugins.value.any { it.id == pluginId }
+    ) return TarEntryRestoreOutcome.SKIPPED
     val dir = if (dirs.containsKey(pluginId)) {
         dirs[pluginId]
     } else {
         pluginArchive.importTarget(pluginId).also { dirs[pluginId] = it }
-    } ?: return false
+    } ?: return TarEntryRestoreOutcome.FAILED
     val size = entry.size
-    if (size < 0 || size > MAX_PLUGIN_FILE_BYTES) return false
+    if (size < 0 || size > MAX_PLUGIN_FILE_BYTES) return TarEntryRestoreOutcome.FAILED
     val used = bytesByPlugin[pluginId] ?: 0L
-    if (used + size > MAX_PLUGIN_TOTAL_BYTES) return false
+    if (used + size > MAX_PLUGIN_TOTAL_BYTES) return TarEntryRestoreOutcome.FAILED
     val bytes = readEntryCapped(tar, MAX_PLUGIN_FILE_BYTES)
-    if (bytes.size.toLong() != size) return false
+    if (bytes.size.toLong() != size) return TarEntryRestoreOutcome.FAILED
     pluginArchive.writeImportFile(dir, relative, bytes)
     bytesByPlugin[pluginId] = used + bytes.size
     imported += pluginId
-    return true
+    return TarEntryRestoreOutcome.RESTORED
 }

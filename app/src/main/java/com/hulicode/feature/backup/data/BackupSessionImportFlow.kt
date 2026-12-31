@@ -177,12 +177,15 @@ internal suspend fun BackupManagerImpl.readSessionPackage(
     var entryCount = 0
     var totalBytes = 0L
     val jsonlBudget = com.hulicode.feature.backup.domain.JsonlRowBudget()
+    val duplicates = TarDuplicateTracker()
     var entry = tar.nextEntry
     while (entry != null) {
         entryCount++
         if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
             entry.isBlockDevice || entry.isFIFO || entry.size < 0
         ) throw BackupCorruptedException()
+        // 重复 sessions/messages 条目拒绝：第二份不得覆盖/重复导入第一份。
+        duplicates.check(entry.name, entry.isDirectory)
         totalBytes += entry.size
         BackupSecurity.checkTarBudget(entryCount, totalBytes)
         when (entry.name) {
@@ -282,12 +285,14 @@ internal suspend fun BackupManagerImpl.writeSessionPackage(
                 var entryCount = 0
                 var totalBytes = 0L
                 val jsonlBudget = com.hulicode.feature.backup.domain.JsonlRowBudget()
+                val duplicates = TarDuplicateTracker()
                 var entry = tar.nextEntry
                 while (entry != null) {
                     entryCount++
                     if (entry.isSymbolicLink || entry.isLink || entry.isCharacterDevice ||
                         entry.isBlockDevice || entry.isFIFO || entry.size < 0
                     ) throw BackupCorruptedException()
+                    duplicates.check(entry.name, entry.isDirectory)
                     totalBytes += entry.size
                     BackupSecurity.checkTarBudget(entryCount, totalBytes)
                     when (entry.name) {

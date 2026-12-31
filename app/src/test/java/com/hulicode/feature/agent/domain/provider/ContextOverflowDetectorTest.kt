@@ -129,4 +129,160 @@ class ContextOverflowDetectorTest {
         )
         assertNull(contextLimitFromOverflowError(IllegalStateException("context_window_exceeded")))
     }
+
+    @Test
+    fun learnedLimit_explicitLargerValueCorrectsMislearnedSmall() {
+        ContextLimitLearning.clear()
+        try {
+            val t0 = 1_000_000L
+            val small = IllegalStateException(
+                "prompt is too long: 30000 tokens > 20000 maximum"
+            )
+            assertEquals(
+                20_000,
+                ContextLimitLearning.observe("p1", "https://example.com/v1", "m", small, t0)
+            )
+            // 后来明示真实大上限：必须纠正误学小值，而不是只刷新小值时效。
+            val large = IllegalStateException(
+                "prompt is too long: 150000 tokens > 100000 maximum"
+            )
+            assertEquals(
+                100_000,
+                ContextLimitLearning.observe("p1", "https://example.com/v1", "m", large, t0 + 60_000)
+            )
+            assertEquals(
+                100_000,
+                ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "m", t0 + 60_000)
+            )
+            // 渠道再收紧时明示小值仍能压回来。
+            assertEquals(
+                20_000,
+                ContextLimitLearning.observe("p1", "https://example.com/v1", "m", small, t0 + 120_000)
+            )
+        } finally {
+            ContextLimitLearning.clear()
+        }
+    }
+
+    @Test
+    fun learnedLimit_expiresAndSuccessOverLimitRevokes() {
+        ContextLimitLearning.clear()
+        try {
+            val t0 = 1_000_000L
+            val error = IllegalStateException(
+                "prompt is too long: 150000 tokens > 100000 maximum"
+            )
+            ContextLimitLearning.observe("p1", "https://example.com/v1", "m", error, t0)
+            // 成功量未超过上限不撤销；超过即证明误学/已放宽，立即撤销。
+            ContextLimitLearning.observeSuccess("p1", "https://example.com/v1", "m", 100_000)
+            assertEquals(
+                100_000,
+                ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "m", t0)
+            )
+            ContextLimitLearning.observeSuccess("p1", "https://example.com/v1", "m", 100_001)
+            assertNull(ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "m", t0))
+
+            // 明示值 30 分钟后过期，不永久钉死。
+            ContextLimitLearning.observe("p1", "https://example.com/v1", "m", error, t0)
+            assertEquals(
+                100_000,
+                ContextLimitLearning.learnedLimit(
+                    "p1", "https://example.com/v1", "m", t0 + 29 * 60_000L
+                )
+            )
+            assertNull(
+                ContextLimitLearning.learnedLimit(
+                    "p1", "https://example.com/v1", "m", t0 + 31 * 60_000L
+                )
+            )
+        } finally {
+            ContextLimitLearning.clear()
+        }
+    }
+
+    @Test
+    fun learnedLimit_repeatedHitsCannotRenewForever() {
+        ContextLimitLearning.clear()
+        try {
+            val t0 = 1_000_000L
+            val error = IllegalStateException(
+                "prompt is too long: 150000 tokens > 100000 maximum"
+            )
+            // 每 20 分钟命中一次刷新 TTL，但绝对存活上限 2 小时到点仍过期。
+            var now = t0
+            repeat(7) {
+                ContextLimitLearning.observe("p1", "https://example.com/v1", "m", error, now)
+                now += 20 * 60_000L
+            }
+            assertNull(
+                ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "m", now)
+            )
+        } finally {
+            ContextLimitLearning.clear()
+        }
+    }
+
+    @Test
+    fun inferredLimit_shortLivedAndDoesNotOverrideExplicit() {
+        ContextLimitLearning.clear()
+        try {
+            val t0 = 1_000_000L
+            // 推断值 5 分钟过期。
+            assertEquals(
+                85_000,
+                ContextLimitLearning.observeInferred(
+                    "p1", "https://example.com/v1", "m", 100_000, t0
+                )
+            )
+            assertNull(
+                ContextLimitLearning.learnedLimit(
+                    "p1", "https://example.com/v1", "m", t0 + 6 * 60_000L
+                )
+            )
+
+            // 重复推断不续命：4 分钟时再推断，6 分钟仍过期。
+            ContextLimitLearning.observeInferred("p1", "https://example.com/v1", "m", 100_000, t0)
+            ContextLimitLearning.observeInferred(
+                "p1", "https://example.com/v1", "m", 100_000, t0 + 4 * 60_000L
+            )
+            assertNull(
+                ContextLimitLearning.learnedLimit(
+                    "p1", "https://example.com/v1", "m", t0 + 6 * 60_000L
+                )
+            )
+
+            // 推断不能覆盖/压低明示值。
+            val explicit = IllegalStateException(
+                "prompt is too long: 150000 tokens > 100000 maximum"
+            )
+            ContextLimitLearning.observe("p1", "https://example.com/v1", "m", explicit, t0)
+            assertEquals(
+                100_000,
+                ContextLimitLearning.observeInferred(
+                    "p1", "https://example.com/v1", "m", 50_000, t0 + 60_000
+                )
+            )
+        } finally {
+            ContextLimitLearning.clear()
+        }
+    }
+
+    @Test
+    fun learnedLimit_belowFloorNotLearnedAcrossRounds() {
+        ContextLimitLearning.clear()
+        try {
+            val t0 = 1_000_000L
+            // 8192 多半是输出上限误解析：返回给本次恢复参考，但不跨轮学习。
+            val error = IllegalStateException(
+                "prompt is too long: 9000 tokens > 8192 maximum"
+            )
+            assertEquals(
+                8_192,
+                ContextLimitLearning.observe("p1", "https://example.com/v1", "m", error, t0)
+            )
+            assertNull(ContextLimitLearning.learnedLimit("p1", "https://example.com/v1", "m", t0))
+        } finally {
+            ContextLimitLearning.clear()
+        }
+    }
 }

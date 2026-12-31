@@ -118,3 +118,5 @@ On plaintext export or auto-backup, attachment local paths and external selectio
 ## Where the auto-backup password is stored
 
 The auto-backup password is stored on-device encrypted with Android Keystore and decrypted by the app when an auto backup runs. It protects the scenario where the backup file alone is taken away; anyone who can unlock the device and run the app can have the app decrypt it, so it is not equivalent to a password only you know against someone with the unlocked device. A manually entered export password that is not saved is stronger.
+
+Restore checks: MERGE restores validate sensitive items the same way; duplicate entries and metadata position do not bypass checks, and malformed backups are rejected instead of partially overwriting data.

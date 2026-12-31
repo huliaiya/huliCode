@@ -17,7 +17,7 @@ interface CredentialToolPort {
     )
 
     /** 请求未成功的真实原因：禁止把超时/不存在/参数问题误报成「用户拒绝」。 */
-    enum class Failure { USER_CANCELLED, USER_REJECTED, TIMEOUT, NOT_FOUND, INVALID_REQUEST }
+    enum class Failure { USER_CANCELLED, USER_REJECTED, TIMEOUT, NOT_FOUND, INVALID_REQUEST, CREDENTIAL_CHANGED }
 
     sealed interface RequestAddResult {
         data class Added(val meta: CredentialMeta) : RequestAddResult
@@ -65,6 +65,9 @@ interface CredentialToolPort {
         val sourceCommand: String
     )
 
-    /** 撤销已注入的环境文件。 */
-    suspend fun revokeUse(): Boolean
+    /**
+     * 撤销已注入的环境文件。[sessionId] 非空时只撤销该会话作用域的
+     * 注入，不影响其他会话已批准的注入；为空时撤销全部。
+     */
+    suspend fun revokeUse(sessionId: String = ""): Boolean
 }

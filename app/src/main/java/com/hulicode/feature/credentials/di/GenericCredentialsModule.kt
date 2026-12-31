@@ -118,23 +118,39 @@ class RepositoryCredentialToolPort @Inject constructor(
             GenericCredentialRequestManager.UseOutcome.INVALID ->
                 return CredentialToolPort.RequestUseResult.Failed(CredentialToolPort.Failure.INVALID_REQUEST)
         }
-        // 审批期间凭据可能被修改：注入前重读最新值。
-        val latest = repository.findById(credential.id) ?: credential
+        // 批准只绑定弹窗里展示的那条凭据值：审批期间凭据被修改/删除
+        // （另一会话或用户手动编辑）时绝不把未批准的新值注入，
+        // 要求重新 use 审批。此前注入前重读最新值，改过的 secret
+        // 会借旧批准直接进绑定目录。
+        val latest = repository.findById(credential.id)
+        if (latest == null || latest.secret != credential.secret ||
+            latest.name != credential.name || latest.server != credential.server ||
+            latest.username != credential.username
+        ) {
+            FileLogger.w(TAG, "凭据在审批期间被修改/删除，未注入 name=${credential.name}")
+            return CredentialToolPort.RequestUseResult.Failed(
+                CredentialToolPort.Failure.CREDENTIAL_CHANGED
+            )
+        }
         val latestAll = repository.getAll().first()
         val envVar = envManager.effectiveEnvVarName(latest, latestAll)
-        envManager.inject(latest, latestAll)
+        // 按会话隔离注入文件：无会话归属时每次批准用独立作用域，
+        // 不与其他批准共用同一 env 文件互相导出/自删作废。
+        val scopeId = sessionId.ifBlank { UUID.randomUUID().toString() }
+        envManager.inject(latest, latestAll, scopeId)
         FileLogger.i(TAG, "凭据已批准注入 name=${credential.name} env=$envVar")
         return CredentialToolPort.RequestUseResult.Approved(
             CredentialToolPort.UseResult(
                 credentialId = latest.id,
                 name = latest.name,
                 envVarName = envVar,
-                sourceCommand = "source ~/.hulicode/credential-env.sh"
+                sourceCommand = envManager.sourceCommandFor(scopeId)
             )
         )
     }
 
-    override suspend fun revokeUse(): Boolean = envManager.revoke()
+    override suspend fun revokeUse(sessionId: String): Boolean =
+        if (sessionId.isBlank()) envManager.revoke() else envManager.revoke(sessionId)
 
     override suspend fun revokeCredentialInjection(): Boolean = envManager.revoke()
 

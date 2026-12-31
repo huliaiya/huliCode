@@ -128,14 +128,19 @@ class GenericCredentialRequestManager @Inject constructor() {
         }
     }
 
-    /** 仅当 [requestId] 与当前在途添加请求一致时才生效，防过期弹窗串话；生效后立即撤弹窗。 */
-    fun resolveAdd(requestId: String, credential: GenericCredential?) {
+    /**
+     * 仅当 [requestId] 与当前在途添加请求一致时才生效，防过期弹窗串话；
+     * 生效后立即撤弹窗并原子认领 deferred，重复/并发 resolve 只有
+     * 第一次返回 true，后续（含通知按钮与弹窗双击竞态）一律忽略，
+     * 不重复批准、不把结果翻转。
+     */
+    fun resolveAdd(requestId: String, credential: GenericCredential?): Boolean {
         val deferred = synchronized(lock) {
-            if (_addRequest.value?.requestId != requestId) return
+            if (_addRequest.value?.requestId != requestId) return false
             _addRequest.value = null
-            addDeferred
+            addDeferred.also { addDeferred = null }
         }
-        deferred?.complete(credential)
+        return deferred?.complete(credential) ?: false
     }
 
     /** 弹出使用审批等待用户批准；已有待处理请求时排队等待，不直接拒绝。 */
@@ -175,14 +180,18 @@ class GenericCredentialRequestManager @Inject constructor() {
         }
     }
 
-    /** 仅当 [requestId] 与当前在途使用请求一致时才生效；生效后立即撤弹窗。 */
-    fun resolveUse(requestId: String, approved: Boolean) {
+    /**
+     * 仅当 [requestId] 与当前在途使用请求一致时才生效；生效后立即
+     * 撤弹窗并原子认领 deferred，重复/并发 resolve 只有第一次
+     * 返回 true，批准后误触拒绝/过期通知不得翻转结果。
+     */
+    fun resolveUse(requestId: String, approved: Boolean): Boolean {
         val deferred = synchronized(lock) {
-            if (_useRequest.value?.requestId != requestId) return
+            if (_useRequest.value?.requestId != requestId) return false
             _useRequest.value = null
-            useDeferred
+            useDeferred.also { useDeferred = null }
         }
-        deferred?.complete(approved)
+        return deferred?.complete(approved) ?: false
     }
 
     companion object {

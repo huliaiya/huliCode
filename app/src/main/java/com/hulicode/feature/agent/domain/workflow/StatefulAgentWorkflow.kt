@@ -483,6 +483,10 @@ class StatefulAgentWorkflow @Inject constructor(
         var interjectionResendPending = false
         var overflowRecoveryCount = 0
         var snapshotRecoveryTried = false
+        // 共享用户重试预算：内层瘦身与外层压缩 InitRequest 重发共用，
+        // 重入时带入已消耗次数不重置；非 InitRequest 结果（成功/工具/
+        // 报错/插话）后清零，下一逻辑请求重新计。
+        var retriesConsumed = 0
         // 已因请求失败放回队列补发过的插话 seq：每批只补发一次，
         // 确定性错误（鉴权等）下不无界 claim→失败→放回循环。
         val interjectionRetrySeqs = mutableSetOf<Long>()
@@ -614,6 +618,7 @@ class StatefulAgentWorkflow @Inject constructor(
                             overflowRecoveryCount = overflowRecoveryCount,
                             hook = hook,
                             snapshotRecoveryTried = snapshotRecoveryTried,
+                            retriesAlreadyConsumed = retriesConsumed,
                             knownPredictedInput = knownPredictedInput
                         ) { event ->
                                     if (event is AgentEvent.ContextUsage) {
@@ -684,6 +689,11 @@ class StatefulAgentWorkflow @Inject constructor(
                         }
                         overflowRecoveryCount = result.overflowRecoveryCount
                         snapshotRecoveryTried = result.snapshotRecoveryTried
+                        retriesConsumed = if (result.nextAction is AgentAction.InitRequest) {
+                            result.retriesConsumed
+                        } else {
+                            0
+                        }
                         hookToolCalls += result.toolCalls
                         // 插话注入即 ack：本请求失败时队列已空、收尾补发
                         // 无从认领，插话本轮被吞（只剩气泡）。失败时把

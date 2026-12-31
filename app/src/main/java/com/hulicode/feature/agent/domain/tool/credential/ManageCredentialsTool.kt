@@ -42,7 +42,7 @@ class ManageCredentialsTool @Inject constructor(
     override val parameters: Map<String, ToolParameter> = mapOf(
         "action" to ToolParameter(
             name = "action", type = ParameterType.STRING,
-            description = "list=列出凭据元数据；add=保存用户已给的明文凭据；request_add=先 askUserQuestion 问清用途/服务器/用户名/类型后再弹窗请用户填写新凭据（预填已知项）；use=请求批准使用并注入环境变量（始终读最新值，凭据被修改/重命名后无需重新添加，重新 source 即为新值）；revoke=撤销注入",
+            description = "list=列出凭据元数据；add=保存用户已给的明文凭据；request_add=先 askUserQuestion 问清用途/服务器/用户名/类型后再弹窗请用户填写新凭据（预填已知项）；use=请求批准使用并注入本会话专属环境变量文件（批准只绑定弹窗展示的凭据值，审批期间凭据被修改需重新 use）；revoke=撤销注入",
             enum = listOf("list", "add", "request_add", "use", "revoke")
         ),
         "name" to ToolParameter("name", ParameterType.STRING, "凭据名称（add/request_add 必填；use 可用名称定位）", required = false),
@@ -168,13 +168,15 @@ class ManageCredentialsTool @Inject constructor(
                                     "凭据不存在：没有 id 或名称为「$target」的自定义凭据（不是用户拒绝）。先 list 核对 id/名称再重试。"
                                 CredentialToolPort.Failure.INVALID_REQUEST ->
                                     "凭据使用参数无效，修正后重试。"
+                                CredentialToolPort.Failure.CREDENTIAL_CHANGED ->
+                                    "凭据在审批期间被修改或删除，未注入（不是用户拒绝）。重新发起 use 审批即可。"
                                 else -> "凭据使用未完成（${outcome.failure}）。"
                             }
                         )
                     }
                 }
                 "revoke" -> {
-                    val done = port.revokeUse()
+                    val done = port.revokeUse(sessionId)
                     ToolResult.Success(JsonPrimitive(if (done) "已撤销凭据注入环境文件。" else "当前没有已注入的凭据环境文件。"))
                 }
                 else -> ToolResult.Error("未知的 action：$action")

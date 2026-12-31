@@ -123,9 +123,15 @@ class CredentialRequestBridge @Inject constructor(
         java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Int>>()
     private val timeoutJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
+    @Volatile
     private var started = false
     private var hulicodeDir: File? = null
 
+    /** 队列去重键：同 host 不同端口/账号是不同请求，不得互相取消。 */
+    private fun pendingKey(host: String, port: Int?, username: String): String =
+        "$host:${port ?: 443}:$username"
+
+    @Synchronized
     fun start() {
         val dir = File(context.filesDir, "hulicode").apply { mkdirs() }
         hulicodeDir = dir
@@ -260,7 +266,14 @@ class CredentialRequestBridge @Inject constructor(
             val request = CredentialRequest(requestId, host, savedUsername = saved.username, port = port)
             val queued = queueMutex.withLock {
                 when {
-                    pending.any { it.request.host == host } -> false
+                    // 去重按 host+端口+账号：多会话同 host 不同账号/端口
+                    // 的 git 操作不得因队首同 host 被直接取消。
+                    pending.any {
+                        pendingKey(
+                            it.request.host, it.savedPort ?: it.requestPort,
+                            it.savedUsername.orEmpty()
+                        ) == pendingKey(host, port, saved.username)
+                    } -> false
                     pending.size >= MAX_PENDING -> false
                     else -> {
                         pending.addLast(
@@ -275,7 +288,7 @@ class CredentialRequestBridge @Inject constructor(
                 val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
                 writeRespAtomically(dir, requestId, "cancel=1\n")
                 containerEngine.decPromptInFlight()
-                FileLogger.w(TAG, "凭据批准队列已满/重复 host，已拒绝 host=$host id=$requestId")
+                FileLogger.w(TAG, "凭据批准队列已满/重复请求，已拒绝 host=$host id=$requestId")
                 return
             }
             timeoutJobs[requestId] = scope.launch {
@@ -289,7 +302,14 @@ class CredentialRequestBridge @Inject constructor(
         val request = CredentialRequest(requestId, host, port = port)
         val queued = queueMutex.withLock {
             when {
-                pending.any { it.request.host == host } -> false // 同 host 已在等弹窗，不重复刷
+                // 同 host+端口+账号已在等弹窗才去重；不同账号/端口
+                // 的并发请求排队逐个弹，不互相取消。
+                pending.any {
+                    pendingKey(
+                        it.request.host, it.savedPort ?: it.requestPort,
+                        it.savedUsername.orEmpty()
+                    ) == pendingKey(host, port, username)
+                } -> false
                 pending.size >= MAX_PENDING -> false
                 else -> {
                     pending.addLast(PendingEntry(request, requestPort = port))
@@ -302,7 +322,7 @@ class CredentialRequestBridge @Inject constructor(
             val dir = hulicodeDir ?: File(context.filesDir, "hulicode")
             writeRespAtomically(dir, requestId, "cancel=1\n")
             containerEngine.decPromptInFlight()
-            FileLogger.w(TAG, "凭据弹窗队列已满/重复 host，已拒绝 host=$host id=$requestId")
+            FileLogger.w(TAG, "凭据弹窗队列已满/重复请求，已拒绝 host=$host id=$requestId")
             return
         }
         timeoutJobs[requestId] = scope.launch {
@@ -321,15 +341,23 @@ class CredentialRequestBridge @Inject constructor(
             return
         }
         scope.launch {
-            // 端口以队列条目为准（不信 UI 回传）：自定义端口必须落盘，
-            // 否则保存的凭据按 443 匹配，下次同端口 git 请求又弹填写框，
-            // 还可能与同 host 443 的凭据互相覆盖。
-            val requestPort = queueMutex.withLock {
-                pending.firstOrNull { it.request.requestId == requestId }?.requestPort
+            // host/端口以队列条目为准（不信 UI 回传）：过期弹窗把
+            // 凭据存到另一个 host、或自定义端口没落盘按 443 匹配，
+            // 都会让下次请求匹配错账号。已保存凭据的批准条目不走
+            // 填写路径，误调用直接取消不回填。
+            val entry = queueMutex.withLock {
+                pending.firstOrNull { it.request.requestId == requestId }
+            } ?: return@launch
+            if (entry.savedHost != null ||
+                entry.request.host != host.trim().lowercase()
+            ) {
+                settle(requestId, response = "cancel=1\n")
+                return@launch
             }
+            val requestPort = entry.requestPort
             if (!settle(requestId, response = "username=$username\npassword=$token\n")) return@launch
             runCatching {
-                val h = host.trim().lowercase()
+                val h = entry.request.host
                 val effectivePort = requestPort?.takeIf { it != 443 }
                 val id = if (effectivePort != null) "$h:$effectivePort#${username.trim()}"
                 else "$h#${username.trim()}"

@@ -388,7 +388,9 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
         } else {
             val existing = runCatching { dao.getAll().first() }.getOrDefault(emptyList())
                 .associateBy { it.id }
-            meta.backupTargets.forEach { dto ->
+            // 同 id 重复条目只认第一条：第二条不得借 MERGE 的既有检查
+            // （按还原前快照判定）覆盖第一条刚写入的目标与密钥。
+            meta.backupTargets.distinctBy { it.id }.forEach { dto ->
                 if (conflictPolicy ==
                     com.hulicode.feature.backup.domain.ConflictPolicy.MERGE &&
                     dto.id in existing
@@ -535,7 +537,12 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
         }
     }
 
-    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.BACKUP_SETTINGS)) {
+    // 自动备份设置是单例且含备份口令：MERGE 时整段跳过保留本地，
+    // 不让备份里的口令/频率覆盖本地（此前无视 conflictPolicy，
+    // MERGE 也全量覆盖并写入备份口令）。
+    if (wanted(com.hulicode.feature.backup.domain.RestoreCategory.BACKUP_SETTINGS) &&
+        conflictPolicy != com.hulicode.feature.backup.domain.ConflictPolicy.MERGE
+    ) {
         meta.autoBackup?.let { dto ->
             runCatching {
                 val repo = autoBackupSettingsRepository ?: return@runCatching
@@ -599,15 +606,17 @@ private fun countImAccounts(configJson: String): Int = runCatching {
 /** 还原群聊/外观素材/SSH 私钥的单个 tar 条目（本地文件区段）。 */
 internal fun BackupManagerImpl.restoreExtraFileEntry(
     entryName: String,
-    content: ByteArray
-): Boolean {
+    content: ByteArray,
+    conflictPolicy: com.hulicode.feature.backup.domain.ConflictPolicy =
+        com.hulicode.feature.backup.domain.ConflictPolicy.OVERWRITE
+): TarEntryRestoreOutcome {
     // 与其它恢复段一致：先定基目录+相对路径，再经 safeRestoreTarget
     // 做穿越与符号链接组件检查；此前直接 File(...).writeBytes 会跟随
     // 预埋符号链接把群聊/字体/SSH 私钥写到目录外。
     val (baseDir, relative) = when {
         entryName.startsWith(BackupManagerImpl.GROUPCHAT_PREFIX) -> {
             val rel = entryName.removePrefix(BackupManagerImpl.GROUPCHAT_PREFIX)
-            if (!isSafeRelativePath(rel)) return false
+            if (!isSafeRelativePath(rel)) return TarEntryRestoreOutcome.FAILED
             File(context.filesDir, "group_chat") to rel
         }
         entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX) -> {
@@ -615,37 +624,61 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
             when {
                 name.startsWith("background.") -> {
                     val ext = name.substringAfterLast('.').lowercase()
-                    if (ext !in setOf("jpg", "jpeg", "png", "webp")) return false
+                    if (ext !in setOf("jpg", "jpeg", "png", "webp")) return TarEntryRestoreOutcome.FAILED
                     File(context.filesDir, "backgrounds") to
                         "bg_${System.currentTimeMillis()}.$ext"
                 }
                 name.startsWith("font.") -> {
                     val ext = name.substringAfterLast('.').lowercase()
-                    if (ext !in setOf("ttf", "otf", "ttc")) return false
+                    if (ext !in setOf("ttf", "otf", "ttc")) return TarEntryRestoreOutcome.FAILED
                     File(context.filesDir, "fonts") to "custom.$ext"
                 }
-                else -> return false
+                else -> return TarEntryRestoreOutcome.FAILED
             }
         }
         entryName.startsWith(BackupManagerImpl.SSHKEYS_PREFIX) -> {
             val name = entryName.removePrefix(BackupManagerImpl.SSHKEYS_PREFIX)
             if (name.isBlank() || name.contains('/') || name.contains('\\') ||
                 name == "." || name == ".."
-            ) return false
+            ) return TarEntryRestoreOutcome.FAILED
             File(context.filesDir, "ssh_keys") to name
         }
-        else -> return false
+        else -> return TarEntryRestoreOutcome.FAILED
     }
     baseDir.mkdirs()
-    val target = safeRestoreTarget(baseDir, relative) ?: return false
+    val target = safeRestoreTarget(baseDir, relative) ?: return TarEntryRestoreOutcome.FAILED
+    // MERGE 只补充缺失：已有群聊状态/SSH 私钥不被备份覆盖（此前本段
+    // 无视 conflictPolicy，MERGE 也直接覆盖私钥与群聊文件）；背景图
+    // 目标名带时间戳恒为新文件，改按「已有背景素材/本轮已还原背景」
+    // 判定，字体按任一扩展名的既有 custom 字体判定。
+    if (conflictPolicy ==
+        com.hulicode.feature.backup.domain.ConflictPolicy.MERGE
+    ) {
+        val existing = when {
+            entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX + "background.") ->
+                pendingRestoredBackground != null ||
+                    baseDir.listFiles()?.any {
+                        it.isFile && it.name.startsWith("bg_")
+                    } == true
+            entryName.startsWith(BackupManagerImpl.APPEARANCE_PREFIX + "font.") ->
+                listOf("ttf", "otf", "ttc").any { ext ->
+                    val candidate = File(baseDir, "custom.$ext")
+                    candidate.exists() ||
+                        java.nio.file.Files.isSymbolicLink(candidate.toPath())
+                }
+            else -> target.exists() ||
+                java.nio.file.Files.isSymbolicLink(target.toPath())
+        }
+        if (existing) return TarEntryRestoreOutcome.SKIPPED
+    }
     target.parentFile?.mkdirs()
     // mkdirs 后复查：父链任一组件是符号链接一律拒绝（与工作区段一致）。
-    if (SecureFileIo.hasSymlinkComponent(baseDir.absoluteFile, target)) return false
+    if (SecureFileIo.hasSymlinkComponent(baseDir.absoluteFile, target)) return TarEntryRestoreOutcome.FAILED
     // 先写同目录随机临时文件再 rename，rename 不跟随目标链接。
-    val parent = target.parentFile ?: return false
+    val parent = target.parentFile ?: return TarEntryRestoreOutcome.FAILED
     val tmp = runCatching {
         File.createTempFile(".hulicode-restore-", ".tmp", parent)
-    }.getOrNull() ?: return false
+    }.getOrNull() ?: return TarEntryRestoreOutcome.FAILED
     try {
         tmp.writeBytes(content)
         try {
@@ -658,10 +691,10 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
             if (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath())) {
                 target.delete()
             }
-            if (!tmp.renameTo(target)) return false
+            if (!tmp.renameTo(target)) return TarEntryRestoreOutcome.FAILED
         }
     } catch (e: Exception) {
-        return false
+        return TarEntryRestoreOutcome.FAILED
     } finally {
         if (tmp.exists()) runCatching { tmp.delete() }
     }
@@ -682,7 +715,7 @@ internal fun BackupManagerImpl.restoreExtraFileEntry(
             rewriteGroupChatAvatarPaths(target)
         }
     }
-    return true
+    return TarEntryRestoreOutcome.RESTORED
 }
 
 /**

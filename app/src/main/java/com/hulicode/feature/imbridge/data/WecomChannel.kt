@@ -2,8 +2,14 @@ package com.hulicode.feature.imbridge.data
 
 import com.hulicode.feature.imbridge.domain.AttachmentKind
 import com.hulicode.feature.imbridge.domain.WecomCredential
+import com.hulicode.core.util.AppCoroutineExceptionHandler
 import java.io.IOException
-import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
@@ -11,6 +17,34 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+
+
+/**
+ * 企业微信回执 errcode 严格解析：字段缺失或非数字返回 null。
+ * 此前各处 optInt("errcode", 0) 把缺字段/字符串/非 JSON 响应
+ * 一律默认成 0=成功，平台拒绝或网关异常页都被误报发送成功。
+ */
+internal fun JSONObject.wecomErrcodeOrNull(): Int? =
+    (opt("errcode") as? Number)?.toInt()
+
+/**
+ * 校验企业微信 HTTP 回执：响应为空、非 JSON、缺 errcode、
+ * errcode 非 0 一律抛错，绝不静默当成功。返回解析出的 JSON。
+ */
+internal fun requireWecomSuccess(raw: String, action: String): JSONObject {
+    if (raw.isBlank()) throw IOException("企业微信${action}响应为空，无法确认结果")
+    val json = runCatching { JSONObject(raw) }.getOrNull()
+        ?: throw IOException("企业微信${action}响应不是合法 JSON：${raw.take(160)}")
+    val errcode = json.wecomErrcodeOrNull()
+        ?: throw IOException("企业微信${action}回执缺少 errcode：${raw.take(160)}")
+    if (errcode != 0) {
+        throw IOException(
+            "企业微信${action}失败（$errcode）：" +
+                json.optString("errmsg").ifBlank { raw.take(160) }
+        )
+    }
+    return json
+}
 
 /**
  * 企业微信「出站」通道：自建应用或群机器人 Webhook，均不需要公网回调。
@@ -31,30 +65,117 @@ class WecomChannel(
 
     @Volatile private var token: Token? = null
     private val tokenMutex = Mutex()
-    private val active = ConcurrentHashMap.newKeySet<String>()
+    private val lock = Any()
 
-    fun isConnected(): Boolean = credential.isApp || credential.isWebhook
+    @Volatile private var running = false
+
+    /** 已被平台回执验证过（自建应用 token 换取成功或一次发送 errcode=0）。 */
+    @Volatile private var verified = false
+    private var generation = 0
+    private var scope: CoroutineScope? = null
+
+    /**
+     * 是否可发送：出站通道无长连接，凭据齐全且已启动即可尝试发送，
+     * 首次发送的回执负责验证。状态上报的「已连接」另见 [verified]，
+     * 未经回执验证不报已连接。
+     */
+    fun isConnected(): Boolean = running && (credential.isApp || credential.isWebhook)
+
+    /** 是否已被平台回执验证（状态汇报的「已连接」口径）。 */
+    fun isVerified(): Boolean = running && verified
 
     fun start() {
-        active.add(KEY)
-        onStatus("connected", null)
+        val gen: Int
+        val newScope: CoroutineScope
+        synchronized(lock) {
+            if (running) return
+            running = true
+            verified = false
+            generation += 1
+            gen = generation
+            newScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
+            scope = newScope
+        }
+        onStatus("connecting", null)
+        if (credential.isApp) {
+            // 自建应用先换 token 验证凭据：errcode=0 才报已连接，
+            // 凭据错误立即报 error，不再无条件报已连接。
+            newScope.launch {
+                try {
+                    ensureToken()
+                    markVerified(gen)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    emitIfCurrent(gen, "error", (e.message ?: "企业微信凭据验证失败").take(200))
+                }
+            }
+        }
+        // Webhook 无不发送消息就能验证的接口：保持 connecting，
+        // 首次发送收到 errcode=0 回执后才报已连接（见 sendText/sendMedia）。
     }
 
     fun stop() {
-        active.remove(KEY)
+        val oldScope: CoroutineScope?
+        synchronized(lock) {
+            running = false
+            verified = false
+            generation += 1
+            oldScope = scope
+            scope = null
+        }
         token = null
+        oldScope?.cancel()
         onStatus("stopped", null)
     }
 
-    fun isActive(): Boolean = active.contains(KEY)
+    fun isActive(): Boolean = running
+
+    private fun currentGeneration(): Int = synchronized(lock) { generation }
+
+    private fun emitIfCurrent(gen: Int, state: String, detail: String?) {
+        synchronized(lock) {
+            if (!running || generation != gen) return
+        }
+        onStatus(state, detail)
+    }
+
+    private fun markVerified(gen: Int) {
+        synchronized(lock) {
+            if (!running || generation != gen || verified) return
+            verified = true
+        }
+        onStatus("connected", null)
+    }
+
+    /** 发送成功回执后验证通过；发送失败把错误刷到状态，不静默。 */
+    private suspend fun <T> withSendStatus(block: suspend () -> T): T {
+        val gen = currentGeneration()
+        return try {
+            val result = block()
+            markVerified(gen)
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // 发送失败后验证状态失效：下次成功回执重新报已连接。
+            synchronized(lock) { if (generation == gen) verified = false }
+            emitIfCurrent(gen, "error", (e.message ?: "企业微信发送失败").take(200))
+            throw e
+        }
+    }
 
     suspend fun sendText(target: String, text: String) {
         if (text.isBlank()) return
+        withSendStatus { sendTextChecked(target, text) }
+    }
+
+    private suspend fun sendTextChecked(target: String, text: String) {
         if (credential.isWebhook) {
             val payload = JSONObject()
                 .put("msgtype", "text")
                 .put("text", JSONObject().put("content", text))
-            postJson(credential.webhookUrl, payload, checkWecomErrcode = true)
+            postJson(credential.webhookUrl, payload)
             return
         }
         require(credential.isApp) { "企业微信凭据未配置完整" }
@@ -64,11 +185,15 @@ class WecomChannel(
             .put("agentid", credential.agentId.trim().toIntOrNull() ?: 0)
             .put("text", JSONObject().put("content", text))
             .put("safe", 0)
-        postJson("$API_BASE/cgi-bin/message/send?access_token=${ensureToken()}", payload, checkWecomErrcode = true)
+        postJson("$API_BASE/cgi-bin/message/send?access_token=${ensureToken()}", payload)
     }
 
     suspend fun sendMedia(target: String, name: String, bytes: ByteArray, kind: AttachmentKind) {
         if (bytes.isEmpty()) return
+        withSendStatus { sendMediaChecked(target, name, bytes, kind) }
+    }
+
+    private suspend fun sendMediaChecked(target: String, name: String, bytes: ByteArray, kind: AttachmentKind) {
         // 企业微信图片/文件消息都走 upload_media 换 media_id；群机器人仅支持 file 类型。
         val type = if (kind == AttachmentKind.IMAGE && !credential.isWebhook) "image" else "file"
         val mediaId = uploadMedia(type, name, bytes)
@@ -84,7 +209,7 @@ class WecomChannel(
         }
         val url = if (credential.isWebhook) credential.webhookUrl
         else "$API_BASE/cgi-bin/message/send?access_token=${ensureToken()}"
-        postJson(url, payload, checkWecomErrcode = true)
+        postJson(url, payload)
     }
 
     private suspend fun uploadMedia(type: String, name: String, bytes: ByteArray): String {
@@ -109,10 +234,7 @@ class WecomChannel(
         return client.newCall(request).await().use { response ->
             val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("企业微信上传素材失败 HTTP ${response.code}: ${text.take(160)}")
-            val json = runCatching { JSONObject(text) }.getOrNull()
-                ?: throw IOException("企业微信上传素材响应不是合法 JSON")
-            val errCode = json.optInt("errcode", 0)
-            if (errCode != 0) throw IOException("企业微信上传素材失败（$errCode）：${json.optString("errmsg")}")
+            val json = requireWecomSuccess(text, "上传素材")
             json.optString("media_id").takeIf { it.isNotBlank() }
                 ?: throw IOException("企业微信上传素材响应缺少 media_id")
         }
@@ -126,11 +248,8 @@ class WecomChannel(
         val json = client.newCall(request).await().use { response ->
             val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("获取企业微信 token 失败 HTTP ${response.code}: ${text.take(160)}")
-            runCatching { JSONObject(text) }.getOrNull()
-                ?: throw IOException("企业微信 token 响应不是合法 JSON")
+            requireWecomSuccess(text, "获取 token")
         }
-        val errCode = json.optInt("errcode", 0)
-        if (errCode != 0) throw IOException("获取企业微信 token 失败（$errCode）：${json.optString("errmsg")}")
         val value = json.optString("access_token")
         if (value.isBlank()) throw IOException("企业微信 token 响应缺少 access_token")
         val ttl = json.optLong("expires_in", 7200L).coerceAtLeast(60L) * 1000L
@@ -138,7 +257,7 @@ class WecomChannel(
         value
     }
 
-    private suspend fun postJson(url: String, payload: JSONObject, checkWecomErrcode: Boolean) {
+    private suspend fun postJson(url: String, payload: JSONObject) {
         val request = Request.Builder()
             .url(url)
             .post(payload.toString().toRequestBody(JSON))
@@ -146,14 +265,15 @@ class WecomChannel(
         client.newCall(request).await().use { response ->
             val text = response.readBoundedText()
             if (!response.isSuccessful) throw IOException("企业微信发送失败 HTTP ${response.code}: ${text.take(160)}")
-            if (checkWecomErrcode && text.isNotBlank()) {
-                val json = runCatching { JSONObject(text) }.getOrNull()
-                val errCode = json?.optInt("errcode", 0) ?: 0
-                if (errCode != 0) {
-                    // 40014/42001：token 失效，清缓存让下次重取。
-                    if (errCode == 40014 || errCode == 42001) token = null
-                    throw IOException("企业微信返回错误（$errCode）：${json?.optString("errmsg").orEmpty().ifBlank { text.take(160) }}")
-                }
+            // 回执必须带 errcode 且为 0 才算发送成功：空响应/非 JSON/
+            // 缺 errcode 都抛错，不再默认成功。
+            try {
+                requireWecomSuccess(text, "发送")
+            } catch (e: IOException) {
+                // 40014/42001：token 失效，清缓存让下次重取。
+                val errcode = runCatching { JSONObject(text).wecomErrcodeOrNull() }.getOrNull()
+                if (errcode == 40014 || errcode == 42001) token = null
+                throw e
             }
         }
     }
@@ -168,7 +288,6 @@ class WecomChannel(
 
     private companion object {
         const val API_BASE = "https://qyapi.weixin.qq.com"
-        const val KEY = "wecom"
         val JSON = "application/json; charset=utf-8".toMediaType()
     }
 }

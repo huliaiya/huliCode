@@ -797,7 +797,7 @@ class ImBridgeManager @Inject constructor(
         val channel = WecomChannel(credential, httpClient) { state, detail -> onChannelStatus(account.id, state, detail) }
         wecomChannels[account.id] = channel
         channel.start()
-        return StartResult(true, "已连接「${account.label}」（仅出站）")
+        return StartResult(true, "正在验证「${account.label}」凭据（仅出站，验证通过后显示已连接）")
     }
 
     private fun kindDisplayName(kind: ChannelKind): String = when (kind) {
@@ -3227,7 +3227,7 @@ class ImBridgeManager @Inject constructor(
                 val connected = when (account.kind) {
                     ChannelKind.QQ -> qqChannels[account.id]?.isConnected() == true
                     ChannelKind.WEIXIN -> weixinChannels[account.id]?.isConnected() == true
-                    ChannelKind.WECOM -> wecomChannels[account.id]?.isConnected() == true
+                    ChannelKind.WECOM -> wecomChannels[account.id]?.isVerified() == true
                     ChannelKind.TELEGRAM -> telegramChannels[account.id]?.isConnected() == true
                     ChannelKind.DISCORD -> discordChannels[account.id]?.isConnected() == true
                     ChannelKind.SLACK -> slackChannels[account.id]?.isConnected() == true

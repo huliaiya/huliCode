@@ -197,16 +197,67 @@ object AgentModule {
             }
             // 已发布迁移 73/74 会误清 aiapi 付费条目的 Key（文件冻结不可改）：
             // 备份完成后、Room 触发迁移前快照付费行，76/78 号迁移恢复。
-            // fail-closed：快照失败或版本读不出（=0）时绝不放行迁移，
-            // 无快照跑 73/74 会清掉付费 Key；阻断打开、原库未动，
-            // 下次启动重试快照。已在 74+ 的设备误清已发生、救不回，
-            // 不阻断（shouldBlockMigration 已按版本判定）。
+            // fail-closed 但不永久卡死：快照失败先阻断重试（原库未动）；
+            // 库确定性损坏时隔离原库保留后空库重建（迁移本就跑不了，
+            // 此前每启动都卡在救援阻断、永远进不去）；其他失败连续达
+            // 上限后降级——升级前备份完整则跳过救援继续迁移（Key 在
+            // 备份里），备份不完整则同样隔离保留重建。已在 74+ 的设备
+            // 误清已发生、救不回，不阻断（decide 已按版本判定）。
             val rescue = PaidProviderRescue.snapshotBeforeFrozenCleanup(dbFile, currentVersion)
-            if (PaidProviderRescue.shouldBlockMigration(currentVersion, rescue)) {
-                throw DatabaseBlockedException(
-                    "升级前付费供应商快照失败，已阻断打开以免迁移误清付费 Key" +
-                        "（原库未动），请重新打开应用重试；反复失败请保留数据并反馈"
-                )
+            val rescueFailed = rescue.outcome ==
+                PaidProviderRescue.SnapshotOutcome.FAILED && currentVersion <= 73
+            val failedAttempts = if (rescueFailed) {
+                PaidProviderRescue.recordFailedAttempt(dbFile, currentVersion)
+            } else {
+                0
+            }
+            val backupLabel = if (currentVersion > 0) "v$currentVersion" else "unknown"
+            val preUpgradeBackup = java.io.File(
+                dbFile.parentFile,
+                "${dbFile.name}.bak-$backupLabel-to-v${AgentDatabase.SCHEMA_VERSION}"
+            )
+            when (PaidProviderRescue.decide(
+                currentVersion, rescue, failedAttempts,
+                preUpgradeBackupComplete =
+                    DatabaseOpenGuard.isBackupComplete(preUpgradeBackup)
+            )) {
+                PaidProviderRescue.Decision.PROCEED ->
+                    PaidProviderRescue.clearFailedAttempts(dbFile)
+                PaidProviderRescue.Decision.BLOCK_RETRY ->
+                    throw DatabaseBlockedException(
+                        "升级前付费供应商快照失败，已阻断打开以免迁移误清付费 Key" +
+                            "（原库未动，第 $failedAttempts/" +
+                            "${PaidProviderRescue.MAX_SNAPSHOT_ATTEMPTS} 次），" +
+                            "请重新打开应用重试"
+                    )
+                PaidProviderRescue.Decision.SKIP_RESCUE_DEGRADED -> {
+                    PaidProviderRescue.clearFailedAttempts(dbFile)
+                    FileLogger.w(
+                        "AgentModule",
+                        "付费供应商快照连续失败 $failedAttempts 次，降级跳过救援继续迁移；" +
+                            "付费 Key 可能被 73/74 清理，升级前备份 ${preUpgradeBackup.name} 保留可找回"
+                    )
+                }
+                PaidProviderRescue.Decision.QUARANTINE_REBUILD -> {
+                    val quarantined = DatabaseOpenGuard.quarantine(dbFile)
+                    if (quarantined == null &&
+                        (dbFile.exists() ||
+                            java.io.File(dbFile.path + "-wal").exists() ||
+                            java.io.File(dbFile.path + "-journal").exists() ||
+                            java.io.File(dbFile.path + "-shm").exists())
+                    ) {
+                        throw DatabaseBlockedException(
+                            "数据库已损坏且原库隔离失败，已阻断打开保留现场（原库未删），" +
+                                "请保留数据并反馈"
+                        )
+                    }
+                    PaidProviderRescue.clearFailedAttempts(dbFile)
+                    FileLogger.e(
+                        "AgentModule",
+                        "付费供应商救援失败且库不可迁移（${rescue.failureKind}），" +
+                            "原库已隔离保留到 ${quarantined?.name}，将以空库重建"
+                    )
+                }
             }
         }
         // 强制打开以在此处触发迁移。瞬时错误（磁盘满/锁/IO）绝不隔离重建：

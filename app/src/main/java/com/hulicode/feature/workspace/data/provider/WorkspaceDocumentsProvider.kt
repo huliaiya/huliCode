@@ -258,7 +258,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         }
         if (!inRoots) return false
         // 配置目录里的凭据类文件不对外暴露：mcp.json（含 headers 密钥）、
-        // credential-env.sh（明文注入凭据）等即使拿到 SAF 根授权也读不到、
+        // credential-env-*.sh（按会话隔离的明文注入凭据）等即使拿到 SAF 根授权也读不到、
         // 列不出、删不掉。工作区 projects 下的用户文件不受影响。
         val configRoot = File(base, "hulicode").path
         if (path.startsWith("$configRoot/")) {

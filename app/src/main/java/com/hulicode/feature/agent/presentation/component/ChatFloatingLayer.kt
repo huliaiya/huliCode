@@ -151,6 +151,7 @@ internal fun ChatFloatingLayer(
                     )
                 }
             }
+            androidx.compose.runtime.SideEffect { com.hulicode.feature.agent.presentation.notification.AgentFloatingWindowManager.sharedInfoLines = lines }
             EdgeInfoWidget(lines = lines)
         }
         val refreshDashboard: (String) -> Unit = { reason ->

@@ -16,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -46,6 +47,9 @@ class WecomBotChannel(
     private val onStatus: (String, String?) -> Unit,
     private val onMessage: (IncomingMessage) -> Unit
 ) {
+    /** 发送回执：平台对每条 aibot_send_msg/aibot_respond_msg 按 req_id 回 errcode。 */
+    private data class Receipt(val errcode: Int, val errmsg: String)
+
     /** 一次连接尝试的句柄：closed 在断开/失败/订阅被拒/被踢时完成一次。 */
     private class Connection {
         val subscribeReqId: String = UUID.randomUUID().toString()
@@ -57,7 +61,58 @@ class WecomBotChannel(
         /** 最近一次 ping 的 req_id，用于认领心跳回执。 */
         @Volatile var lastPingReqId: String? = null
 
+        /** 本条连接最近一帧时刻（心跳看守用），不与新连接共享。 */
+        @Volatile var lastFrameAtMs: Long = System.currentTimeMillis()
+
+        // 待认领的发送回执：req_id -> 等待队列（respond_msg 复用回调
+        // req_id，同一 req_id 可能并发多条回复，按 FIFO 认领）。
+        private val receiptLock = Any()
+        private val pendingReceipts = HashMap<String, ArrayDeque<CompletableDeferred<Receipt>>>()
+        private var finished = false
+
+        /** 登记回执等待者；连接已终局返回 null，调用方立即报错不静默。 */
+        fun registerReceipt(reqId: String): CompletableDeferred<Receipt>? =
+            synchronized(receiptLock) {
+                if (finished) {
+                    null
+                } else {
+                    val deferred = CompletableDeferred<Receipt>()
+                    pendingReceipts.getOrPut(reqId) { ArrayDeque() }.addLast(deferred)
+                    deferred
+                }
+            }
+
+        fun removeReceipt(reqId: String, deferred: CompletableDeferred<Receipt>) {
+            synchronized(receiptLock) {
+                val queue = pendingReceipts[reqId] ?: return
+                queue.remove(deferred)
+                if (queue.isEmpty()) pendingReceipts.remove(reqId)
+            }
+        }
+
+        /** 回执帧认领最旧等待者；无人等待（已超时放弃）返回 false。 */
+        fun completeReceipt(reqId: String, receipt: Receipt): Boolean =
+            synchronized(receiptLock) {
+                val queue = pendingReceipts[reqId] ?: return false
+                val deferred = queue.removeFirstOrNull() ?: return false
+                if (queue.isEmpty()) pendingReceipts.remove(reqId)
+                deferred.complete(receipt)
+                true
+            }
+
         fun finish(outcome: Outcome) {
+            val waiters: List<CompletableDeferred<Receipt>>
+            synchronized(receiptLock) {
+                if (finished) return
+                finished = true
+                waiters = pendingReceipts.values.flatMap { it.toList() }
+                pendingReceipts.clear()
+            }
+            // 连接终局时所有未收到回执的发送立即失败，不让调用方
+            // 干等超时、更不能误报成功。
+            waiters.forEach {
+                it.completeExceptionally(IOException("企业微信机器人连接已断开：${outcome.detail}"))
+            }
             if (!closed.isCompleted) closed.complete(outcome)
         }
     }
@@ -83,7 +138,6 @@ class WecomBotChannel(
     @Volatile private var ws: WebSocket? = null
     @Volatile private var subscribed = false
     @Volatile private var current: Connection? = null
-    @Volatile private var lastFrameAtMs = 0L
 
     // 以下字段只在 lock 内读写。
     private var generation = 0
@@ -125,17 +179,21 @@ class WecomBotChannel(
     fun stop() {
         val socket: WebSocket?
         val oldScope: CoroutineScope?
+        val connection: Connection?
         synchronized(lock) {
             running = false
             generation += 1
             socket = ws
             ws = null
             subscribed = false
+            connection = current
             current = null
             oldScope = scope
             scope = null
             loopJob = null
         }
+        // 未收到回执的发送立即失败，不等 socket 回调/回执超时。
+        connection?.finish(Outcome("连接已停止"))
         // cancel 立即释放 socket 与读写线程，不等关闭握手：
         // 删除/禁用机器人后必须马上停干净，不依赖重启回收。
         runCatching { socket?.cancel() }
@@ -180,7 +238,7 @@ class WecomBotChannel(
         loopScope: CoroutineScope,
         connection: Connection
     ): Outcome {
-        lastFrameAtMs = System.currentTimeMillis()
+        connection.lastFrameAtMs = System.currentTimeMillis()
         synchronized(lock) {
             if (!running || generation != gen) throw CancellationException("通道已停止")
             current = connection
@@ -200,10 +258,21 @@ class WecomBotChannel(
             }
         }
         val heartbeat = loopScope.launch { heartbeatLoop(gen, connection, socket) }
+        // 订阅看守：socket 连上但订阅回执迟迟不来（或回执缺 errcode
+        // 被当普通帧吞掉）时，此前 ping 回执能把 lastFrame 一直刷新、
+        // 连接永远停在「连接中」不重连。超时按订阅失败收尾重连。
+        val subscribeWatchdog = loopScope.launch {
+            delay(SUBSCRIBE_TIMEOUT_MS)
+            if (isLive(gen, connection) && connection.subscribedAtMs == 0L) {
+                connection.finish(Outcome("订阅超时，未收到订阅回执，正在重连"))
+                runCatching { socket.cancel() }
+            }
+        }
         try {
             return connection.closed.await()
         } finally {
             heartbeat.cancel()
+            subscribeWatchdog.cancel()
             synchronized(lock) {
                 if (ws === socket) ws = null
                 if (current === connection) {
@@ -222,7 +291,7 @@ class WecomBotChannel(
                     runCatching { webSocket.cancel() }
                     return
                 }
-                lastFrameAtMs = System.currentTimeMillis()
+                connection.lastFrameAtMs = System.currentTimeMillis()
                 val sent = webSocket.send(
                     JSONObject()
                         .put("cmd", "aibot_subscribe")
@@ -238,7 +307,7 @@ class WecomBotChannel(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!isLive(gen, connection)) return
-                lastFrameAtMs = System.currentTimeMillis()
+                connection.lastFrameAtMs = System.currentTimeMillis()
                 if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                 // 入站处理异常不能打死 OkHttp 读线程，也不能刷状态/日志。
                 runCatching { handleFrame(connection, text) }
@@ -264,7 +333,7 @@ class WecomBotChannel(
         while (running && isLive(gen, connection)) {
             delay(HEARTBEAT_MS)
             if (!running || !isLive(gen, connection)) return
-            if (System.currentTimeMillis() - lastFrameAtMs > HEARTBEAT_TIMEOUT_MS) {
+            if (System.currentTimeMillis() - connection.lastFrameAtMs > HEARTBEAT_TIMEOUT_MS) {
                 connection.finish(Outcome("心跳超时，正在重连"))
                 runCatching { socket.cancel() }
                 return
@@ -287,35 +356,64 @@ class WecomBotChannel(
     private fun handleFrame(connection: Connection, text: String) {
         val frame = runCatching { JSONObject(text) }.getOrNull() ?: return
         val reqId = frame.optJSONObject("headers")?.optString("req_id").orEmpty()
-        val hasErrcode = frame.has("errcode")
-        val errcode = if (hasErrcode) frame.optInt("errcode", 0) else 0
+        // errcode 必须存在且为数字才算回执：缺字段/字符串形态此前被
+        // optInt 默认成 0，订阅与发送都会误报成功。
+        val errcode = frame.wecomErrcodeOrNull()
 
-        // 订阅回执：只有 errcode=0 才算连上。此前从不处理回执，
-        // 状态永远停在「连接中」；订阅被拒也只报一次错、socket 不关不重连。
-        if (hasErrcode && reqId == connection.subscribeReqId) {
-            if (errcode == 0) {
-                connection.subscribedAtMs = System.currentTimeMillis()
-                synchronized(lock) {
-                    if (current === connection) subscribed = true
-                }
-                emitStatus("connected", null)
-            } else {
-                val errmsg = frame.optString("errmsg").take(160)
-                connection.finish(
-                    Outcome("订阅失败（$errcode）${if (errmsg.isNotBlank()) "：$errmsg" else ""}")
+        // 订阅回执：只有 errcode=0 才算连上、才报已连接。
+        if (reqId == connection.subscribeReqId) {
+            when {
+                errcode == null -> connection.finish(
+                    Outcome("订阅回执缺少 errcode，正在重连")
                 )
+                errcode == 0 -> {
+                    // 重复订阅回执不重复报已连接、不刷新稳定存活计时。
+                    if (connection.subscribedAtMs == 0L) {
+                        val stillCurrent = synchronized(lock) {
+                            if (running && current === connection) {
+                                connection.subscribedAtMs = System.currentTimeMillis()
+                                subscribed = true
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (stillCurrent) emitStatus("connected", null)
+                    }
+                }
+                else -> {
+                    val errmsg = frame.optString("errmsg").take(160)
+                    connection.finish(
+                        Outcome("订阅失败（$errcode）${if (errmsg.isNotBlank()) "：$errmsg" else ""}")
+                    )
+                }
             }
             return
         }
-        // 心跳回执：失败说明连接已不可用，交给退避重连。
-        if (hasErrcode && reqId.isNotBlank() && reqId == connection.lastPingReqId) {
-            if (errcode != 0) {
+        // 心跳回执：失败/缺 errcode 说明连接已不可用，交给退避重连。
+        if (reqId.isNotBlank() && reqId == connection.lastPingReqId) {
+            if (errcode == null) {
+                connection.finish(Outcome("心跳回执缺少 errcode，正在重连"))
+            } else if (errcode != 0) {
                 connection.finish(Outcome("心跳失败（$errcode），正在重连"))
             }
             return
         }
+        // 发送回执：按 req_id 认领等待者，errcode 非 0 由 sendText
+        // 抛给调用方，不再静默吞掉（此前回执帧直接落 else 忽略，
+        // 平台拒绝也报发送成功）。
+        val cmd = frame.optString("cmd")
+        if (errcode != null && reqId.isNotBlank() &&
+            cmd != "aibot_msg_callback" && cmd != "aibot_event_callback"
+        ) {
+            connection.completeReceipt(
+                reqId,
+                Receipt(errcode, frame.optString("errmsg").take(160))
+            )
+            return
+        }
 
-        when (frame.optString("cmd")) {
+        when (cmd) {
             "aibot_msg_callback" -> {
                 val body = frame.optJSONObject("body") ?: return
                 parseMessage(body, reqId)?.let { message ->
@@ -334,7 +432,7 @@ class WecomBotChannel(
                 }
                 // enter_chat 等其余事件忽略即可。
             }
-            else -> Unit // 回复/主动推送的回执等：不刷状态，避免高频 UI 更新。
+            else -> Unit
         }
     }
 
@@ -383,14 +481,21 @@ class WecomBotChannel(
     }
 
     suspend fun sendText(target: String, text: String) {
-        val socket = ws
-        if (!running || socket == null || !subscribed) {
-            throw IOException("企业微信机器人未连接")
+        // 原子捕获当前连接：发送与回执等待必须落在同一条连接上，
+        // 不能 socket 是旧的、回执等在新的上（或反之）。
+        val (connection, socket) = synchronized(lock) {
+            val conn = current
+            val sock = ws
+            if (!running || conn == null || sock == null || !subscribed) {
+                throw IOException("企业微信机器人未连接")
+            }
+            conn to sock
         }
         val info = targets[target]
-        val payload = if (info != null && info.reqId.isNotBlank() &&
+        val respondInWindow = info != null && info.reqId.isNotBlank() &&
             System.currentTimeMillis() - info.atMs < RESPOND_WINDOW_MS
-        ) {
+        val sendReqId = if (respondInWindow) info!!.reqId else UUID.randomUUID().toString()
+        val payload = if (respondInWindow) {
             // 回复回调：必须透传回调 req_id；respond_msg 只接受 stream 形态，
             // 此前发 text+chatid 且 req_id 用随机值，回复会被平台拒绝。
             JSONObject()
@@ -417,7 +522,7 @@ class WecomBotChannel(
                 ?: throw IOException("企业微信机器人回复目标未知")
             JSONObject()
                 .put("cmd", "aibot_send_msg")
-                .put("headers", JSONObject().put("req_id", UUID.randomUUID().toString()))
+                .put("headers", JSONObject().put("req_id", sendReqId))
                 .put(
                     "body",
                     JSONObject()
@@ -427,8 +532,26 @@ class WecomBotChannel(
                         .put("text", JSONObject().put("content", text))
                 )
         }
-        if (!socket.send(payload.toString())) {
-            throw IOException("企业微信机器人发送失败（连接已断开）")
+        // 先登记回执等待者再发送，避免回执先到无人认领；
+        // socket.send 返回 true 只说明入队，不算发送成功——
+        // 必须等平台按 req_id 回 errcode=0 才报成功，errcode 非 0、
+        // 超时无回执、等待期间断开都抛给调用方，不静默。
+        val receiptWaiter = connection.registerReceipt(sendReqId)
+            ?: throw IOException("企业微信机器人连接已断开")
+        try {
+            if (!socket.send(payload.toString())) {
+                throw IOException("企业微信机器人发送失败（连接已断开）")
+            }
+            val receipt = withTimeoutOrNull(SEND_RECEIPT_TIMEOUT_MS) { receiptWaiter.await() }
+                ?: throw IOException("企业微信机器人发送超时：未收到平台回执")
+            if (receipt.errcode != 0) {
+                throw IOException(
+                    "企业微信机器人发送失败（${receipt.errcode}）" +
+                        if (receipt.errmsg.isNotBlank()) "：${receipt.errmsg}" else ""
+                )
+            }
+        } finally {
+            connection.removeReceipt(sendReqId, receiptWaiter)
         }
     }
 
@@ -480,6 +603,12 @@ class WecomBotChannel(
         /** 连接稳定存活达到此时长后断开，重连退避才重置。 */
         const val STABLE_CONNECTION_MS = 60_000L
         const val HEARTBEAT_MS = 30_000L
+
+        /** 订阅回执等待上限：超时按订阅失败重连，不无限停在连接中。 */
+        const val SUBSCRIBE_TIMEOUT_MS = 15_000L
+
+        /** 发送回执等待上限：超时未收到 errcode 回执按发送失败抛错。 */
+        const val SEND_RECEIPT_TIMEOUT_MS = 15_000L
         const val HEARTBEAT_TIMEOUT_MS = 75_000L
 
         /** respond_msg 流式回复窗口：官方要求开始后 10 分钟内 finish，留余量。 */

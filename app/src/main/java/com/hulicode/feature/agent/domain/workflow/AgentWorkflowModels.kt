@@ -95,7 +95,15 @@ data class LlmCallResult(
      * 插话重发时工作流以此为锚点只估算新增尾部消息，走快速通道跳过
      * 全量估算/压缩检查/提示词刷新，不再为重发白等一轮本地前置处理。
      */
-    val predictedInputTokens: Int = 0
+    val predictedInputTokens: Int = 0,
+    /**
+     * 本次逻辑请求已消耗的用户重试次数（内层超窗瘦身/参数纠正/
+     * provider 原样重试 + 外层压缩重发共用一份预算）。nextAction
+     * 为 InitRequest 重发时工作流须把此值带进下一次 call，
+     * 否则每轮重入都拿到全新预算、内+外叠加超发；成功/报错/
+     * 工具轮次后清零，新逻辑请求重新计。
+     */
+    val retriesConsumed: Int = 0
 )
 
 /** 批量工具执行结果：携带 toolCall 元信息，供最后按原始顺序组装 ToolResultMessage。 */

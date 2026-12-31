@@ -84,6 +84,9 @@ class AgentFloatingWindowManager @Inject constructor(
     /** 拖动中：渲染不得把窗口拽回旧坐标、不得重排贴边计时打断拖动。 */
     private var dragging = false
     private var collapsed = false
+    /** 点小狐狸展开的信息面板（上下文构成/负载）；后台时强制收起，信息件不显示。 */
+    private var infoExpanded = false
+    private val infoLines: List<String> get() = sharedInfoLines
 
     /** 收起态是否贴在边缘（定时自动贴边/拖到边缘）；收起态拖到中间停住时为 false。 */
     private var collapsedAtEdge = false
@@ -245,7 +248,9 @@ class AgentFloatingWindowManager @Inject constructor(
         val widthPx = if (collapsed) {
             (floatingWindowDockedWidthDp(s) * density).toInt()
         } else expandedWidthPx
-        val heightPx = sizePx
+        if (!inForeground) infoExpanded = false
+        val infoHeightPx = if (infoExpanded && !collapsed && infoLines.isNotEmpty()) ((infoLines.size * 18 + 16) * density).toInt() else 0
+        val heightPx = sizePx + infoHeightPx
         val margin = (12 * density).toInt()
         // 外部写入的新位置（appControl set_setting 等）实时采纳：此前只在
         // expandedX<0 时读一次设置，AI 改 positionX/Y 后窗口纹丝不动。
@@ -412,13 +417,17 @@ class AgentFloatingWindowManager @Inject constructor(
         lp: WindowManager.LayoutParams
     ) {
         fox.alpha = s.opacityPercent / 100f
-        fox.setContent(c, sizePx, s.showText, s.showStatusDot, collapsed, dockRight)
+        fox.setContent(c, sizePx, s.showText, s.showStatusDot, collapsed, dockRight, if (infoExpanded) infoLines else emptyList())
         fox.onTap = {
             if (collapsed) {
                 collapsed = false
                 collapsedAtEdge = false
                 render(settings, content.value, foreground.value)
                 scheduleCollapse(settings)
+            } else if (infoLines.isNotEmpty() && foreground.value) {
+                // 点小狐狸先展开/收起信息面板；无信息时保持原行为跳回会话。
+                infoExpanded = !infoExpanded
+                render(settings, content.value, foreground.value)
             } else {
                 openSession(content.value?.sessionId)
             }
@@ -548,7 +557,11 @@ class AgentFloatingWindowManager @Inject constructor(
         runCatching { context.startActivity(intent) }
     }
 
-    private companion object { const val TAG = "FloatingWindow" }
+    companion object {
+        private const val TAG = "FloatingWindow"
+        /** 对话页发布的上下文构成/负载行，点小狐狸展开查看；后台强制收起。 */
+        @Volatile var sharedInfoLines: List<String> = emptyList()
+    }
 }
 
 /**
@@ -567,6 +580,7 @@ internal class FoxFloatingView(context: Context) : View(context) {
     private var showStatusDot: Boolean = true
     private var collapsed: Boolean = false
     private var dockRight: Boolean = true
+    private var infoLines: List<String> = emptyList()
     private val foxBitmap by lazy { FoxIconBitmap.load(context) }
     private val foxPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(235, 24, 24, 28) }
@@ -587,12 +601,13 @@ internal class FoxFloatingView(context: Context) : View(context) {
         showText: Boolean = true,
         showStatusDot: Boolean = true,
         collapsed: Boolean = false,
-        dockRight: Boolean = true
+        dockRight: Boolean = true,
+        infoLines: List<String> = emptyList()
     ) {
         // 内容没变不重绘：上游高频推状态时避免无谓 invalidate。
         if (content == c && this.iconSizePx == iconSizePx && this.showText == showText &&
             this.showStatusDot == showStatusDot && this.collapsed == collapsed &&
-            this.dockRight == dockRight
+            this.dockRight == dockRight && this.infoLines == infoLines
         ) return
         content = c
         this.iconSizePx = iconSizePx
@@ -600,6 +615,7 @@ internal class FoxFloatingView(context: Context) : View(context) {
         this.showStatusDot = showStatusDot
         this.collapsed = collapsed
         this.dockRight = dockRight
+        this.infoLines = infoLines
         contentDescription = c.statusLabel
         invalidate()
     }
@@ -708,12 +724,20 @@ internal class FoxFloatingView(context: Context) : View(context) {
         val h = height.toFloat()
         val w = width.toFloat()
         val density = resources.displayMetrics.density
-        // 胶囊底
-        canvas.drawRoundRect(RectF(0f, 0f, w, h), h / 2, h / 2, bgPaint)
+        val capsuleH = iconSizePx.toFloat().coerceIn(1f, h)
+        // 胶囊底（信息面板展开时胶囊只占顶部，面板在下方不透字）
+        canvas.drawRoundRect(RectF(0f, 0f, w, capsuleH), capsuleH / 2, capsuleH / 2, bgPaint)
+        if (infoLines.isNotEmpty() && h > capsuleH) {
+            canvas.drawRoundRect(RectF(0f, capsuleH + 4 * density, w, h), 12 * density, 12 * density, bgPaint)
+            subPaint.textSize = 11 * density
+            infoLines.forEachIndexed { i, line ->
+                canvas.drawText(ellipsize(line, subPaint, w - 20 * density), 10 * density, capsuleH + (22 + i * 18) * density, subPaint)
+            }
+        }
         foxBitmap?.let { bitmap ->
-            val inset = h * 0.03f
+            val inset = capsuleH * 0.03f
             // 贴边与展开都完整绘制小狐狸，不负偏移、不半隐藏。
-            val foxRect = RectF(inset, inset, h - inset, h - inset)
+            val foxRect = RectF(inset, inset, capsuleH - inset, capsuleH - inset)
             canvas.drawBitmap(bitmap, null, foxRect, foxPaint)
         }
         if (showStatusDot) {
@@ -724,10 +748,10 @@ internal class FoxFloatingView(context: Context) : View(context) {
                 FloatingStatusKind.COMPACTING -> Color.rgb(192, 132, 252)
                 FloatingStatusKind.ERROR -> Color.rgb(248, 113, 113)
             }
-            canvas.drawCircle(h * 0.82f, h * 0.22f, h * 0.09f, dotPaint)
+            canvas.drawCircle(capsuleH * 0.82f, capsuleH * 0.22f, capsuleH * 0.09f, dotPaint)
         }
         if (!collapsed && showText) {
-            val textX = h + 4 * density
+            val textX = capsuleH + 4 * density
             titlePaint.textSize = 13 * density
             subPaint.textSize = 11 * density
             val maxTextW = w - textX - 10 * density
@@ -744,8 +768,8 @@ internal class FoxFloatingView(context: Context) : View(context) {
                     ellipsizeCacheValue = it
                 }
             }
-            canvas.drawText(statusText, textX, h * 0.44f, titlePaint)
-            canvas.drawText(titleText, textX, h * 0.72f, subPaint)
+            canvas.drawText(statusText, textX, capsuleH * 0.44f, titlePaint)
+            canvas.drawText(titleText, textX, capsuleH * 0.72f, subPaint)
         }
     }
 
