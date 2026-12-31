@@ -69,6 +69,7 @@ class BackgroundSettingsRepository @Inject constructor(
         val extension = extensionFor(uri)
         var target = File(context.filesDir, "backgrounds/bg_${System.currentTimeMillis()}.$extension")
         target.parentFile?.mkdirs()
+        var failureReason = R.string.settings_background_image_copy_failed
         val copied = withContext(Dispatchers.IO) {
             runCatching {
                 val input = context.contentResolver.openInputStream(uri)
@@ -83,7 +84,10 @@ class BackgroundSettingsRepository @Inject constructor(
                             val n = stream.read(buffer)
                             if (n < 0) break
                             total += n
-                            if (total > MAX_BACKGROUND_BYTES) return@runCatching false
+                            if (total > MAX_BACKGROUND_BYTES) {
+                                failureReason = R.string.settings_background_image_too_large
+                                return@runCatching false
+                            }
                             output.write(buffer, 0, n)
                         }
                     }
@@ -95,6 +99,7 @@ class BackgroundSettingsRepository @Inject constructor(
         // 路径照样写进 DataStore，背景层解码失败静默不画、设置里还
         // 显示已设置。先试 ImageDecoder 转码 jpg，仍不行就拒绝并提示，
         // 不写路径、旧背景保持不变。
+        if (copied) failureReason = R.string.settings_background_image_undecodable
         val usable = copied && withContext(Dispatchers.IO) {
             if (isDecodable(target)) true else {
                 val transcoded = transcodeToJpeg(target)
@@ -110,11 +115,7 @@ class BackgroundSettingsRepository @Inject constructor(
             // 明确提示，不再静默失败让用户以为设上了。
             withContext(Dispatchers.IO) { runCatching { target.delete() } }
             withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    context,
-                    R.string.settings_background_image_failed,
-                    Toast.LENGTH_LONG
-                ).show()
+                Toast.makeText(context, failureReason, Toast.LENGTH_LONG).show()
             }
             return false
         }
@@ -134,6 +135,11 @@ class BackgroundSettingsRepository @Inject constructor(
             }
         }
         oldPath?.let { runCatching { File(it).delete() } }
+        // 成功明确反馈：此前选图无任何提示，壁纸又被近不透明卡面/抽屉
+        // 盖住，用户无法区分没落盘还是没透出。
+        withContext(Dispatchers.Main) {
+            Toast.makeText(context, R.string.settings_background_image_set, Toast.LENGTH_SHORT).show()
+        }
         return true
     }
 

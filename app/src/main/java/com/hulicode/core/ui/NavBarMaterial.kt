@@ -198,9 +198,12 @@ fun drawerContainerColor(): Color {
     // 玻璃/自定义背景下抽屉走高不透明磨砂（透出背景图但不透下层文字），
     // 此前一律实心与液态玻璃全站不一致、侧栏像贴上去的白板。
     if (com.hulicode.core.theme.LocalMiuiGlobal.current) {
-        // 全局 MIUI 抽屉：miuix surfaceContainer 面，留 4% 透出背景图
-        // 与顶部状态栏区同材质，不再整块实心白板；下层文字不透出。
-        return MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f)
+        // 全局 MIUI 抽屉：有自定义背景图时（页面底透明）卡面 alpha 0.86，
+        // 壁纸明确透出；无背景图维持纯色面。此前恒 0.96 再叠抽屉面层
+        // 合成近实心，壁纸等于没设。
+        return MaterialTheme.colorScheme.surfaceContainer.copy(
+            alpha = if (MaterialTheme.colorScheme.background.alpha < 1f) 0.86f else 1f
+        )
     }
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current ||
         MaterialTheme.colorScheme.background.alpha < 1f

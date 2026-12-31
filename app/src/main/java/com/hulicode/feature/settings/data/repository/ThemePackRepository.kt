@@ -389,6 +389,22 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
 
     private suspend fun recoverLocked() {
         if (recovered) return
+        // 旧版背景不透明度上限 0.2（滑块 100%=0.2、默认存 0.15）：升级后
+        // 按新口径只剩 15% 不透明，壁纸若有若无且用户不重选图永远不抬升。
+        // 一次性迁移：存量 alpha 在 (0,0.2] 且有个人图时乘 5 还原旧滑块
+        // 百分比（0.15->75%）；迁移后用户再拖到低值按新口径原样保留。
+        val initialPrefs = context.themeDataStore.data.first()
+        if (initialPrefs[BACKGROUND_ALPHA_MIGRATED_KEY] != true) {
+            context.themeDataStore.edit { prefs ->
+                val alpha = prefs[BACKGROUND_ALPHA_KEY]
+                if (alpha != null && alpha > 0f && alpha <= 0.2f &&
+                    prefs[BACKGROUND_IMAGE_KEY] != null
+                ) {
+                    prefs[BACKGROUND_ALPHA_KEY] = (alpha * 5f).coerceIn(0f, 1f)
+                }
+                prefs[BACKGROUND_ALPHA_MIGRATED_KEY] = true
+            }
+        }
         val prefs = context.themeDataStore.data.first()
         val encoded = prefs[PENDING]
         if (encoded != null) {

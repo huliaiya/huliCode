@@ -78,7 +78,6 @@ import com.hulicode.core.ui.pageExit
 import com.hulicode.core.ui.rememberEndDrawerState
 import com.hulicode.core.ui.rememberImageViewerState
 import com.hulicode.core.ui.rememberViewerDecodeSpec
-import com.hulicode.core.ui.drawerContainerColor
 import com.hulicode.core.ui.opaqueOverlayColor
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import com.hulicode.feature.agent.presentation.component.chatImageLoader
@@ -261,10 +260,10 @@ fun AppNavigation(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 侧边栏已打开或正在打开时，系统返回键先收起侧边栏；正在关闭的抽屉不再吞返回。
-    BackHandler(enabled = leftDrawerBlocking) {
-        scope.launch { drawerState.close() }
-    }
+    // 左抽屉返回键不在此处注册：宿主在 NavHost 之前注册会被页面/NavHost
+    // 后注册的返回处理抢先，对话页先退回对话列表、抽屉状态还开着残留盖在
+    // 列表上（真机反馈，与右抽屉 15413ee 同因）。改到内容之后注册（见下方
+    // ModalNavigationDrawer 之后），优先级高于页面返回、先关抽屉。
     LaunchedEffect(expanded) {
         if (expanded && (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open)) {
             drawerState.snapTo(DrawerValue.Closed)
@@ -279,6 +278,13 @@ fun AppNavigation(
             rightDrawerState.isOpenOrOpening
         ) {
             rightDrawerState.snapClose()
+        }
+        // 左抽屉同理：离开对话页立即收起，状态不跨页面残留盖到对话列表/
+        // 其他页面上（返回键先关抽屉是主防线，这里兜底程序化切页）。
+        if (currentRoute != null && currentRoute != "chat" && !expanded &&
+            (drawerState.isOpen || drawerState.targetValue == DrawerValue.Open)
+        ) {
+            drawerState.snapTo(DrawerValue.Closed)
         }
     }
 
@@ -941,7 +947,8 @@ fun AppNavigation(
                         modifier = Modifier
                             .width(drawerWidth())
                             .fillMaxHeight()
-                            .background(drawerContainerColor())
+                            // 不垫容器色：ChatDrawer 自带单层材质，再垫一层
+                            // 近不透明容器色会把壁纸合成到几乎看不见。
                     ) {
                         sidebarStateHolder.SaveableStateProvider("chat-sidebar") {
                             drawerBody(currentRoute == "chat" && sidebarWidth > 0.dp)
@@ -976,7 +983,9 @@ fun AppNavigation(
                     // 左抽屉高不透明：settingsPageBackground 在玻璃/自定义背景下
                     // alpha=0，抽屉透明底与下层对话文字重叠（P0）；容器玻璃档
                     // alpha=DRAWER_GLASS_ALPHA 非全不透，靠 ChatDrawer 面层 tint 保可读。
-                    drawerContainerColor = drawerContainerColor(),
+                    // 容器透明：ChatDrawer 自带单层玻璃/MIUI/默认材质，此前
+                    // 容器 0.92 再叠抽屉磨砂面合成近实心白，壁纸透不出。
+                    drawerContainerColor = androidx.compose.ui.graphics.Color.Transparent,
                     drawerTonalElevation = 0.dp,
                     // Sheet 默认自带 statusBars insets：顶部状态栏区只有容器色
                     // 一块白底，抽屉面层玻璃从状态栏下方才开始（真机截图）。
@@ -1002,6 +1011,13 @@ fun AppNavigation(
                 navBody()
             }
         }
+    }
+
+    // 左抽屉返回键先关抽屉、不退页面：在 NavHost 内容之后注册，优先级
+    // 高于页面/NavHost 返回处理（同右抽屉 EndModalDrawer 修法）；其后
+    // 注册的插件页/弹窗返回处理仍可先处理自身层级。正在关闭不再吞返回。
+    BackHandler(enabled = leftDrawerBlocking) {
+        scope.launch { drawerState.close() }
     }
 
     // 插件槽位页的全局宿主：侧栏与顶栏入口共用；大屏聊天页走右栏，设置页在自身分栏内渲染。

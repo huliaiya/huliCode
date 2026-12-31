@@ -146,7 +146,11 @@ fun Modifier.liquidGlassSurface(
     // 高卡（编辑页片段内容等 minLines=8 大输入框组）关折射走磨砂
     // 兜底：卡高接近/超出视口时 drawBackdrop 采样到背景层外区域
     // 整面纯黑（新建提示词页片段内容大黑块），低 tint 压不住。
-    refraction: Boolean = true
+    refraction: Boolean = true,
+    // 整屏抽屉面恰好铺满视口、采样静态背景层不越界，豁免高卡降磨砂；
+    // 此前抽屉整高必触发 tallWeak，退成 0.50~0.72 磨砂再叠容器 0.92，
+    // 合成近实心白、壁纸只剩百分之几且下层文字 faint 透出（真机截图）。
+    allowTallRefraction: Boolean = false
 ): Modifier {
     // 弹层清理：AlertDialog/Popup/BottomSheet 都是独立窗口，CompositionLocal
     // 会把主窗口 Backdrop 原样带进去，跨窗口采样坐标/生命周期不可靠。
@@ -166,7 +170,7 @@ fun Modifier.liquidGlassSurface(
         LocalConfiguration.current.screenHeightDp.dp.toPx()
     }
     var tallWeak by remember { mutableStateOf(false) }
-    val tallGuard = if (!strongRefraction && refraction) {
+    val tallGuard = if (!strongRefraction && refraction && !allowTallRefraction) {
         Modifier.onGloballyPositioned { coordinates ->
             val tall = coordinates.size.height > screenHeightPx * 0.55f
             if (tall != tallWeak) tallWeak = tall
@@ -328,8 +332,9 @@ fun Modifier.globalCardSurface(
                     // （rc.30 真机仍报失效）；无背景图时维持原公式，
                     // 滑块低档微微透出 miuix 灰底/黑底、默认纯色面。
                     alpha = if (MaterialTheme.colorScheme.background.alpha < 1f) {
-                        com.hulicode.core.theme.LocalCardAlpha.current
-                            .coerceIn(0.82f, 0.94f)
+                        // 与主题层 miuiCardAlpha 同映射 0.52~0.80，壁纸明确透出。
+                        0.52f + 0.28f * ((com.hulicode.core.theme.LocalCardAlpha.current
+                            .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
                     } else {
                         (0.70f + 0.30f *
                             com.hulicode.core.theme.LocalCardAlpha.current)

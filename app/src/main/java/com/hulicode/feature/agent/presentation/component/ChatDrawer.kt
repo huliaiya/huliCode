@@ -261,7 +261,8 @@ fun ChatDrawerContent(
                     // 时 liquidGlassSurface 兜底仍近不透明，不透字。
                     Modifier.liquidGlassSurface(
                         RoundedCornerShape(0.dp),
-                        tintAlpha = 0.20f + 0.16f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        tintAlpha = 0.14f + 0.12f * com.hulicode.core.theme.LocalCardAlpha.current,
+                        allowTallRefraction = true,
                         strongRefraction = false,
                         // 直角贴屏抽屉高光会画整圈框线，只留弱反光（同右抽屉）。
                         highlightAlphaScale = 0.25f,
