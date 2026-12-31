@@ -74,6 +74,7 @@ import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.EndModalDrawer
 import com.hulicode.core.ui.globalCardCornerDp
 import com.hulicode.core.ui.globalCardSurface
+import com.hulicode.core.ui.globalTopBarSurface
 import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.MarkdownContent
 import com.hulicode.core.ui.MarkdownRenderCache
@@ -493,10 +494,7 @@ private fun GroupChatTopBar(
 ) {
     // 顶栏跟随全局材质：全局液态玻璃真折射 / 全局 MIUI 微染，此前恒实心背景色。
     Box(
-        modifier = Modifier.globalCardSurface(
-            RoundedCornerShape(0.dp),
-            MaterialTheme.colorScheme.background
-        )
+        modifier = Modifier.globalTopBarSurface()
     ) {
         Row(
             modifier = Modifier

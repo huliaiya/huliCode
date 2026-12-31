@@ -41,7 +41,7 @@ internal object LocalFallbackSummary {
         // 最近的用户要求、待办与工具状态不会被挤出摘要。
         val sections = mutableListOf<Pair<String, Int>>()
         if (!previousSummary.isNullOrBlank()) {
-            sections += ("## 此前摘要\n" + previousSummary.trim()) to (budget * 2 / 5).coerceAtLeast(64)
+            sections += ("## 此前摘要\n" + clean(previousSummary.take(20_000))) to (budget * 2 / 5).coerceAtLeast(64)
         }
         val userItems = material.filterIsInstance<AgentMessage.UserMessage>()
             .filter { !it.isCompactionMarker }
@@ -209,8 +209,13 @@ internal object LocalFallbackSummary {
         return items
     }
 
-    private fun clean(text: String): String =
-        com.hulicode.core.util.LogRedactor.redactInlineSecrets(
-            DATA_URL.replace(text, "[media omitted]")
+    private fun clean(text: String): String {
+        // 先截断再清洗：整条巨型原文跑正则易 OOM/卡死，摘要只需头尾。
+        val bounded = if (text.length > 40_000) {
+            text.take(30_000) + "\n…\n" + text.takeLast(10_000)
+        } else text
+        return com.hulicode.core.util.LogRedactor.redactInlineSecrets(
+            DATA_URL.replace(bounded, "[media omitted]")
         ).trim()
+    }
 }

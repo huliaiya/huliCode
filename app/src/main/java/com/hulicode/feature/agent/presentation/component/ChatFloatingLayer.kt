@@ -4,10 +4,25 @@ import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyListState
@@ -109,41 +124,34 @@ internal fun ChatFloatingLayer(
                 (contextUsage?.inputTokens ?: state.session.lastInputTokens).toFloat() / contextLimit
             } else 0f
         }
-        contextUsage?.breakdown?.takeIf { it.total > 0 }?.let { parts ->
-            fun share(count: Int) = "${formatTokenCount(count.toLong())} (${(1000L * count / parts.total) / 10.0}%)"
-            Text(
-                text = stringResource(
-                    R.string.chat_context_breakdown,
-                    share(parts.system), share(parts.skills), share(parts.conversation)
-                ),
-                // 构成条垫近不透明底且滚动时不淡出：此前无底色悬浮在消息
-                // 列表上，正文从字底透出重叠、滚动时 alpha 0.4 更看不清。
-                modifier = Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        // 远端系统负载：当前执行后端为内置远程 SSH 且统计可用时展示一行
+        // 上下文构成 + 远端负载改贴边小箭头悬浮件：默认收起不占对话区，
+        // 点箭头展开不透字面板，可拖到任意位置、松手自动靠边并记住位置；
+        // 在应用内绘制，软件放后台自然不显示。
         val remoteStats by hiltViewModel<RemoteSystemStatsViewModel>().stats.collectAsStateWithLifecycle()
         val shownRemoteStats = remoteStats.takeIf { state.connection.isBuiltinRemoteSsh }
-        shownRemoteStats?.let { stats ->
-            Text(
-                text = stringResource(
-                    R.string.remote_system_stats_line,
-                    stats.load1,
-                    stats.memoryUsedPercent,
-                    stats.cpuUsedPercent
-                ),
-                modifier = Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        val breakdown = contextUsage?.breakdown?.takeIf { it.total > 0 }
+        if (breakdown != null || shownRemoteStats != null) {
+            val lines = buildList {
+                breakdown?.let { parts ->
+                    fun share(count: Int) =
+                        "${formatTokenCount(count.toLong())} (${(1000L * count / parts.total) / 10.0}%)"
+                    add(
+                        stringResource(
+                            R.string.chat_context_breakdown,
+                            share(parts.system), share(parts.skills), share(parts.conversation)
+                        )
+                    )
+                }
+                shownRemoteStats?.let { stats ->
+                    add(
+                        stringResource(
+                            R.string.remote_system_stats_line,
+                            stats.load1, stats.memoryUsedPercent, stats.cpuUsedPercent
+                        )
+                    )
+                }
+            }
+            EdgeInfoWidget(lines = lines)
         }
         val refreshDashboard: (String) -> Unit = { reason ->
             activeProvider?.let { provider ->
@@ -295,5 +303,85 @@ internal fun ChatFloatingLayer(
                 .fillMaxWidth()
                 .onboardingTarget(OnboardingStep.SEND_MESSAGE)
         )
+    }
+}
+
+/**
+ * 贴边小箭头信息悬浮件：默认收起只露箭头，点开看上下文构成/负载，
+ * 可拖动、松手自动靠最近边，位置存 SharedPreferences 记住。
+ * 高度为 0 不占对话区，向上偏移悬浮在消息列表上方。
+ */
+@Composable
+private fun EdgeInfoWidget(lines: List<String>) {
+    val context = LocalContext.current
+    val prefs = remember {
+        context.getSharedPreferences("edge_info_widget", android.content.Context.MODE_PRIVATE)
+    }
+    var expanded by remember { mutableStateOf(false) }
+    var atRight by remember { mutableStateOf(prefs.getBoolean("right", true)) }
+    var yDp by remember { mutableFloatStateOf(prefs.getFloat("y", 120f)) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    Box(modifier = Modifier.fillMaxWidth().height(0.dp)) {
+        Column(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        x = dragX.roundToInt(),
+                        y = with(density) { (-yDp).dp.roundToPx() }
+                    )
+                }
+                .align(if (atRight) androidx.compose.ui.Alignment.TopEnd else androidx.compose.ui.Alignment.TopStart)
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragEnd = {
+                            // 松手靠边：拖过中线换边，纵向位置记住。
+                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                            if (dragX > widthPx) atRight = true
+                            if (dragX < -widthPx) atRight = false
+                            dragX = 0f
+                            prefs.edit().putBoolean("right", atRight)
+                                .putFloat("y", yDp).apply()
+                        }
+                    ) { change, drag ->
+                        change.consume()
+                        dragX += drag.x
+                        yDp = (yDp - drag.y / density.density).coerceIn(24f, 640f)
+                    }
+                }
+        ) {
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .width(260.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                ) {
+                    lines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+            Text(
+                text = if (expanded) "›" else if (atRight) "‹" else "›",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .align(if (atRight) androidx.compose.ui.Alignment.End else androidx.compose.ui.Alignment.Start)
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
     }
 }

@@ -751,8 +751,20 @@ class ToolPermissionPolicyEngine @Inject constructor(
         val sub = args.getOrNull(i) ?: return null
         val subArgs = args.drop(i + 1)
         return when (sub) {
-            "push", "send-pack", "http-push" ->
-                if (subArgs.any { it == "--dry-run" || it == "-n" }) null else "git $sub"
+            "push", "send-pack", "http-push" -> {
+                // --dry-run=false / --no-dry-run 后置覆盖先前 dry-run，
+                // 按最后一个相关参数判定，不能见 --dry-run 就放行。
+                var dryRun = false
+                for (arg in subArgs) {
+                    when {
+                        arg == "--dry-run" || arg == "-n" -> dryRun = true
+                        arg == "--no-dry-run" || arg.startsWith("--dry-run=") ->
+                            dryRun = arg.substringAfter('=', "false")
+                                .lowercase() in setOf("true", "yes", "on", "1")
+                    }
+                }
+                if (dryRun) null else "git $sub"
+            }
             "remote" -> when (subArgs.firstOrNull { !it.startsWith("-") }) {
                 "add", "set-url" -> "git remote ${subArgs.first { !it.startsWith("-") }}"
                 else -> null
@@ -762,7 +774,7 @@ class ToolPermissionPolicyEngine @Inject constructor(
                 // 只读查询（无值、--get/--list）不命中。
                 val positional = subArgs.filter { !it.startsWith("-") }
                 val key = positional.firstOrNull()?.lowercase().orEmpty()
-                if (key.startsWith("remote.") && key.endsWith(".url") &&
+                if (key.startsWith("remote.") && (key.endsWith(".url") || key.endsWith(".pushurl")) &&
                     positional.size >= 2
                 ) {
                     "git config $key"
@@ -776,7 +788,15 @@ class ToolPermissionPolicyEngine @Inject constructor(
 
     /** gh/glab 判定：repo create/delete/fork 与 api 写 repos 端点。 */
     private fun hostCliRemoteWriteOp(program: String, args: List<String>): String? {
-        val positional = args.filter { !it.startsWith("-") }
+        // 跳过带值全局 flag（如 --hostname x），否则 positional 首项变成主机名漏检。
+        val cleaned = mutableListOf<String>()
+        var skipNext = false
+        for (arg in args) {
+            if (skipNext) { skipNext = false; continue }
+            if (arg in setOf("--hostname", "--host", "-R", "--repo")) { skipNext = true; continue }
+            cleaned.add(arg)
+        }
+        val positional = cleaned.filter { !it.startsWith("-") }
         if (positional.size >= 2 && positional[0] == "repo" &&
             positional[1] in setOf("create", "delete", "fork")
         ) {
@@ -809,8 +829,10 @@ class ToolPermissionPolicyEngine @Inject constructor(
             val arg = args[idx]
             arg in setOf(
                 "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
-                "-F", "--form", "--post-data", "--post-file", "-T", "--upload-file"
-            ) || arg.startsWith("--data") || arg.startsWith("-d") && arg.length > 2 ||
+                "-F", "--form", "--post-data", "--post-file", "-T", "--upload-file",
+                "--json", "--body-data", "--body-file"
+            ) || arg.startsWith("--data") || arg.startsWith("--json=") ||
+                arg.startsWith("--body-data=") || arg.startsWith("--body-file=") || arg.startsWith("-d") && arg.length > 2 ||
                 (arg in setOf("-X", "--request", "--method") &&
                     args.getOrNull(idx + 1)?.uppercase() in
                     setOf("POST", "PUT", "PATCH", "DELETE"))

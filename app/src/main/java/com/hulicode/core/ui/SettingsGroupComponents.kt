@@ -92,7 +92,7 @@ internal fun CollapsibleGroupHeader(
             // 免得把尾随按钮的语义吞进标题节点。
             .semantics(mergeDescendants = trailing == null) {
                 role = Role.Button
-                stateDescription = if (expanded) expandLabel else collapseLabel
+                stateDescription = if (expanded) collapseLabel else expandLabel
             }
             .clickable(onClick = onToggle)
             .padding(start = Spacing.md, end = Spacing.sm, top = Spacing.sm, bottom = Spacing.xs),

@@ -425,36 +425,86 @@ class MainActivity : ComponentActivity() {
                     // 此前背景图是盖在内容上的水印层，页面与卡片又叠白雾，
                     // 整页一层白色、间隙也看不到背景。
                     val pageBaseColor = MaterialTheme.colorScheme.background.copy(alpha = 1f)
-                    // 切深浅色/换背景图时整层重建 Backdrop，避免旧 GraphicsLayer
-                    // 残留上一主题的底色/背景图被玻璃控件采样（深浅残留）。
+                    // 壁纸 bitmap 在此层解码并持有：此前只画在 layerBackdrop
+                    // 录入 Box 内，解码异步到达后录入层未必重录、页面间隙
+                    // 只剩底色，选图 toast/百分比都对但整页纯白（rc.35 真机）。
+                    // 现普通 Image 层直接绘制保证可见，录入层单独采样同一
+                    // bitmap 供玻璃折射，两条链互不依赖。
+                    val bgPath = appearance.settings.backgroundPath
+                    val bgStartup = remember(bgPath) { appearance.background }
+                    val bgBitmap by produceState<ImageBitmap?>(
+                        bgStartup, bgPath, screenWidth, screenHeight
+                    ) {
+                        if (bgPath == null) {
+                            value = null
+                        } else {
+                            val fullSize = withContext(Dispatchers.IO) {
+                                decodeBackgroundBitmap(
+                                    bgPath,
+                                    screenWidth.coerceAtLeast(1),
+                                    screenHeight.coerceAtLeast(1)
+                                )
+                            }
+                            if (fullSize != null) value = fullSize
+                            else com.hulicode.core.util.FileLogger.w(
+                                "MainActivity",
+                                "Wallpaper decode failed: ${java.io.File(bgPath).name}"
+                            )
+                        }
+                    }
+                    val bgAlpha = appearance.settings.backgroundAlpha
+                    // 切深浅色/换背景图/bitmap 到达/不透明度变化时整层重建
+                    // Backdrop，避免旧 GraphicsLayer 残留上一主题底色/背景图。
                     val glassBackdrop = androidx.compose.runtime.key(
-                        darkTheme, pageBaseColor, appearance.settings.backgroundPath
+                        darkTheme, pageBaseColor, bgPath, bgBitmap, (bgAlpha * 20).toInt()
                     ) {
                         rememberLayerBackdrop {
                             drawRect(pageBaseColor)
-                            drawContent()
+                            val bmp = bgBitmap
+                            if (bmp != null && bgAlpha > 0f) {
+                                val scale = maxOf(
+                                    size.width / bmp.width.coerceAtLeast(1),
+                                    size.height / bmp.height.coerceAtLeast(1)
+                                )
+                                val srcW = (size.width / scale).toInt()
+                                    .coerceIn(1, bmp.width)
+                                val srcH = (size.height / scale).toInt()
+                                    .coerceIn(1, bmp.height)
+                                drawImage(
+                                    image = bmp,
+                                    srcOffset = androidx.compose.ui.unit.IntOffset(
+                                        (bmp.width - srcW) / 2,
+                                        (bmp.height - srcH) / 2
+                                    ),
+                                    srcSize = androidx.compose.ui.unit.IntSize(srcW, srcH),
+                                    dstSize = androidx.compose.ui.unit.IntSize(
+                                        size.width.toInt(), size.height.toInt()
+                                    ),
+                                    alpha = bgAlpha.coerceIn(0f, 1f)
+                                )
+                            }
                         }
                     }
                     Box(modifier = Modifier.fillMaxSize()) {
+                        // 普通绘制层：底色 + 壁纸 Image 直接画在内容之后，
+                        // 不经录入层，页面间隙与半透明卡面下必然透出。
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                // 底色在录入层之外先画：此前 background 排在
-                                // layerBackdrop 之后，底色+背景图只进录入层、
-                                // 页面间隙实际露出的是窗口白底，选图后整页
-                                // 纯白、拖不透明度无变化（rc.34 真机视频）。
                                 .background(pageBaseColor)
-                                .layerBackdrop(glassBackdrop)
                         ) {
                             BackgroundImageOverlay(
-                                path = appearance.settings.backgroundPath,
-                                imageAlpha = appearance.settings.backgroundAlpha,
-                                blurDp = appearance.settings.backgroundBlurDp,
-                                startupBitmap = appearance.background,
-                                width = screenWidth,
-                                height = screenHeight
+                                bitmap = bgBitmap,
+                                imageAlpha = bgAlpha,
+                                blurDp = appearance.settings.backgroundBlurDp
                             )
                         }
+                        // 录入层：只供玻璃控件采样折射，自身不画内容。
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .layerBackdrop(glassBackdrop)
+                        )
                         CompositionLocalProvider(LocalGlassBackdrop provides glassBackdrop) {
                         AgreementGate(repository = agreementRepository) { agreementAccepted ->
                             AppNavigation(
@@ -646,19 +696,10 @@ private data class PreparedAppearance(
 )
 
 @Composable
-private fun BackgroundImageOverlay(path: String?, imageAlpha: Float, blurDp: Float = 0f, startupBitmap: ImageBitmap?, width: Int, height: Int) {
-    val imagePath = path ?: return
+private fun BackgroundImageOverlay(bitmap: ImageBitmap?, imageAlpha: Float, blurDp: Float = 0f) {
     if (imageAlpha <= 0f) return
     val overlayState by PluginOverlayController.state.collectAsStateWithLifecycle()
     if (overlayState.suppressBackground) return
-    val bitmap by key(imagePath) {
-        produceState(startupBitmap, width, height) {
-            val fullSize = withContext(Dispatchers.IO) {
-                decodeBackgroundBitmap(imagePath, width.coerceAtLeast(1), height.coerceAtLeast(1))
-            }
-            if (fullSize != null) value = fullSize
-        }
-    }
     bitmap?.let {
         Image(
             bitmap = it,

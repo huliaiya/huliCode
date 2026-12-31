@@ -126,7 +126,8 @@ class ContextCompactor @Inject constructor(
         val coveredIds: Set<String>,
         val markerId: String,
         val summaryId: String,
-        val summary: String
+        val summary: String,
+        val createdAtMs: Long = 0L
     )
 
     private val transientCompactions = object : LinkedHashMap<String, TransientCompaction>() {
@@ -187,6 +188,8 @@ class ContextCompactor @Inject constructor(
         val LEADING_COMMENT = Regex("(?s)^\\s*<!--.*?-->\\s*")
         /** 未落库压缩缓存最多跟踪的会话数，超出淘汰最旧。 */
         const val MAX_TRANSIENT_SESSIONS = 16
+        /** 未落库摘要复用上限：到期后重试一次模型摘要争取落库，不永久钉死。 */
+        const val TRANSIENT_REUSE_MS = 30 * 60_000L
     }
 
     suspend fun compactIfNeeded(
@@ -302,7 +305,12 @@ class ContextCompactor @Inject constructor(
         // 手动 /compress 与冷却到期不清缓存复用，照常重试模型摘要争取落库。
         if (sessionId != null && !manual) {
             val cached = transientCompaction(sessionId)
-            if (cached != null && coolingDown) {
+            // 不再只在冷却期复用：冷却基础时长仅 60 秒，用户两轮间隔常
+            // 超过冷却，旧口径冷却一到期就清缓存重跑本地兜底（历史需
+            // 256 分块 > 上限 16 时模型摘要永远不可能成功，每轮必重跑）。
+            // 只要拼完仍在触发线下就复用；保留段长大到触发线才落回正常
+            // 压缩更新摘要。手动 /compress 仍绕过复用重试模型摘要。
+            if (cached != null && clock() - cached.createdAtMs < TRANSIENT_REUSE_MS) {
                 val messageIds = messages.mapTo(HashSet()) { it.id }
                 val uncovered = messages.filter { it.id !in cached.coveredIds }
                 val hasLaterCompaction = uncovered.any {
@@ -322,7 +330,7 @@ class ContextCompactor @Inject constructor(
                         FileLogger.i(
                             TAG,
                             "复用未落库压缩摘要：全量估算 $estimatedTotal → 摘要+保留段 $reusedTokens tokens，" +
-                                "冷却期内不重复本地兜底"
+                                "不重复本地兜底"
                         )
                         if (persistence != null) {
                             runCatching {
@@ -335,8 +343,6 @@ class ContextCompactor @Inject constructor(
                     // 历史已被回退/改写或已有更新的压缩落库：缓存失效。
                     clearTransientCompaction(sessionId)
                 }
-            } else if (cached != null && !coolingDown) {
-                clearTransientCompaction(sessionId)
             }
         }
 
@@ -832,7 +838,8 @@ class ContextCompactor @Inject constructor(
                         coveredIds = (headIds + material.map { it.id }).toSet(),
                         markerId = markerId,
                         summaryId = summaryId,
-                        summary = storedSummary
+                        summary = storedSummary,
+                        createdAtMs = clock()
                     )
                 )
             }

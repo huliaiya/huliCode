@@ -146,7 +146,18 @@ internal fun BackgroundImageSheet(
                         .height(160.dp)
                         .clip(RoundedCornerShape(12.dp))
                 )
-                Spacer(Modifier.height(Spacing.lg))
+                Spacer(Modifier.height(Spacing.sm))
+            }
+            // 可观测状态：文件/大小/解码结果直接写清，真机选图后能核对
+            // 是没落盘、解码失败还是已生效，不再靠猜。
+            if (imagePath != null) {
+                val file = remember(imagePath) { java.io.File(imagePath) }
+                Text(
+                    text = "${file.name} · ${file.length() / 1024} KB · ${sliderPercent.toInt()}%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = Spacing.md)
+                )
             }
 
             Row(

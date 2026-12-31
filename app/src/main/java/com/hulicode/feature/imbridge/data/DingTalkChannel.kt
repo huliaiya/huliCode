@@ -390,10 +390,11 @@ class DingTalkChannel(
         val msgtype = data.optString("msgtype")
         val text = data.optJSONObject("text")?.optString("content").orEmpty()
         val msgId = data.optString("msgId")
-        if (msgId.isNotBlank() && text.isBlank()) return null
+        if (text.isBlank()) return null
         if (msgId.isNotBlank() && !markSeen("dingtalk:$msgId")) return null
         val conversationId = data.optString("conversationId")
         val sender = data.optString("senderStaffId")
+        if (conversationId.isBlank() || sender.isBlank()) return null
         val userId = "dingtalk:$conversationId:$sender"
         val webhook = data.optString("sessionWebhook").orEmpty()
         // 未授权发送者也能触发映射写入：满额时只拒绝新增、绝不整表 clear，
@@ -415,8 +416,10 @@ class DingTalkChannel(
     }
 
     suspend fun sendText(target: String, text: String) {
-        val webhook = webhooksByTarget[target] ?: return
-        if (text.isBlank() || !isValidSessionWebhook(webhook)) return
+        val webhook = webhooksByTarget[target]
+            ?: throw IOException("钉钉回复失败：无可用 sessionWebhook")
+        if (text.isBlank()) return
+        if (!isValidSessionWebhook(webhook)) throw IOException("钉钉回复失败：webhook 不合法")
         val body = JSONObject().put("msgtype", "text").put("text", JSONObject().put("content", text))
         val request = Request.Builder()
             .url(webhook)
@@ -425,9 +428,12 @@ class DingTalkChannel(
         // 不跟随重定向：钉钉域名 302 到内网同样是 SSRF。
         val noRedirect = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
         noRedirect.newCall(request).await().use { response ->
+            val text = response.readBoundedText()
             if (!response.isSuccessful) {
-                throw IOException("钉钉回复失败 HTTP ${response.code}: ${response.readBoundedText().take(160)}")
+                throw IOException("钉钉回复失败 HTTP ${response.code}: ${text.take(160)}")
             }
+            val errcode = runCatching { JSONObject(text).optInt("errcode", 0) }.getOrDefault(0)
+            if (errcode != 0) throw IOException("钉钉回复失败 errcode=$errcode: ${text.take(160)}")
         }
     }
 

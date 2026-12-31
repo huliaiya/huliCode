@@ -62,7 +62,7 @@ class FeishuChannel(
 
     /** 分片重组缓冲：有界，见 [handleDataFrame]。 */
     private class FragmentBuffer(val sum: Int) {
-        val parts = mutableListOf<ByteArray>()
+        val parts = mutableMapOf<Int, ByteArray>()
         val seenSeqs = mutableSetOf<Int>()
         var totalBytes: Long = 0L
         val createdAtMs: Long = System.currentTimeMillis()
@@ -353,11 +353,11 @@ class FeishuChannel(
             if (buffer.sum != sum) {
                 fragments.remove(messageId)
                 drop = true
-            } else if (seq > 0 && seq in buffer.seenSeqs) {
-                // 同一分片重投：忽略，不重复计数。
+            } else if (seq in buffer.seenSeqs) {
+                // 同一分片重投（含 seq=0）：忽略，不重复计数。
             } else {
-                if (seq > 0) buffer.seenSeqs.add(seq)
-                buffer.parts.add(frame.payload)
+                buffer.seenSeqs.add(seq)
+                buffer.parts[seq] = frame.payload
                 buffer.totalBytes += frame.payload.size
                 if (buffer.totalBytes > IM_BRIDGE_MAX_RESPONSE_BYTES) {
                     fragments.remove(messageId)
@@ -365,7 +365,7 @@ class FeishuChannel(
                 } else if (buffer.parts.size >= sum) {
                     fragments.remove(messageId)
                     val out = java.io.ByteArrayOutputStream(buffer.totalBytes.toInt())
-                    for (part in buffer.parts) out.write(part)
+                    for (part in buffer.parts.entries.sortedBy { it.key }) out.write(part.value)
                     merged = out.toByteArray()
                 }
             }
@@ -479,7 +479,7 @@ class FeishuChannel(
         running && current === connection && isCurrent(gen)
 
     suspend fun sendText(target: String, text: String) {
-        val chatId = target.substringAfter(':').substringAfter("feishu:").ifBlank { target }
+        val chatId = target.removePrefix("feishu:").substringBefore(':').ifBlank { target }
         val token = tenantToken()
         val body = JSONObject()
             .put("receive_id", chatId)
@@ -491,9 +491,12 @@ class FeishuChannel(
             .post(body.toString().toRequestBody(JSON))
             .build()
         client.newCall(request).await().use { response ->
+            val text = response.readBoundedText()
             if (!response.isSuccessful) {
-                throw IOException("飞书发送失败 HTTP ${response.code}: ${response.readBoundedText().take(160)}")
+                throw IOException("飞书发送失败 HTTP ${response.code}: ${text.take(160)}")
             }
+            val code = runCatching { JSONObject(text).optInt("code", 0) }.getOrDefault(0)
+            if (code != 0) throw IOException("飞书发送失败 code=$code: ${text.take(160)}")
         }
     }
 
@@ -520,10 +523,10 @@ class FeishuChannel(
         val token = json.optString("tenant_access_token").takeIf { it.isNotBlank() }
             ?: throw IOException("飞书 token 响应缺少 tenant_access_token")
         val expireSeconds = json.optLong("expire", 0L)
-        tenantTokenTtlMs = if (expireSeconds > 600L) {
-            ((expireSeconds - 300L) * 1000L).coerceAtMost(7_000_000L)
+        tenantTokenTtlMs = if (expireSeconds > 60L) {
+            ((expireSeconds - 30L) * 1000L).coerceIn(30_000L, 7_000_000L)
         } else {
-            7_000_000L
+            60_000L
         }
         tenantTokenCache = token
         tenantTokenAt = System.currentTimeMillis()

@@ -289,7 +289,7 @@ fun Modifier.liquidGlassSurface(
                         // 长组/极低内存磨砂改吃卡片透明度滑块全程映射
                         // 0.40~0.72：此前 tint 公式实际只在 0.55~0.62 间动，
                         // 滑杆全程只变 0.067 且与短组真折射材质断层。
-                        (0.30f + 0.30f * ((com.hulicode.core.theme.LocalCardAlpha.current
+                        (0.45f + 0.27f * ((com.hulicode.core.theme.LocalCardAlpha.current
                             .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)) * alphaScale
                     } else if (frostedOverlay || !hasBackdrop && !strongRefraction) {
                         // 弹层内弱档卡面默认按磨砂口径：容器已全不透明兜底
@@ -367,7 +367,7 @@ fun Modifier.globalCardSurface(
             refraction = refraction,
             alphaScale = alphaScale
         )
-        else -> clip(shape).background(defaultColor)
+        else -> clip(shape).background(defaultColor.copy(alpha = defaultColor.alpha * alphaScale))
     }
 }
 
