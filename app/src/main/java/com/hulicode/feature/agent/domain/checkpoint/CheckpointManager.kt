@@ -180,7 +180,7 @@ class CheckpointManager @Inject constructor(
         if (targetIndex == -1) return@withContext CheckpointRestoreResult(0, emptyList())
 
         // 收集 targetCheckpointId 及其之后所有 Checkpoint 的快照，倒序还原
-        val checkpointsToRollback = allCheckpoints.subList(targetIndex, allCheckpoints.size).reversed()
+        val checkpointsToRollback = allCheckpoints.subList(targetIndex, allCheckpoints.size).toList().asReversed()
         var restoredFileCount = 0
         val skipped = ArrayList<String>()
         FileLogger.i(

@@ -129,7 +129,7 @@ internal object LocalFallbackSummary {
         }
         scan(material.asReversed(), MAX_EXTRACTED_ITEMS - EARLY_EXTRACT_ITEMS)
         scan(material, MAX_EXTRACTED_ITEMS)
-        return found.reversed().toList()
+        return found.toList().asReversed()
     }
 
     /** 条目过多时保留开头与最近的，中间省略，避免最早的目标和最新进展被挤掉。 */
@@ -179,7 +179,7 @@ internal object LocalFallbackSummary {
         }
         scan(material.asReversed(), MAX_EXTRACTED_ITEMS - EARLY_EXTRACT_ITEMS)
         scan(material, MAX_EXTRACTED_ITEMS)
-        return found.reversed().toList()
+        return found.toList().asReversed()
     }
 
     private fun toolStatusItems(material: List<AgentMessage>): List<String> {

@@ -158,3 +158,14 @@
 -keep class com.hulicode.core.util.AppCoroutineExceptionHandler {
     public <init>();
 }
+
+# ---- AI 执行协程状态机（R8 优化误编译隔离）----
+# 2026-12-31 日志包 20 个 tombstone 中 17 个 SIGABRT 同型：DefaultDispatcher 上
+# 协程状态机（workflow 巨型 suspend 方法）在解释器里带着 pending exception 继续
+# 执行，寄存器垃圾值触发 AssertNoPendingException / 数组越界 abort。pending 的
+# 都是本应被流水线 catch 的正常业务异常（HTTP 504/400、插话取消、was cancelled），
+# 业务 catch 链完整，属 R8 full mode 对状态机 try/catch 的误编译（与上方 FTP
+# MINA 误编译同类）。对 workflow/provider 禁优化（合并/内联/常量折叠），
+# 允许删除未用代码与改名。
+-keep,allowshrinking,allowobfuscation class com.hulicode.feature.agent.domain.workflow.** { *; }
+-keep,allowshrinking,allowobfuscation class com.hulicode.feature.agent.domain.provider.** { *; }
