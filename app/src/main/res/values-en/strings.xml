@@ -3705,4 +3705,5 @@ Trust is revoked automatically if the configuration changes. Continue only if yo
     <string name="provider_format_openai_responses_desc">OpenAI unified endpoint with server tools and reasoning items</string>
     <string name="provider_format_anthropic_desc">Claude native protocol with extended thinking and prompt caching</string>
     <string name="provider_format_gemini_desc">Google Gemini native generation and streaming protocol</string>
+    <string name="fox_info_remote_sampling">Load: sampling…</string>
 </resources>

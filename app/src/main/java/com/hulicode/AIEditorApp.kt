@@ -540,9 +540,10 @@ class AIEditorApp : Application(), Configuration.Provider {
         val isCrash = isCrashProcess(this)
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val processName = getProcessNameCompat(this)
-            FileLogger.e("CRASH", "线程 ${thread.name} 未捕获异常 (进程=$processName)", throwable)
-            // 崩溃前同步 flush 缓冲日志，避免最后一段（含本行错误）留在内存中丢失。
-            FileLogger.flushSync()
+            // 处理器自身 fail-safe：OOM/磁盘满时日志失败不能逃出处理器，
+            // 否则 killProcess 与错误页都到不了，进程僵死无痕。
+            runCatching { FileLogger.e("CRASH", "线程 ${thread.name} 未捕获异常 (进程=$processName)", throwable) }
+            runCatching { FileLogger.flushSync() }
 
             // 1. 若 :crash 进程自身发生异常：交回系统默认处理器并彻底退出，绝不二次拉起错误页
             if (isCrash) {
@@ -609,8 +610,9 @@ class AIEditorApp : Application(), Configuration.Provider {
             } catch (t: Throwable) {
                 // 错误页启动失败（如系统限制）：交回默认处理器，不让崩溃被吞掉
                 FileLogger.e(TAG, "启动崩溃错误页失败", t)
-                prefs.edit().remove(KEY_CRASH_UI_SHOWING).commit()
-                previous?.uncaughtException(thread, throwable)
+                runCatching { prefs.edit().remove(KEY_CRASH_UI_SHOWING).commit() }
+                runCatching { previous?.uncaughtException(thread, throwable) }
+                Process.killProcess(Process.myPid())
                 return@setDefaultUncaughtExceptionHandler
             }
             Process.killProcess(Process.myPid())

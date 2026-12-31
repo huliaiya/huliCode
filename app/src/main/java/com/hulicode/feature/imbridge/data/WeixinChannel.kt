@@ -222,7 +222,7 @@ class WeixinChannel(
                 tokenStale = true
                 onStatus("idle", "登录凭证已失效，请重新扫码")
                 running = false
-                onCredentialExpired()
+                runCatching { onCredentialExpired() }
                 break
             }
             if (code != 0) {
@@ -241,7 +241,7 @@ class WeixinChannel(
                 val key = raw.optString("message_id").ifBlank { raw.opt("seq")?.toString().orEmpty() }
                 if (!firstTime(key)) continue
                 val inbound = runCatching { toInbound(raw) }.getOrNull() ?: continue
-                onMessage(inbound)
+                runCatching { onMessage(inbound) }
             }
             // 成功轮次最小间隔 1s：服务端若立即返回空结果，防忙等打满网络。
             val elapsedMs = (System.nanoTime() - roundStartedAtNs) / 1_000_000L

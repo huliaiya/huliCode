@@ -739,9 +739,13 @@ fun AppNavigation(
       var backdropFrameTick by remember { mutableIntStateOf(0) }
       LaunchedEffect(liquidGlassBackdrop) {
           if (!liquidGlassBackdrop) return@LaunchedEffect
+          var frame = 0
           while (true) {
               withFrameNanos {
-                  if (android.os.SystemClock.uptimeMillis() < backdropActiveUntilMs) {
+                  // 限 30fps 重录：全屏 GraphicsLayer 逐帧重录内存 churn 大，
+                  // 隔帧足够模糊跟随滚动，降 OOM/RenderThread 压力。
+                  if (++frame % 2 == 0 &&
+                      android.os.SystemClock.uptimeMillis() < backdropActiveUntilMs) {
                       backdropFrameTick++
                   }
               }
@@ -764,7 +768,7 @@ fun AppNavigation(
                                       val event = awaitPointerEvent(PointerEventPass.Initial)
                                       if (event.changes.any { it.pressed }) {
                                           backdropActiveUntilMs =
-                                              android.os.SystemClock.uptimeMillis() + 1_500L
+                                              android.os.SystemClock.uptimeMillis() + 600L
                                       }
                                       if (event.changes.none { it.pressed }) break
                                   }

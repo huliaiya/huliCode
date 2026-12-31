@@ -9,6 +9,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +89,8 @@ class DiscordChannel(
             }
         }
         val wsRequest = Request.Builder().url(wsUrl).build()
+        val closed = CompletableDeferred<Unit>()
+        runCatching { ws?.close(1000, null) }
         val socket = client.newWebSocket(wsRequest, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(JSONObject().put("op", 1).put("d", JSONObject()
@@ -99,16 +102,18 @@ class DiscordChannel(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
-                handleEvent(webSocket, text)
+                runCatching { handleEvent(webSocket, text) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (running) onStatus("error", (t.message ?: "连接断开").take(200))
-                ws = null
+                runCatching { if (running) onStatus("error", (t.message ?: "连接断开").take(200)) }
+                if (ws === webSocket) ws = null
+                closed.complete(Unit)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                ws = null
+                if (ws === webSocket) ws = null
+                closed.complete(Unit)
             }
         })
         ws = socket
@@ -125,6 +130,7 @@ class DiscordChannel(
                 runCatching { socket.send(JSONObject().put("op", HEARTBEAT_OP).put("d", lastSeq).toString()) }
             }
         }
+        try { closed.await() } finally { heartbeatJob?.cancel() }
     }
 
     @Volatile private var interval = 41_000L

@@ -3702,4 +3702,5 @@
     <string name="provider_format_openai_responses_desc">OpenAI 新版统一端点，支持服务端工具与推理项</string>
     <string name="provider_format_anthropic_desc">Claude 原生协议，支持扩展思考与提示缓存</string>
     <string name="provider_format_gemini_desc">Google Gemini 原生生成与流式协议</string>
+    <string name="fox_info_remote_sampling">负载：采样中…</string>
 </resources>

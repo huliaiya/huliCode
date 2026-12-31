@@ -143,7 +143,10 @@ internal fun decodeVideoFrame(path: String, maxWidth: Int, maxHeight: Int): Imag
     val retriever = android.media.MediaMetadataRetriever()
     return try {
         retriever.setDataSource(path)
-        val frame = retriever.getFrameAtTime(0) ?: return null
+        val frame = if (android.os.Build.VERSION.SDK_INT >= 27) {
+            retriever.getScaledFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxWidth, maxHeight)
+        } else retriever.getFrameAtTime(0)
+        frame ?: return null
         val scale = minOf(
             maxWidth.toFloat() / frame.width.coerceAtLeast(1),
             maxHeight.toFloat() / frame.height.coerceAtLeast(1),
@@ -157,7 +160,11 @@ internal fun decodeVideoFrame(path: String, maxWidth: Int, maxHeight: Int): Imag
                 true
             )
         } else frame
-        scaled.asImageBitmap()
+        val result = scaled.asImageBitmap()
+        if (scaled !== frame) runCatching { frame.recycle() }
+        result
+    } catch (e: OutOfMemoryError) {
+        null
     } catch (e: Exception) {
         com.hulicode.core.util.FileLogger.w(
             "BackgroundImage", "video frame failed: ${e.javaClass.simpleName}: ${e.message}"

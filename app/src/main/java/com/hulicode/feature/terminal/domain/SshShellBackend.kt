@@ -35,10 +35,10 @@ class SshShellBackend(
 
     override fun resize(columns: Int, rows: Int) {
         if (closed || resizeExecutor.isShutdown) return
-        resizeExecutor.execute {
+        runCatching { resizeExecutor.execute {
             runCatching { shell.changeWindowDimensions(columns, rows, 0, 0) }
                 .onFailure { FileLogger.w(TAG, "PTY resize 失败 ${columns}x${rows}", it) }
-        }
+        } }
     }
 
     override fun waitForExit(): Int {

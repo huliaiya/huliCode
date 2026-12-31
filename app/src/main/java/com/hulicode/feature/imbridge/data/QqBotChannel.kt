@@ -247,16 +247,16 @@ class QqBotChannel(
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (!isLive(connection)) return
                 if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
-                handlePayload(connection, webSocket, text)
+                runCatching { handlePayload(connection, webSocket, text) }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onTerminal(connection, null)
+                runCatching { onTerminal(connection, null) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 runCatching { response?.close() }
-                onTerminal(connection, (t.message ?: "连接断开").take(200))
+                runCatching { onTerminal(connection, (t.message ?: "连接断开").take(200)) }
             }
         }
 

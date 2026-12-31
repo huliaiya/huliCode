@@ -248,7 +248,6 @@ class AgentFloatingWindowManager @Inject constructor(
         val widthPx = if (collapsed) {
             (floatingWindowDockedWidthDp(s) * density).toInt()
         } else expandedWidthPx
-        if (!inForeground) infoExpanded = false
         val infoHeightPx = if (infoExpanded && !collapsed && infoLines.isNotEmpty()) ((infoLines.size * 18 + 16) * density).toInt() else 0
         val heightPx = sizePx + infoHeightPx
         val margin = (12 * density).toInt()
@@ -424,10 +423,10 @@ class AgentFloatingWindowManager @Inject constructor(
                 collapsedAtEdge = false
                 // 贴边小狐狸点击直接展开并打开信息面板（上下文构成/负载），
                 // 不用再点第二次；后台信息件不显示，点击跳回会话。
-                infoExpanded = infoLines.isNotEmpty() && foreground.value
+                infoExpanded = infoLines.isNotEmpty()
                 render(settings, content.value, foreground.value)
                 scheduleCollapse(settings)
-            } else if (infoLines.isNotEmpty() && foreground.value) {
+            } else if (infoLines.isNotEmpty()) {
                 // 点小狐狸先展开/收起信息面板；无信息时保持原行为跳回会话。
                 infoExpanded = !infoExpanded
                 if (infoExpanded) collapseJob?.cancel() else scheduleCollapse(settings)

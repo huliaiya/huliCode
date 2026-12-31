@@ -1197,7 +1197,7 @@ class RemoteSshConnection @Inject constructor(
                     val woke = withTimeoutOrNull(SSH_SUPERVISOR_IDLE_CHECK_MS) {
                         _connectionState.first { it != ConnectionState.CONNECTED }
                     }
-                    if (woke == null) probeIfStale()
+                    if (woke == null) runCatching { probeIfStale() }
                     continue
                 }
                 val supervisorCfg = config
@@ -1239,7 +1239,7 @@ class RemoteSshConnection @Inject constructor(
                     continue
                 }
                 // 连接意外断开：立即重连，失败后指数退避
-                tryReconnectIfDisconnected()
+                runCatching { tryReconnectIfDisconnected() }
                 if (!isConnected()) {
                     delay(backoffMs)
                     backoffMs = (backoffMs * 2).coerceAtMost(SSH_RECONNECT_MAX_BACKOFF_MS)

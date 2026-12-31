@@ -134,12 +134,12 @@ internal fun ChatFloatingLayer(
         val foxInfoSettings = settingsViewModel?.floatingWindowSettings
             ?.collectAsStateWithLifecycle()?.value ?: FloatingWindowSettings()
         val shownRemoteStats = remoteStats.takeIf {
-            state.connection.isBuiltinRemoteSsh && foxInfoSettings.showRemoteStatsInfo
+            foxInfoSettings.showRemoteStatsInfo
         }
         val breakdown = contextUsage?.breakdown?.takeIf {
             it.total > 0 && foxInfoSettings.showContextInfo
         }
-        val sshLineRes = if (state.connection.isBuiltinRemoteSsh && foxInfoSettings.showSshInfo) {
+        val sshLineRes = if (foxInfoSettings.showSshInfo) {
             when (state.connection.connectionState) {
                 com.hulicode.feature.execution.domain.ConnectionState.CONNECTED ->
                     R.string.fox_info_ssh_connected
@@ -150,7 +150,7 @@ internal fun ChatFloatingLayer(
                 else -> R.string.fox_info_ssh_disconnected
             }
         } else null
-        if (breakdown != null || shownRemoteStats != null || sshLineRes != null) {
+        if (breakdown != null || foxInfoSettings.showRemoteStatsInfo || sshLineRes != null) {
             val lines = buildList {
                 sshLineRes?.let { add(stringResource(it)) }
                 breakdown?.let { parts ->
@@ -163,12 +163,13 @@ internal fun ChatFloatingLayer(
                         )
                     )
                 }
-                shownRemoteStats?.let { stats ->
+                if (foxInfoSettings.showRemoteStatsInfo) {
+                    val stats = shownRemoteStats
                     add(
-                        stringResource(
+                        if (stats != null) stringResource(
                             R.string.remote_system_stats_line,
                             stats.load1, stats.memoryUsedPercent, stats.cpuUsedPercent
-                        )
+                        ) else stringResource(R.string.fox_info_remote_sampling)
                     )
                 }
             }

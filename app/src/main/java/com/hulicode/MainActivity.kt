@@ -757,6 +757,7 @@ private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
         }
     }
     val shouldPlay = resumed && !powerSave
+    androidx.compose.runtime.key(path) {
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             android.view.TextureView(ctx).apply {
@@ -786,8 +787,9 @@ private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
                                     setTransform(matrix)
                                 }
                             }
+                            player.setOnPreparedListener { runCatching { if (shouldPlay) it.start() } }
+                            player.setOnErrorListener { _, _, _ -> true }
                             player.prepareAsync()
-                            player.setOnPreparedListener { it.start() }
                         } catch (e: Exception) {
                             com.hulicode.core.util.FileLogger.w(
                                 "BackgroundImage",
@@ -821,8 +823,16 @@ private fun VideoBackgroundOverlay(path: String, imageAlpha: Float) {
                 }
             }
         },
+        onRelease = { view ->
+            val player = view.tag as? android.media.MediaPlayer
+            runCatching { player?.setOnPreparedListener(null) }
+            runCatching { player?.stop() }
+            runCatching { player?.release() }
+            view.tag = null
+        },
         modifier = Modifier.fillMaxSize()
     )
+    }
 }
 
 /** 动图壁纸：AnimatedImageDrawable 真动画，后台停、前台续。 */
@@ -840,6 +850,7 @@ private fun AnimatedBackgroundOverlay(path: String, imageAlpha: Float, fallback:
         return
     }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.key(path) {
     androidx.compose.ui.viewinterop.AndroidView(
         factory = { ctx ->
             android.widget.ImageView(ctx).apply {
@@ -848,9 +859,20 @@ private fun AnimatedBackgroundOverlay(path: String, imageAlpha: Float, fallback:
                 try {
                     val drawable = android.graphics.ImageDecoder.decodeDrawable(
                         android.graphics.ImageDecoder.createSource(java.io.File(path))
-                    )
+                    ) { decoder, info, _ ->
+                        val maxSide = 1920
+                        if (info.size.width > maxSide || info.size.height > maxSide) {
+                            val scale = maxSide.toFloat() / maxOf(info.size.width, info.size.height)
+                            decoder.setTargetSize(
+                                (info.size.width * scale).toInt().coerceAtLeast(1),
+                                (info.size.height * scale).toInt().coerceAtLeast(1)
+                            )
+                        }
+                    }
                     setImageDrawable(drawable)
                     (drawable as? android.graphics.drawable.AnimatedImageDrawable)?.start()
+                } catch (e: OutOfMemoryError) {
+                    // 大动图 OOM 不闪退，保留空背景
                 } catch (e: Exception) {
                     com.hulicode.core.util.FileLogger.w(
                         "BackgroundImage",
@@ -869,8 +891,13 @@ private fun AnimatedBackgroundOverlay(path: String, imageAlpha: Float, fallback:
                 else if (!resumed && animated.isRunning) animated.stop()
             }
         },
+        onRelease = { view ->
+            runCatching { (view.drawable as? android.graphics.drawable.AnimatedImageDrawable)?.stop() }
+            view.setImageDrawable(null)
+        },
         modifier = Modifier.fillMaxSize()
     )
+    }
 }
 
 /**
