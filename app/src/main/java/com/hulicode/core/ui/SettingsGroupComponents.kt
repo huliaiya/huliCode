@@ -150,7 +150,10 @@ internal fun SettingsGroup(
             if (globalMaterial) Modifier.globalCardSurface(
                 RoundedCornerShape(corner), MaterialTheme.semanticColors.cardSurface,
                 frostedOverlay = frostedOverlay,
-                refraction = refraction
+                refraction = refraction,
+                // 长组（如 AI 配置 11 行）与短组同走真折射，不再
+                // 因超屏高降成大白磨砂卡与上下卡色差。
+                allowTallRefraction = true
             ) else Modifier
         ),
         shape = RoundedCornerShape(corner),

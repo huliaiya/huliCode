@@ -289,7 +289,9 @@ fun Modifier.liquidGlassSurface(
                         // 长组/极低内存磨砂改吃卡片透明度滑块全程映射
                         // 0.40~0.72：此前 tint 公式实际只在 0.55~0.62 间动，
                         // 滑杆全程只变 0.067 且与短组真折射材质断层。
-                        (0.45f + 0.27f * ((com.hulicode.core.theme.LocalCardAlpha.current
+                        // 与短组真折射低 tint 对齐：此前 0.45~0.72 白面与
+                        // 上下短组半透明卡拼成整块色差（AI 配置大白卡）。
+                        (0.30f + 0.28f * ((com.hulicode.core.theme.LocalCardAlpha.current
                             .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)) * alphaScale
                     } else if (frostedOverlay || !hasBackdrop && !strongRefraction) {
                         // 弹层内弱档卡面默认按磨砂口径：容器已全不透明兜底
@@ -325,7 +327,11 @@ fun Modifier.globalCardSurface(
     tintColor: Color? = null,
     frostedOverlay: Boolean = false,
     refraction: Boolean = true,
-    alphaScale: Float = 1f
+    alphaScale: Float = 1f,
+    // 长设置组豁免高卡降磨砂：组高超屏高 55% 时此前退成白磨砂，
+    // 与上下短组真折射半透明卡色差明显（AI 配置整块大白卡）。
+    // 设置组可见段在视口内采样静态背景层，与抽屉同理不越界。
+    allowTallRefraction: Boolean = false
 ): Modifier {
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
@@ -365,7 +371,8 @@ fun Modifier.globalCardSurface(
             tintColor = tintColor,
             frostedOverlay = frostedOverlay,
             refraction = refraction,
-            alphaScale = alphaScale
+            alphaScale = alphaScale,
+            allowTallRefraction = allowTallRefraction
         )
         else -> clip(shape).background(defaultColor.copy(alpha = defaultColor.alpha * alphaScale))
     }
