@@ -50,7 +50,7 @@ import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
 
 /**
- * GitHub 加速镜像设置弹层：自动测速（默认）、自定义镜像、直连三种模式。
+ * GitHub 加速镜像设置弹层：自动测速（默认）、自定义镜像、跟随当前代理、直连四种模式。
  * 自动模式每次启动测速选最快免费节点；自定义模式只使用用户填写的镜像。
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,6 +62,7 @@ internal fun GitHubMirrorSheet(
     onSelectAuto: () -> Unit,
     onSelectCustom: (String) -> Unit,
     onSelectDirect: () -> Unit,
+    onSelectProxy: () -> Unit,
     onRetest: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -223,6 +224,15 @@ internal fun GitHubMirrorSheet(
                     if (focusInput) inputFocus.requestFocus()
                 }
             }
+
+            SelectionRow(
+                label = stringResource(R.string.github_mirror_mode_proxy),
+                selected = mode == GitHubMirrorMode.PROXY,
+                onClick = {
+                    onSelectProxy()
+                    onDismiss()
+                }
+            )
 
             SelectionRow(
                 label = stringResource(R.string.github_mirror_mode_direct),

@@ -530,5 +530,6 @@ class SettingsViewModel @Inject constructor(
     fun setGitHubMirrorAuto() = githubMirrorHolder.setAutoMode()
     fun setGitHubMirrorCustom(value: String) = githubMirrorHolder.setCustomMirror(value)
     fun setGitHubMirrorDirect() = githubMirrorHolder.setDirect()
+    fun setGitHubMirrorProxy() = githubMirrorHolder.setProxy()
     fun retestGitHubMirror() = githubMirrorHolder.retest()
 }

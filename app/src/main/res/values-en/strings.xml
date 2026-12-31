@@ -140,6 +140,8 @@
     <string name="github_mirror_mode_auto">Auto speed test (recommended)</string>
     <string name="github_mirror_mode_custom">Custom mirror</string>
     <string name="github_mirror_mode_direct">Direct GitHub</string>
+    <string name="github_mirror_mode_proxy">Follow current proxy</string>
+    <string name="github_mirror_state_proxy">Proxy</string>
     <string name="github_mirror_testing">Testing...</string>
     <string name="github_mirror_current">Current: %1$s</string>
     <string name="github_mirror_latency">Latency: %1$d ms</string>

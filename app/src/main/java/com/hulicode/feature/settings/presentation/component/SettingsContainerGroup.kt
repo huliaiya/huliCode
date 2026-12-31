@@ -132,6 +132,7 @@ internal fun SettingsContainerGroupBody(
                     onSetGitHubMirrorAuto = viewModel::setGitHubMirrorAuto,
                     onSetGitHubMirrorCustom = viewModel::setGitHubMirrorCustom,
                     onSetGitHubMirrorDirect = viewModel::setGitHubMirrorDirect,
+                    onSetGitHubMirrorProxy = viewModel::setGitHubMirrorProxy,
                     onRetestGitHubMirror = viewModel::retestGitHubMirror
                 )
                 SettingsSection.Log -> LogSection(

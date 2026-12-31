@@ -91,6 +91,7 @@ internal fun ProxySection(
     onSetGitHubMirrorAuto: () -> Unit = {},
     onSetGitHubMirrorCustom: (String) -> Unit = {},
     onSetGitHubMirrorDirect: () -> Unit = {},
+    onSetGitHubMirrorProxy: () -> Unit = {},
     onRetestGitHubMirror: () -> Unit = {}
 ) {
     var showTypeSheet by remember { mutableStateOf(false) }
@@ -244,6 +245,7 @@ internal fun ProxySection(
                                     GitHubMirrorMode.AUTO -> R.string.github_mirror_state_auto
                                     GitHubMirrorMode.CUSTOM -> R.string.github_mirror_state_custom
                                     GitHubMirrorMode.DIRECT -> R.string.github_mirror_state_direct
+                                    GitHubMirrorMode.PROXY -> R.string.github_mirror_state_proxy
                                 }
                             ),
                             style = MaterialTheme.typography.bodyMedium,
@@ -260,6 +262,7 @@ internal fun ProxySection(
                     onSelectAuto = onSetGitHubMirrorAuto,
                     onSelectCustom = onSetGitHubMirrorCustom,
                     onSelectDirect = onSetGitHubMirrorDirect,
+                    onSelectProxy = onSetGitHubMirrorProxy,
                     onRetest = onRetestGitHubMirror,
                     onDismiss = { showMirrorSheet = false }
                 )

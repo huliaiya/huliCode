@@ -6,6 +6,7 @@ import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.GitHubApi
 import com.hulicode.core.net.GitHubMirrorLookup
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.GitHubRateLimitException
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
@@ -206,14 +207,20 @@ class UpdateCheckService @Inject constructor(
         // （排名为空）或逐个失败后，先经全局代理直连 GitHub，最后真直连
         // （绕开全局代理）兜底。CUSTOM 只试用户镜像，DIRECT 不试镜像。
         val mirrors = runCatching { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
-        val candidates = buildList {
-            mirrors.forEach { mirror ->
-                applyGitHubMirror(RELEASES_ATOM_URL, mirror)
-                    .takeIf { it != RELEASES_ATOM_URL }
-                    ?.let { add(Triple(it, false, httpClient)) }
+        // 按用户所选路由：PROXY 只经当前代理、DIRECT 只真直连；AUTO/CUSTOM 保持既有兜底链。
+        val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.AUTO)
+        val candidates = when (mode) {
+            GitHubMirrorMode.PROXY -> listOf(Triple(RELEASES_ATOM_URL, true, httpClient))
+            GitHubMirrorMode.DIRECT -> listOf(Triple(RELEASES_ATOM_URL, true, directClient))
+            GitHubMirrorMode.AUTO, GitHubMirrorMode.CUSTOM -> buildList {
+                mirrors.forEach { mirror ->
+                    applyGitHubMirror(RELEASES_ATOM_URL, mirror)
+                        .takeIf { it != RELEASES_ATOM_URL }
+                        ?.let { add(Triple(it, false, httpClient)) }
+                }
+                add(Triple(RELEASES_ATOM_URL, true, httpClient))
+                add(Triple(RELEASES_ATOM_URL, true, directClient))
             }
-            add(Triple(RELEASES_ATOM_URL, true, httpClient))
-            add(Triple(RELEASES_ATOM_URL, true, directClient))
         }
         for ((url, trusted, client) in candidates) {
             val xml = runCatching { fetchText(url, client) }.getOrNull() ?: continue

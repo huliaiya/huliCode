@@ -112,6 +112,11 @@ class GitHubMirrorSettingsRepository @Inject constructor(
         context.githubMirrorDataStore.edit { it[KEY_MODE] = GitHubMirrorMode.DIRECT.name }
     }
 
+    /** 切换到跟随当前全局代理（不套镜像）。 */
+    suspend fun setProxy() {
+        context.githubMirrorDataStore.edit { it[KEY_MODE] = GitHubMirrorMode.PROXY.name }
+    }
+
     /**
      * 启动时调用：只有自动模式才测速；自定义/直连模式不发起测速，也不会被覆盖。
      */
@@ -144,7 +149,7 @@ class GitHubMirrorSettingsRepository @Inject constructor(
      */
     override suspend fun rankedUpdateMirrors(): List<String> {
         when (mode.first()) {
-            GitHubMirrorMode.DIRECT -> return emptyList()
+            GitHubMirrorMode.DIRECT, GitHubMirrorMode.PROXY -> return emptyList()
             GitHubMirrorMode.CUSTOM -> return listOf(mirror.first().trim())
                 .filter { it.isNotEmpty() && isValidGitHubMirror(it) }
             GitHubMirrorMode.AUTO -> Unit
@@ -238,6 +243,9 @@ class GitHubMirrorSettingsRepository @Inject constructor(
      */
     suspend fun migrateLegacyIfNeeded() {
         val current = context.githubMirrorDataStore.data.first()
+        // 用户已选过模式（直连/代理只写 KEY_MODE、不写 KEY_MIRROR）时绝不迁移覆盖，
+        // 否则下次打开会被旧配置迁移重置回自动测速。
+        if (current.contains(KEY_MODE)) return
         if (current.contains(KEY_MIRROR)) {
             if (!current.contains(KEY_MODE)) {
                 val inferred = resolveMode(current)
@@ -291,7 +299,7 @@ class GitHubMirrorSettingsRepository @Inject constructor(
             DEFAULT_GITHUB_MIRROR
         }
         GitHubMirrorMode.CUSTOM -> prefs[KEY_MIRROR].orEmpty().trim()
-        GitHubMirrorMode.DIRECT -> ""
+        GitHubMirrorMode.DIRECT, GitHubMirrorMode.PROXY -> ""
     }
 
     private companion object {

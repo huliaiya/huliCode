@@ -11,8 +11,10 @@ enum class GitHubMirrorMode {
     AUTO,
     /** 只使用用户填写的自定义镜像。 */
     CUSTOM,
-    /** 直连 GitHub，不套镜像。 */
-    DIRECT
+    /** 直连 GitHub，不套镜像、不走代理。 */
+    DIRECT,
+    /** 跟随当前全局代理直连 GitHub，不套镜像。 */
+    PROXY
 }
 
 /**

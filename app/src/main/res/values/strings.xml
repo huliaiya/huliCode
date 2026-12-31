@@ -140,6 +140,8 @@
     <string name="github_mirror_mode_auto">自动测速（推荐）</string>
     <string name="github_mirror_mode_custom">自定义镜像</string>
     <string name="github_mirror_mode_direct">直连 GitHub</string>
+    <string name="github_mirror_mode_proxy">跟随当前代理</string>
+    <string name="github_mirror_state_proxy">跟随代理</string>
     <string name="github_mirror_testing">正在测速...</string>
     <string name="github_mirror_current">当前：%1$s</string>
     <string name="github_mirror_latency">延迟：%1$d ms</string>

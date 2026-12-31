@@ -56,6 +56,10 @@ class GitHubMirrorStateHolder @Inject constructor(
         viewModelScope.launch { repository.setDirect() }
     }
 
+    fun setProxy() {
+        viewModelScope.launch { repository.setProxy() }
+    }
+
     fun retest() {
         viewModelScope.launch { repository.speedTestAndSelect() }
     }

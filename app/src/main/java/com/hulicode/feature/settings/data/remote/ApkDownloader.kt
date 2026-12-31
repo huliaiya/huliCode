@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.GitHubMirrorLookup
+import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
@@ -18,6 +19,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -102,8 +104,15 @@ class ApkDownloader @Inject constructor(
         } else {
             runCatching { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
         }
-        val candidates = apkDownloadCandidates(url, mirrors).map { it to client } +
-            (url to directClient)
+        // 按用户所选路由：PROXY 只经当前代理、DIRECT 只真直连，均不被自动测速/兜底改道；
+        // AUTO/CUSTOM 保持镜像→代理直连→真直连的既有兜底链。
+        val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.AUTO)
+        val candidates = when (mode) {
+            GitHubMirrorMode.PROXY -> listOf(url to client)
+            GitHubMirrorMode.DIRECT -> listOf(url to directClient)
+            GitHubMirrorMode.AUTO, GitHubMirrorMode.CUSTOM ->
+                apkDownloadCandidates(url, mirrors).map { it to client } + (url to directClient)
+        }
 
         val errors = mutableListOf<String>()
         for ((candidate, candidateClient) in candidates) {

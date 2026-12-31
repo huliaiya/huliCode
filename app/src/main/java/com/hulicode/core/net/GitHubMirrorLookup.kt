@@ -19,11 +19,11 @@ interface GitHubMirrorLookup {
     /**
      * 更新检查/更新包下载专用的镜像候选（按可用性与速度排序）：
      * AUTO 时自动测速免费节点、只返回测通的（最快在前）；
-     * CUSTOM 只返回用户填写的镜像；DIRECT 返回空。
+     * CUSTOM 只返回用户填写的镜像；DIRECT/PROXY 返回空（不套镜像，路由由调用方按模式选直连/代理客户端）。
      * 返回空表示镜像都用不了，调用方应自动切换直连。
      */
     suspend fun rankedUpdateMirrors(): List<String> = when (mode.first()) {
-        GitHubMirrorMode.DIRECT -> emptyList()
+        GitHubMirrorMode.DIRECT, GitHubMirrorMode.PROXY -> emptyList()
         GitHubMirrorMode.CUSTOM, GitHubMirrorMode.AUTO ->
             listOf(mirror.first().trim()).filter { it.isNotEmpty() && isValidGitHubMirror(it) }
     }
