@@ -1,6 +1,8 @@
 package com.hulicode.feature.settings.presentation.component
 
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -64,10 +66,42 @@ internal fun decodeBackgroundBitmap(path: String, maxWidth: Int, maxHeight: Int)
     repeat(5) {
         try {
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+            val decoded = BitmapFactory.decodeFile(path, opts)
+            if (decoded != null) return decoded.asImageBitmap()
+            // bounds 能过、全量解码返回 null 的图（CMYK/渐进 JPEG 等）
+            // 此前直接放弃：选图 toast 成功、弹窗状态行有文件大小，
+            // 但预览与整页背景永远不画（rc.36 真机）。落到下方
+            // ImageDecoder 兜底，不再静默消失。
+            break
         } catch (e: OutOfMemoryError) {
             sample *= 2
         } catch (e: Exception) {
+            break
+        }
+    }
+    // ImageDecoder 兜底（API 28+）：与选图转码同一解码器，按目标
+    // 尺寸等比缩放，长边不超目标两倍控制内存。
+    if (Build.VERSION.SDK_INT >= 28) {
+        try {
+            val bitmap = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(java.io.File(path))
+            ) { decoder, info, _ ->
+                val scale = minOf(
+                    maxWidth.toFloat() / info.size.width.coerceAtLeast(1),
+                    maxHeight.toFloat() / info.size.height.coerceAtLeast(1),
+                    1f
+                )
+                if (scale < 1f) {
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+            return bitmap.asImageBitmap()
+        } catch (e: Exception) {
+            return null
+        } catch (e: OutOfMemoryError) {
             return null
         }
     }
@@ -136,6 +170,14 @@ internal fun BackgroundImageSheet(
                 modifier = Modifier.padding(bottom = Spacing.md)
             )
 
+            if (imagePath != null && previewBitmap == null) {
+                Text(
+                    text = "预览解码中或解码失败，背景图可能无法显示",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = Spacing.sm)
+                )
+            }
             if (previewBitmap != null) {
                 Image(
                     bitmap = previewBitmap!!,

@@ -255,10 +255,10 @@ fun AIEditorTheme(
     // 6% 让背景图在卡面下也 faint 透出、整页能确认背景图还在，下限
     // 保纯色面可读不透字；无背景图时卡面仍恒 1 纯色，灰底/黑底不变。
     val pageTransparent = effectiveGlass || hasCustomBackground
-    // 有壁纸时卡面映射 0.52~0.80：此前钳 0.82~0.94，壁纸在卡面下只透
+    // 有壁纸时卡面映射 0.38~0.68：此前钳 0.82~0.94，壁纸在卡面下只透
     // 6%~18% 再乘背景不透明度，整页像没设壁纸（多轮真机反馈）。
     val miuiCardAlpha = if (hasCustomBackground) {
-        0.52f + 0.28f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+        0.38f + 0.30f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
     } else 1f
     val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent, miuiGlobal, hasCustomBackground, darkTheme) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
@@ -269,9 +269,9 @@ fun AIEditorTheme(
         val a = if (miuiGlobal) miuiCardAlpha else if (effectiveGlass) {
             0.20f + 0.48f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
         } else if (hasCustomBackground) {
-            // 默认档与 MIUI 同口径映射 0.52~0.80，壁纸在卡面下明确
+            // 默认档与 MIUI 同口径映射 0.38~0.68，壁纸在卡面下明确
             // 透出、卡面仍保正文可读；滑块全程单调有效。
-            0.52f + 0.28f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+            0.38f + 0.30f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
         } else cardAlpha.coerceIn(0.3f, 1f)
         if (miuiGlobal) {
             // 全局 MIUI 照 compose-miuix-ui/miuix 的 light/darkColorScheme 中性面：
@@ -311,7 +311,7 @@ fun AIEditorTheme(
     val cardA = if (miuiGlobal) miuiCardAlpha else if (effectiveGlass) {
         0.20f + 0.48f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
     } else if (hasCustomBackground) {
-        0.52f + 0.28f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+        0.38f + 0.30f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
     } else cardAlpha.coerceIn(0.3f, 1f)
     val colorScheme = remember(themeColors, effectiveGlass, pageTransparent, cardA, miuiGlobal, hasCustomBackground, darkTheme) {
         val baseScheme = if (miuiGlobal) {
@@ -372,7 +372,7 @@ fun AIEditorTheme(
             surface = baseScheme.surface.copy(
                 alpha = if (miuiGlobal) miuiCardAlpha
                 else if (effectiveGlass || hasCustomBackground) {
-                    0.52f + 0.28f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+                    0.38f + 0.30f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
                 } else cardAlpha.coerceIn(0.3f, 1f)
             ),
             surfaceVariant = baseScheme.surfaceVariant.copy(alpha = cardA),
