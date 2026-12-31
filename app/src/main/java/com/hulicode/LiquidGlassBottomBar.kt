@@ -285,7 +285,7 @@ internal fun LiquidGlassBottomBar(
 
             // 底栏本体：真采样页面内容（静态背景图 + 滚动内容合并层），
             // vibrancy + blur + lens 折射，设置等列表从胶囊后方滑过时
-            // 内容在栏内模糊透出。blur 必须够强（8dp）：此前照 Kyant 卡片
+            // 内容在栏内模糊透出。blur 必须够强（12dp）：此前照 Kyant 卡片
             // 配方削到 2dp，卡片采样静态背景图看不出差别，但主栏采样的是
             // 滚动内容，2dp 近乎锐利、加上全局液态玻璃下卡片本身透明，
             // 栏后滑过的内容几乎看不见模糊（真机反馈）。卡片/子栏仍走
@@ -304,7 +304,7 @@ internal fun LiquidGlassBottomBar(
                         shape = { androidx.compose.foundation.shape.RoundedCornerShape(50) },
                         effects = {
                             vibrancy()
-                            blur(8f.dp.toPx())
+                            blur(12f.dp.toPx())
                             lens(18f.dp.toPx(), 24f.dp.toPx())
                         },
                         highlight = { Highlight.Default.copy(alpha = 0.9f) },

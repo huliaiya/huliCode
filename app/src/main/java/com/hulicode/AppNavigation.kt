@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,7 +33,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,6 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -721,13 +728,57 @@ fun AppNavigation(
               drawContent()
           }
       }
+      // 录入层重录保活：layerBackdrop 节点只在自身 draw 时把内容录进
+      // GraphicsLayer；设置页 verticalScroll / 列表滚动在子层内平移，
+      // 不触发祖先录入节点重绘，采样层停在滚动前旧帧，导航栏后方
+      // 模糊内容与实际滑过的内容脱节、看起来模糊消失（真机反馈）。
+      // 手势活跃期（按下/移动后 1.5 秒，覆盖松手惯性滑动）逐帧递增
+      // frameTick 并在录入层外层 drawWithContent 读取，强制整层重绘
+      // 连带录入节点重录；静止时不跑帧、不额外耗电。
+      var backdropActiveUntilMs by remember { mutableLongStateOf(0L) }
+      var backdropFrameTick by remember { mutableIntStateOf(0) }
+      LaunchedEffect(liquidGlassBackdrop) {
+          if (!liquidGlassBackdrop) return@LaunchedEffect
+          while (true) {
+              withFrameNanos {
+                  if (android.os.SystemClock.uptimeMillis() < backdropActiveUntilMs) {
+                      backdropFrameTick++
+                  }
+              }
+          }
+      }
       Box(modifier = Modifier.fillMaxSize()) {
       // 胶囊占高下发给各页：视口铺到最底部、内容从胶囊后方滑出，
       // 各滚动列表把这段高度加进底部内容内边距（LocalBottomBarClearance）。
       CompositionLocalProvider(LocalBottomBarClearance provides bottomClearance) {
       Column(
           modifier = Modifier.fillMaxSize()
-              .then(if (liquidGlassBackdrop) Modifier.layerBackdrop(backdrop) else Modifier)
+              .then(
+                  if (liquidGlassBackdrop) {
+                      Modifier
+                          // Initial pass 只观察不消费：滚动/点击照常，
+                          // 仅刷新录入层活跃期（见 backdropFrameTick）。
+                          .pointerInput(Unit) {
+                              awaitEachGesture {
+                                  while (true) {
+                                      val event = awaitPointerEvent(PointerEventPass.Initial)
+                                      if (event.changes.any { it.pressed }) {
+                                          backdropActiveUntilMs =
+                                              android.os.SystemClock.uptimeMillis() + 1_500L
+                                      }
+                                      if (event.changes.none { it.pressed }) break
+                                  }
+                              }
+                          }
+                          .drawWithContent {
+                              // 读取 frameTick 建立重绘依赖：活跃期逐帧
+                              // 重绘本层，内层 layerBackdrop 随之重录。
+                              backdropFrameTick
+                              drawContent()
+                          }
+                          .layerBackdrop(backdrop)
+                  } else Modifier
+              )
       ) {
         Box(modifier = Modifier.weight(1f)) {
         NavHost(
