@@ -241,10 +241,8 @@ class BackupManagerImpl @Inject constructor(
         password: CharArray?,
         onProgress: (Int) -> Unit
     ): PreparedBackupImport = withBackupLock {
-        PreparedBackupImport(
-            file = prepareImportFile(input, password, onProgress),
-            wasEncrypted = !(password == null || password.isEmpty())
-        )
+        val (file, wasEncrypted) = prepareImportFile(input, password, onProgress)
+        PreparedBackupImport(file = file, wasEncrypted = wasEncrypted)
     }
 
     override suspend fun exportAllSessions(

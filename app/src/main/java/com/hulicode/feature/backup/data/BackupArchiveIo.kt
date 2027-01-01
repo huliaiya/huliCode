@@ -2,6 +2,7 @@ package com.hulicode.feature.backup.data
 
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.backup.domain.BackupCorruptedException
+import com.hulicode.feature.backup.domain.BackupPasswordRequiredException
 import com.hulicode.feature.backup.domain.BackupCrypto
 import com.hulicode.feature.backup.domain.BackupSecurity
 import com.hulicode.feature.backup.domain.JsonlRowBudget
@@ -35,27 +36,55 @@ internal suspend fun BackupManagerImpl.prepareImportFile(
     input: InputStream,
     password: CharArray?,
     onProgress: (Int) -> Unit = {}
-): File = withContext(Dispatchers.IO) {
+): Pair<File, Boolean> = withContext(Dispatchers.IO) {
     onProgress(0)
     cleanupStaleBackupTemps()
     val temp = createTempFile()
     try {
+        val source = BufferedInputStream(input)
+        // 按文件头自动识别明文/加密，不再只看用户填没填口令：
+        // 明文备份填了口令曾被当旧格式解密而误报口令错误/损坏；
+        // 加密备份留空口令曾被当明文解压而误报损坏。
+        val kind = sniffKind(source)
+        val pw = password?.takeIf { it.isNotEmpty() }
+        val wasEncrypted = when (kind) {
+            BackupCrypto.HeaderKind.PLAIN_GZIP -> false
+            BackupCrypto.HeaderKind.ENCRYPTED -> {
+                if (pw == null) throw BackupPasswordRequiredException()
+                true
+            }
+            // 无 MAGIC：旧格式加密（salt+IV）或非备份文件；填了口令按旧格式解密，
+            // 没填则原样物化，后续 tar 校验会以「不是有效备份」拒绝。
+            BackupCrypto.HeaderKind.UNKNOWN -> pw != null
+        }
         FileOutputStream(temp).buffered().use { output ->
-            val source = input.buffered()
-            val pw = password?.takeIf { it.isNotEmpty() }
-            if (pw == null) {
+            if (!wasEncrypted) {
                 copyCapped(source, output, BackupSecurity.MAX_PREPARED_BYTES)
             } else {
                 // 解密边写边限量：不能等写完才查长度，恶意包可先撑爆缓存。
-                BackupCrypto.decryptStream(source, CappedOutputStream(output, BackupSecurity.MAX_PREPARED_BYTES), pw)
+                BackupCrypto.decryptStream(source, CappedOutputStream(output, BackupSecurity.MAX_PREPARED_BYTES), pw!!)
             }
         }
         onProgress(100)
-        temp
+        temp to wasEncrypted
     } catch (e: Throwable) {
         deleteTempSecurely(temp)
         throw e
     }
+}
+
+/** 窥探文件头分类并复位流；调用方须传可 mark 的 BufferedInputStream。 */
+internal fun sniffKind(source: BufferedInputStream): BackupCrypto.HeaderKind {
+    val prefix = ByteArray(11)
+    source.mark(prefix.size)
+    var read = 0
+    while (read < prefix.size) {
+        val n = source.read(prefix, read, prefix.size - read)
+        if (n < 0) break
+        read += n
+    }
+    source.reset()
+    return BackupCrypto.sniffHeader(prefix.copyOf(read))
 }
 
 /** 带总量上限的拷贝：超限抛 [BackupCorruptedException]，防超大文件撑爆缓存。 */
@@ -92,26 +121,36 @@ internal fun BackupManagerImpl.cleanupStaleBackupTemps(force: Boolean = false) {
     }
 }
 
-/** 打开 tar 流：先按需解密到临时文件，再解压；调用方负责 [TarSource.close]。 */
+/** 打开 tar 流：按文件头自动识别明文/加密，加密时先解密到临时文件；调用方负责 [TarSource.close]。 */
 internal fun BackupManagerImpl.openTar(input: InputStream, pw: CharArray?): TarSource {
-    if (pw == null) {
+    val source = BufferedInputStream(input)
+    val kind = sniffKind(source)
+    val password = pw?.takeIf { it.isNotEmpty() }
+    val wasEncrypted = when (kind) {
+        BackupCrypto.HeaderKind.PLAIN_GZIP -> false
+        BackupCrypto.HeaderKind.ENCRYPTED -> {
+            if (password == null) throw BackupPasswordRequiredException()
+            true
+        }
+        BackupCrypto.HeaderKind.UNKNOWN -> password != null
+    }
+    if (!wasEncrypted) {
         FileLogger.i(TAG, "明文备份：直接解压 tar.gz")
-        val p = BufferedInputStream(input)
-        val gz = GzipCompressorInputStream(p)
-        return TarSource(TarArchiveInputStream(gz), null)
+        val gz = GzipCompressorInputStream(source)
+        return TarSource(TarArchiveInputStream(gz), null, wasEncrypted = false)
     }
     FileLogger.i(TAG, "加密备份：先解密到临时文件")
     cleanupStaleBackupTemps()
     val temp = createTempFile()
     try {
-        BufferedInputStream(input).use { src ->
+        source.use { src ->
             FileOutputStream(temp).buffered().use { dst ->
-                BackupCrypto.decryptStream(src, CappedOutputStream(dst, BackupSecurity.MAX_PREPARED_BYTES), pw)
+                BackupCrypto.decryptStream(src, CappedOutputStream(dst, BackupSecurity.MAX_PREPARED_BYTES), password!!)
             }
         }
         val p = FileInputStream(temp).buffered()
         val gz = GzipCompressorInputStream(p)
-        return TarSource(TarArchiveInputStream(gz), temp)
+        return TarSource(TarArchiveInputStream(gz), temp, wasEncrypted = true)
     } catch (e: Throwable) {
         deleteTempSecurely(temp)
         throw e
@@ -128,7 +167,9 @@ internal fun BackupManagerImpl.writeTarEntry(tar: TarArchiveOutputStream, name: 
 /** 打开的 tar 流封装：加密导入时附带解密用的临时文件，关闭时一并清理。 */
 internal class TarSource(
     val tar: TarArchiveInputStream,
-    private val temp: File?
+    private val temp: File?,
+    /** 是否由加密备份解密而来（按文件头识别，不看口令填没填）。 */
+    val wasEncrypted: Boolean = false
 ) : AutoCloseable {
     override fun close() {
         runCatching { tar.close() }

@@ -22,14 +22,19 @@ open class BackupDecryptionException(
 ) : IllegalArgumentException(message ?: "备份解密失败", cause)
 
 /** 口令不正确（v3 由 key-check 判定）。[legacyAmbiguous] 表示旧格式无法区分口令错误与文件损坏。 */
-class BackupWrongPasswordException(
+open class BackupWrongPasswordException(
     val legacyAmbiguous: Boolean = false,
-    cause: Throwable? = null
+    cause: Throwable? = null,
+    message: String? = null
 ) : BackupDecryptionException(
-    if (legacyAmbiguous) "备份口令不正确，或文件已损坏（旧版备份格式无法区分）"
+    message ?: if (legacyAmbiguous) "备份口令不正确，或文件已损坏（旧版备份格式无法区分）"
     else "备份口令不正确",
     cause
 )
+
+/** 加密备份未提供口令：与口令错误同走重试入口，但提示须区分。 */
+class BackupPasswordRequiredException :
+    BackupWrongPasswordException(message = "这是加密备份，请输入导出口令")
 
 /** 文件损坏：key-check 通过后块解密失败、明文校验和/长度不符、或文件被截断。 */
 class BackupCorruptedException(cause: Throwable? = null) :
@@ -103,6 +108,9 @@ object BackupCrypto {
     private const val CHUNK_SIZE = 256 * 1024
 
     private val MAGIC = "HULICODEBK".toByteArray(Charsets.US_ASCII)
+
+    /** 上游 AiCode 加密备份文件头（v2 分块格式，参数与本应用 v2 相同，仅 MAGIC 与口令规范化不同）。 */
+    private val UPSTREAM_MAGIC = "AICODEBK".toByteArray(Charsets.US_ASCII)
     internal const val FORMAT_VERSION = 3
     internal const val FORMAT_VERSION_V2 = 2
     private const val KDF_PBKDF2_HMAC_SHA256 = 1
@@ -133,9 +141,11 @@ object BackupCrypto {
     internal fun deriveKey(
         password: CharArray,
         salt: ByteArray,
-        iterations: Int = LEGACY_ITERATIONS
+        iterations: Int = LEGACY_ITERATIONS,
+        normalize: Boolean = true
     ): SecretKey {
-        val normalized = normalizePassword(password)
+        // 上游 AiCode 不做 NFC 规范化，兼容解密时须按原文派生，否则非 ASCII 口令对不上。
+        val normalized = if (normalize) normalizePassword(password) else password.copyOf()
         try {
             val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
             val spec = PBEKeySpec(normalized, salt, iterations, KEY_LEN_BITS)
@@ -257,12 +267,42 @@ object BackupCrypto {
         output.flush()
     }
 
+    /** 文件头分类：明文 gzip / 带 MAGIC 的加密备份（本应用或上游）/ 未知（旧格式加密或非备份）。 */
+    enum class HeaderKind { PLAIN_GZIP, ENCRYPTED, UNKNOWN }
+
+    fun sniffHeader(prefix: ByteArray): HeaderKind {
+        if (prefix.size >= 2 &&
+            prefix[0] == 0x1F.toByte() && prefix[1] == 0x8B.toByte()
+        ) return HeaderKind.PLAIN_GZIP
+        if (startsWith(prefix, MAGIC) || startsWith(prefix, UPSTREAM_MAGIC)) {
+            return HeaderKind.ENCRYPTED
+        }
+        return HeaderKind.UNKNOWN
+    }
+
+    private fun startsWith(prefix: ByteArray, magic: ByteArray): Boolean {
+        if (prefix.size < magic.size) return false
+        for (i in magic.indices) if (prefix[i] != magic[i]) return false
+        return true
+    }
+
     /** 流式解密：v3/v2 文件按文件头参数解密，其余按旧格式（单次 GCM）兼容解密。 */
     fun decryptStream(input: InputStream, output: OutputStream, password: CharArray) {
         val prefix = ByteArray(MAGIC.size + 1)
         val read = readUpTo(input, prefix, 0, prefix.size)
         if (read < prefix.size) {
             throw BackupNotBackupException()
+        }
+        if (startsWith(prefix, UPSTREAM_MAGIC)) {
+            // 上游 v2：MAGIC(8) + 版本(1) + salt(16) + nonce 基值(8)；
+            // prefix 已读 11 字节，其中末 2 字节是 salt 开头，传给 decryptV2 拼回。
+            val version = prefix[UPSTREAM_MAGIC.size].toInt() and 0xFF
+            if (version != FORMAT_VERSION_V2) {
+                throw BackupUnsupportedVersionException(version)
+            }
+            val saltPrefix = prefix.copyOfRange(UPSTREAM_MAGIC.size + 1, prefix.size)
+            decryptV2(input, output, password, saltPrefix = saltPrefix, normalize = false)
+            return
         }
         for (i in MAGIC.indices) {
             if (prefix[i] != MAGIC[i]) {
@@ -332,10 +372,16 @@ object BackupCrypto {
         output.flush()
     }
 
-    private fun decryptV2(input: InputStream, output: OutputStream, password: CharArray) {
-        val salt = readBytesOrCorrupt(input, SALT_LEN)
+    private fun decryptV2(
+        input: InputStream,
+        output: OutputStream,
+        password: CharArray,
+        saltPrefix: ByteArray = ByteArray(0),
+        normalize: Boolean = true
+    ) {
+        val salt = saltPrefix + readBytesOrCorrupt(input, SALT_LEN - saltPrefix.size)
         val nonceBase = readBytesOrCorrupt(input, NONCE_BASE_LEN)
-        val key = deriveKey(password, salt, LEGACY_ITERATIONS)
+        val key = deriveKey(password, salt, LEGACY_ITERATIONS, normalize = normalize)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         var index = 0L
         while (true) {

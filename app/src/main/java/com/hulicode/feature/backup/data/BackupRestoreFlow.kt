@@ -92,10 +92,11 @@ internal suspend fun BackupManagerImpl.importFromStream(
         // 明文带凭证/密钥、总量超限、格式不符都在写任何数据前拒绝；第二遍才还原。
         var prepared: File? = null
         val outcome = runCatching {
-            val file = prepareImportFile(input, pw)
+            val (file, wasEncrypted) = prepareImportFile(input, pw)
             prepared = file
             val (meta, scan) = scanAndParseMetadata(file)
-            if (pw == null && !alreadyDecrypted &&
+            // 明文带密钥拦截按文件实际是否加密判定：明文备份填了口令也不能绕过。
+            if (!wasEncrypted && !alreadyDecrypted &&
                 (BackupSecurity.plaintextSecretsPresent(meta) ||
                     scan.sensitiveWorkspaceFiles > 0)
             ) {
@@ -799,6 +800,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
         FileLogger.i(TAG, "导入预览开始（${if (pw != null) "加密" else "明文"}）")
         runCatching {
             openTar(input, pw).use { source ->
+                val wasEncrypted = source.wasEncrypted
                 var metadata: BackupMetadata? = null
                 var legacySessionCount = 0
                 var legacyMessageCount = 0
@@ -824,7 +826,7 @@ internal suspend fun BackupManagerImpl.previewImportFromStream(
                 }
                 checkLegacyScanShape(rawScan)
                 val meta = metadata ?: throw BackupNotBackupException()
-                if (pw == null && !alreadyDecrypted &&
+                if (!wasEncrypted && !alreadyDecrypted &&
                     (BackupSecurity.plaintextSecretsPresent(meta) ||
                         rawScan.sensitiveWorkspaceFiles > 0)
                 ) {
@@ -972,6 +974,10 @@ internal fun countJsonlLines(tar: TarArchiveInputStream): Int {
 internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Nothing {
     when (e) {
         is BackupImportException -> throw e
+        is com.hulicode.feature.backup.domain.BackupPasswordRequiredException ->
+            throw BackupImportException(
+                context.getString(R.string.backup_import_password_required), e
+            )
         is BackupWrongPasswordException -> throw BackupImportException(
             context.getString(
                 if (e.legacyAmbiguous) R.string.backup_import_wrong_password_legacy
@@ -992,7 +998,7 @@ internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Not
             e
         )
         is BackupDecryptionException -> throw BackupImportException(
-            context.getString(R.string.backup_import_wrong_password_legacy),
+            context.getString(R.string.backup_import_file_corrupted_hint),
             e
         )
         is CancellationException -> throw e

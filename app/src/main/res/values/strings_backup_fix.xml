@@ -38,4 +38,5 @@
     <string name="backup_net_target_changed">备份目标已变更，列表已失效，请重新拉取列表后再操作</string>
     <string name="backup_restore_preview_export_warnings">导出时跳过了 %1$d 个文件（单个文件超限、二进制或不可读），此备份不完整</string>
     <string name="backup_restore_non_rollbackable_body">以下类别的还原副作用无法完全回滚：%1$s。插件完成回调、MCP OAuth 绑定、凭证注入撤销、新建工作区等还原后可能保留，请确认后再还原</string>
+    <string name="backup_import_password_required">这是加密备份，请输入导出时设置的口令后重试</string>
 </resources>

@@ -978,6 +978,8 @@ class BackupViewModel @Inject constructor(
 
     private fun describeImportError(e: Throwable): String = when (e) {
         is BackupImportException -> e.message ?: context.getString(R.string.backup_import_failed)
+        is com.hulicode.feature.backup.domain.BackupPasswordRequiredException ->
+            context.getString(R.string.backup_import_password_required)
         is BackupWrongPasswordException -> context.getString(
             if (e.legacyAmbiguous) R.string.backup_import_wrong_password_legacy
             else R.string.backup_import_wrong_password_retry
@@ -985,7 +987,7 @@ class BackupViewModel @Inject constructor(
         is BackupCorruptedException -> context.getString(R.string.backup_import_file_corrupted_hint)
         is BackupUnsupportedVersionException -> context.getString(R.string.backup_import_version_too_new_hint)
         is BackupNotBackupException -> context.getString(R.string.backup_import_not_hulicode_backup_hint)
-        is BackupDecryptionException -> context.getString(R.string.backup_import_wrong_password_legacy)
+        is BackupDecryptionException -> context.getString(R.string.backup_import_file_corrupted_hint)
         is BackupExportSelfCheckException -> e.message ?: context.getString(R.string.backup_export_failed)
         else -> buildString {
             append(e.message ?: e::class.simpleName ?: context.getString(R.string.backup_import_failed))

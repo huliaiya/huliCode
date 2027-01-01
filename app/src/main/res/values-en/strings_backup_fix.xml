@@ -38,4 +38,5 @@
     <string name="backup_net_target_changed">The backup target changed and this list is stale. Reload the list before operating.</string>
     <string name="backup_restore_preview_export_warnings">Export skipped %1$d file(s) (single file too large, binary, or unreadable); this backup is incomplete.</string>
     <string name="backup_restore_non_rollbackable_body">Restore side effects for these categories cannot be fully rolled back: %1$s. Plugin finish callbacks, MCP OAuth bindings, credential-injection revocation and newly created workspaces may remain after restore. Confirm before continuing.</string>
+    <string name="backup_import_password_required">This is an encrypted backup. Enter the password set at export and retry</string>
 </resources>

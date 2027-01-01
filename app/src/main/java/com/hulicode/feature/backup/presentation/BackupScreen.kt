@@ -1673,6 +1673,20 @@ private fun PasswordDialog(
                             )
                         }
                     },
+                    isError = requireConfirmation && password.isNotEmpty() &&
+                        !BackupSecurity.isValidExportPassword(password.toCharArray()),
+                    supportingText = if (requireConfirmation && password.isNotEmpty() &&
+                        !BackupSecurity.isValidExportPassword(password.toCharArray())
+                    ) {
+                        {
+                            Text(
+                                stringResource(
+                                    R.string.backup_password_too_short,
+                                    BackupSecurity.MIN_EXPORT_PASSWORD_LENGTH
+                                )
+                            )
+                        }
+                    } else null,
                     modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors()
                 )
