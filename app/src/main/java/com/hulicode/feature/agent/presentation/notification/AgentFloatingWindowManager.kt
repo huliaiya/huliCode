@@ -28,6 +28,7 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.preferences.FloatingWindowSettings
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import com.hulicode.feature.settings.data.repository.ScreenCaptureSettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -134,6 +135,7 @@ class AgentFloatingWindowManager @Inject constructor(
             override fun onLowMemory() = Unit
         })
         scope.launch {
+          runCollectorLoop("悬浮窗截屏标志") {
             screenCaptureSettings.blockedFlow.collect { blocked ->
                 screenCaptureBlocked = blocked
                 val fox = view
@@ -146,13 +148,16 @@ class AgentFloatingWindowManager @Inject constructor(
                     }
                 }
             }
+          }
         }
         scope.launch {
-            combine(preferences.floatingWindowSettings, content, foreground, infoLinesFlow) { s, c, fg, _ ->
-                Triple(s, c, fg)
-            }.collect { (s, c, fg) ->
-                settings = s
-                render(s, c, fg)
+            runCollectorLoop("悬浮窗渲染") {
+                combine(preferences.floatingWindowSettings, content, foreground, infoLinesFlow) { s, c, fg, _ ->
+                    Triple(s, c, fg)
+                }.collect { (s, c, fg) ->
+                    settings = s
+                    render(s, c, fg)
+                }
             }
         }
     }

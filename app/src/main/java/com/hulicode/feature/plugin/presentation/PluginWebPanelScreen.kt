@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.presentation
 
 import android.view.ContextThemeWrapper
+import com.hulicode.core.util.FileLogger
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -127,6 +128,7 @@ fun PluginWebPanelScreen(
     val bridge = remember(webView, page.cacheKey) {
         val bridge = cachedBridge ?: bridgeFactory({ script ->
             runCatching { webView.evaluateJavascript(script, null) }
+                .onFailure { FileLogger.w("PluginWebPanel", "向插件页投递脚本失败: ${page.pluginId}", it) }
         }, onClosePage).also { created ->
             PluginWebViewCache.putBridge(page.cacheKey, created)
         }
@@ -143,6 +145,7 @@ fun PluginWebPanelScreen(
             onClosePage = onClosePage,
             post = { script ->
                 runCatching { webView.evaluateJavascript(script, null) }
+                    .onFailure { FileLogger.w("PluginWebPanel", "向插件页投递脚本失败: ${page.pluginId}", it) }
             },
             pageContext = entryContext
         )
@@ -202,44 +205,66 @@ fun PluginWebPanelScreen(
     }
 
     LaunchedEffect(dark, variables) {
-        (webView.context as? ContextThemeWrapper)?.setTheme(PluginWebViewFactory.webViewThemeRes(dark))
-        webView.setBackgroundColor(backgroundColor)
-        webView.evaluateJavascript(PluginThemeTokens.applyScript(variables), null)
+        runCatching {
+            (webView.context as? ContextThemeWrapper)?.setTheme(PluginWebViewFactory.webViewThemeRes(dark))
+            webView.setBackgroundColor(backgroundColor)
+            webView.evaluateJavascript(PluginThemeTokens.applyScript(variables), null)
+        }.onFailure { FileLogger.w("PluginWebPanel", "应用插件页主题失败: ${page.pluginId}", it) }
     }
 
     // 返回优先级：WebView 自身历史（hash 路由等）→ 页面注册的页面内返回 → 退出插件页。
     BackHandler {
         if (backDispatching) return@BackHandler
-        if (webView.canGoBack()) {
-            webView.goBack()
-            return@BackHandler
-        }
-        backDispatching = true
-        webView.evaluateJavascript(BACK_DISPATCH_SCRIPT) { result ->
+        val dispatched = runCatching {
+            if (webView.canGoBack()) {
+                webView.goBack()
+                return@runCatching true
+            }
+            backDispatching = true
+            webView.evaluateJavascript(BACK_DISPATCH_SCRIPT) { result ->
+                backDispatching = false
+                if (result != "true") {
+                    runCatching { onClosePage() }
+                        .onFailure { FileLogger.w("PluginWebPanel", "关闭插件页回调失败: ${page.pluginId}", it) }
+                }
+            }
+            true
+        }.onFailure {
             backDispatching = false
-            if (result != "true") onClosePage()
+            FileLogger.w("PluginWebPanel", "插件页返回处理失败: ${page.pluginId}", it)
+        }.getOrDefault(false)
+        if (!dispatched) {
+            runCatching { onClosePage() }
+                .onFailure { FileLogger.w("PluginWebPanel", "关闭插件页回调失败: ${page.pluginId}", it) }
         }
     }
 
     DisposableEffect(webView, lifecycleOwner) {
         val lifecycle = lifecycleOwner.lifecycle
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> webView.onResume()
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> webView.onPause()
-                else -> Unit
+            runCatching {
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> webView.onResume()
+                    Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> webView.onPause()
+                    else -> Unit
+                }
+            }.onFailure { FileLogger.w("PluginWebPanel", "插件页生命周期处理失败: ${page.pluginId}", it) }
+        }
+        runCatching {
+            lifecycle.addObserver(observer)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                webView.onResume()
+            } else {
+                webView.onPause()
             }
-        }
-        lifecycle.addObserver(observer)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            webView.onResume()
-        } else {
-            webView.onPause()
-        }
+        }.onFailure { FileLogger.w("PluginWebPanel", "插件页生命周期初始化失败: ${page.pluginId}", it) }
         onDispose {
-            lifecycle.removeObserver(observer)
-            webView.onPause()
-            PluginWebViewCache.release(webView)
+            runCatching { lifecycle.removeObserver(observer) }
+                .onFailure { FileLogger.w("PluginWebPanel", "移除插件页生命周期观察者失败", it) }
+            runCatching { webView.onPause() }
+                .onFailure { FileLogger.w("PluginWebPanel", "暂停插件页失败: ${page.pluginId}", it) }
+            runCatching { PluginWebViewCache.release(webView) }
+                .onFailure { FileLogger.w("PluginWebPanel", "释放插件页缓存失败: ${page.pluginId}", it) }
         }
     }
 

@@ -4,6 +4,7 @@ import com.hulicode.feature.execution.domain.BoundedOutput
 import com.hulicode.feature.execution.domain.CommandEngine
 import com.hulicode.feature.execution.domain.CommandEvent
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
@@ -131,7 +132,7 @@ class ExecuteCommandTool @Inject constructor(
             FileLogger.d(TAG, "execute_command (timeout=${timeoutMs}ms): $command")
             val output = commandEngine.runCommandSync(command, workdir, timeoutMs)
             FileLogger.v(TAG, "execute_command 完成，输出 ${output.length} 字符")
-            if (gitCommand) runCatching {
+            if (gitCommand) runCatchingCancellable {
                 repoAutoBinder.afterCommand(sessionId, scanRoot, reposBefore)
             }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             ToolResult.Success(JsonPrimitive(output))
@@ -140,7 +141,7 @@ class ExecuteCommandTool @Inject constructor(
         } catch (e: Exception) {
             FileLogger.e(TAG, "execute_command 失败: $command", e)
             // 命令异常/超时时克隆可能已经落盘，仍检测一次再回报失败。
-            if (gitCommand) runCatching {
+            if (gitCommand) runCatchingCancellable {
                 repoAutoBinder.afterCommand(sessionId, scanRoot, reposBefore)
             }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             ToolResult.Error("执行命令失败: ${e.message}")
@@ -194,7 +195,7 @@ class ExecuteCommandTool @Inject constructor(
                 }
             }
             FileLogger.v(TAG, "execute_command(流式) 完成，输出 ${accumulated.totalChars} 字符")
-            if (gitCommand) runCatching {
+            if (gitCommand) runCatchingCancellable {
                 repoAutoBinder.afterCommand(context.sessionId, scanRoot, reposBefore)
             }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             emit(ToolStreamEvent.Completed(ToolResult.Success(JsonPrimitive(accumulated.build()))))
@@ -205,7 +206,7 @@ class ExecuteCommandTool @Inject constructor(
             // 而不是被这里抛出的空 Error 覆盖掉（否则模型只看到“执行失败”，之前展示的输出全丢）。
             FileLogger.e(TAG, "execute_command(流式) 异常(已保留此前输出 ${accumulated.totalChars} 字符): $command", e)
             // 流异常/超时时克隆可能已经落盘，仍检测一次自动绑定。
-            if (gitCommand) runCatching {
+            if (gitCommand) runCatchingCancellable {
                 repoAutoBinder.afterCommand(context.sessionId, scanRoot, reposBefore)
             }.onFailure { FileLogger.w(TAG, "检测 AI 新建仓库失败", it) }
             val saved = accumulated.build()

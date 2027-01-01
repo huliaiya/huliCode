@@ -119,8 +119,9 @@ suspend fun createWecomBotWithQrcode(
             getText(client, queryUrl)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // 网络抖动不终止扫码，等下一轮；到期由 deadline 兜底。
+            imBoundaryLog("BotQrOnboarding", "企业微信扫码轮询失败，继续等待", e)
             continue
         }
         when (val poll = parseWecomQrQuery(text)) {
@@ -245,7 +246,8 @@ suspend fun createFeishuAppWithQrcode(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            imBoundaryLog("BotQrOnboarding", "飞书扫码轮询失败，继续等待", e)
             continue
         }
         when (val poll = parseFeishuQrPoll(text)) {

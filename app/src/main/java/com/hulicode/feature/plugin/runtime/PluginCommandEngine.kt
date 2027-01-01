@@ -103,9 +103,9 @@ internal class PluginCommandEngine(
                 emit(CommandEvent.Line("[命令执行异常：${e.message}]"))
                 emit(CommandEvent.Exit(null))
             }
-        } catch (e: Exception) {
-            FileLogger.w(PLUGIN_BACKEND_TAG, "[${support.id}] 流式命令执行异常: ${e.message}", e)
-            emit(CommandEvent.Line("[命令执行异常：${e.message}]"))
+        } catch (e: Throwable) {
+            FileLogger.w(PLUGIN_BACKEND_TAG, "[${support.id}] 流式命令执行异常", e)
+            emit(CommandEvent.Line("[命令执行异常：${e.message ?: e.javaClass.simpleName}]"))
             emit(CommandEvent.Exit(null))
         }
     }
@@ -134,7 +134,12 @@ internal class PluginCommandEngine(
         timeoutMs: Long
     ): CommandResult? {
         if (!support.capabilities.command || !isContainerInstalled()) return null
-        return runCatching { execSync(command, projectPath, timeoutMs, unbounded = false) }.getOrNull()
+        return runCatching { execSync(command, projectPath, timeoutMs, unbounded = false) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                FileLogger.w(PLUGIN_BACKEND_TAG, "[${support.id}] 就绪命令执行失败", it)
+            }
+            .getOrNull()
     }
 
     override fun isContainerInstalled(): Boolean = healthy
@@ -185,11 +190,14 @@ internal class PluginCommandEngine(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             healthy = false
             val msg = e.message ?: "后端健康检查失败"
             _initProgress.value = ContainerInitState.Failed(msg)
-            throw e
+            FileLogger.w(PLUGIN_BACKEND_TAG, "[${support.id}] 后端健康检查失败", e)
+            // Error 转普通异常上抛，调用方按后端未就绪降级，不整进程死。
+            if (e is Exception) throw e
+            throw IllegalStateException(msg, e)
         }
     }
 
@@ -221,9 +229,9 @@ internal class PluginCommandEngine(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(PLUGIN_BACKEND_TAG, "[${support.id}] 命令执行失败: ${e.message}", e)
-            CommandResult("Error: ${e.message}", null)
+        } catch (e: Throwable) {
+            FileLogger.w(PLUGIN_BACKEND_TAG, "[${support.id}] 命令执行失败", e)
+            CommandResult("Error: ${e.message ?: e.javaClass.simpleName}", null)
         }
     }
 

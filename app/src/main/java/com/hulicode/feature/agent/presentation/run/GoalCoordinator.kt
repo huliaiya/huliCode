@@ -301,14 +301,21 @@ internal class GoalCoordinator(
                         "保留全部上下文与已完成工作，不要从头开始。"
                 )
             }
+            goalProRetryJobs[sessionId] = job
             try {
                 holdKeepalive()
             } catch (e: Exception) {
+                goalProRetryJobs.remove(sessionId, job)
                 job.cancel()
                 throw e
             }
-            job.invokeOnCompletion { releaseKeepalive() }
-            goalProRetryJobs[sessionId] = job
+            // 完成（含调度前取消、body 抛错）按身份摘登记：此前已完成 job
+            // 永久留在表里，取消/替换路径还会对它重复 cancel。先登记再挂
+            // 回调，job 若已完成回调立即触发也能摘掉刚登记的自己。
+            job.invokeOnCompletion {
+                goalProRetryJobs.remove(sessionId, job)
+                releaseKeepalive()
+            }
             job.start()
         }
     }

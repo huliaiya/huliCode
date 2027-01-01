@@ -2,6 +2,8 @@ package com.hulicode.feature.imbridge.data
 
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.addSensitiveRedirectProtection
+import com.hulicode.core.util.FileLogger
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -11,6 +13,26 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.io.IOException
+
+/**
+ * IM 边界降级：通道/回调抛 Exception 或 Error 只记录并降级该通道/该条消息，
+ * 不冒泡成整进程崩溃。取消不属于降级范围，[imRethrowCancellation] 负责重抛。
+ */
+internal fun imBoundaryLog(tag: String, message: String, error: Throwable) {
+    FileLogger.w(tag, message, error)
+}
+
+/** runCatching 包住挂起调用时先把取消重抛，其余失败记录后保留 Result 供调用方降级。 */
+internal fun <T> Result<T>.imRethrowCancellation(tag: String, message: String): Result<T> =
+    onFailure {
+        if (it is CancellationException) throw it
+        imBoundaryLog(tag, message, it)
+    }
+
+/** 同步回调（状态/消息）隔离：回调抛任何 Throwable 只记录，不打断通道循环。 */
+internal fun imIsolateCallback(tag: String, message: String, block: () -> Unit) {
+    runCatching(block).onFailure { imBoundaryLog(tag, message, it) }
+}
 
 internal fun buildImBridgeClient(): OkHttpClient =
     OkHttpClient.Builder()
@@ -25,11 +47,24 @@ internal suspend fun Call.await(): Response = suspendCancellableCoroutine { cont
     cont.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
-            if (cont.isActive) cont.resumeWithException(e)
+            // OkHttp 回调线程上抛 Error 会打死进程：隔离并尽量以异常恢复协程。
+            try {
+                if (cont.isActive) cont.resumeWithException(e)
+            } catch (t: Throwable) {
+                imBoundaryLog("ImBridgeHttp", "HTTP 失败回调恢复协程失败", t)
+            }
         }
 
         override fun onResponse(call: Call, response: Response) {
-            if (cont.isActive) cont.resume(response) else response.close()
+            try {
+                if (cont.isActive) cont.resume(response) else response.close()
+            } catch (t: Throwable) {
+                imBoundaryLog("ImBridgeHttp", "HTTP 响应回调恢复协程失败", t)
+                runCatching { response.close() }
+                if (cont.isActive) {
+                    runCatching { cont.resumeWithException(IOException("HTTP 回调处理失败", t)) }
+                }
+            }
         }
     })
 }

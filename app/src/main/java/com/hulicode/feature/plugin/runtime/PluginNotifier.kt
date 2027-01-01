@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import com.hulicode.MainActivity
+import com.hulicode.core.util.FileLogger
 import com.hulicode.R
 import com.hulicode.feature.plugin.domain.PluginHostPaths
 import androidx.core.app.NotificationCompat
@@ -87,6 +88,7 @@ class PluginNotifier @Inject constructor(
         val tag = "plugin:$pluginId" + (key?.let { ":$it" } ?: "")
         runCatching { manager.notify(tag, NOTIFICATION_ID, notification) }
             .getOrElse { error ->
+                FileLogger.w("PluginNotifier", "发送插件通知失败: $pluginId", error)
                 throw PluginProcessException(
                     "NOTIFICATION_FAILED",
                     "发送通知失败: ${error.message ?: error.javaClass.simpleName}"

@@ -23,6 +23,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +54,21 @@ class PluginInstallCoordinator @Inject constructor(
     private val _importState = MutableStateFlow<PluginImportState>(PluginImportState.Idle)
     val importState: StateFlow<PluginImportState> = _importState.asStateFlow()
 
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件安装任务失败: $label", e)
+        }
+    }
+
+    private fun step(label: String, block: () -> Unit) {
+        runCatching(block)
+            .onFailure { FileLogger.w(TAG, "插件安装收尾步骤失败: $label", it) }
+    }
+
     fun import(uri: Uri, scope: CoroutineScope) {
         if (!acceptsImport()) return
         _importState.value = PluginImportState.Reading
@@ -60,11 +76,10 @@ class PluginInstallCoordinator @Inject constructor(
             val result = try {
                 context.contentResolver.openInputStream(uri)?.use { manager.preview(it) }
                     ?: PluginPreviewResult.Failed(listOf(PluginError(PluginErrorCode.ARCHIVE_UNREADABLE)))
-            } catch (e: IOException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "打开插件包失败", e)
-                PluginPreviewResult.Failed(listOf(PluginError(PluginErrorCode.ARCHIVE_UNREADABLE)))
-            } catch (e: SecurityException) {
-                FileLogger.w(TAG, "没有读取插件包的权限", e)
                 PluginPreviewResult.Failed(listOf(PluginError(PluginErrorCode.ARCHIVE_UNREADABLE)))
             }
             _importState.value = when (result) {
@@ -81,6 +96,7 @@ class PluginInstallCoordinator @Inject constructor(
         if (state.installing) return
         _importState.value = state.copy(installing = true, error = null)
         scope.launch(Dispatchers.IO) {
+            guarded("confirmInstall") {
             // 先清后落盘：同 ID 换包在新包落盘前撤销旧授权；换来源再清 secrets，
             // 数据目录由安装层在 registry 落盘前清。安装失败时旧包保留但授权已清
             // （fail-closed），绝不出现新包继承旧授权的崩溃窗口。
@@ -100,6 +116,9 @@ class PluginInstallCoordinator @Inject constructor(
                 } else {
                     grants.revokeChatDisplayIfGranted(state.preview.manifest.id)
                 }
+            }.onFailure {
+                if (it is CancellationException) throw it
+                FileLogger.w(TAG, "安装前清理旧授权失败，中止安装: ${state.preview.manifest.id}", it)
             }.isSuccess
             if (!preCleared) {
                 _importState.update { current ->
@@ -108,23 +127,31 @@ class PluginInstallCoordinator @Inject constructor(
                         error = PluginError(PluginErrorCode.STORAGE_FAILED)
                     ) ?: current
                 }
-                return@launch
+                return@guarded
             }
             when (val result = manager.install(state.preview.token, state.origin)) {
                 is PluginInstallResult.Installed -> {
-                    pluginRuntimeManager.closePlugin(result.pluginId)
-                    pluginHookDispatcher.dispatchPluginInstalled(
-                        result.pluginId,
-                        state.preview.installedVersion
-                    )
+                    step("closePlugin") { pluginRuntimeManager.closePlugin(result.pluginId) }
+                    step("dispatchInstalled") {
+                        pluginHookDispatcher.dispatchPluginInstalled(
+                            result.pluginId,
+                            state.preview.installedVersion
+                        )
+                    }
                     state.sourceDirName?.let { dirName ->
-                        devProjects.onInstalled(result.pluginId, dirName, scope)
+                        guarded("devOnInstalled") { devProjects.onInstalled(result.pluginId, dirName, scope) }
                     }
                     _importState.value = PluginImportState.Idle
                 }
                 is PluginInstallResult.Failed -> _importState.update { current ->
                     (current as? PluginImportState.Preview)?.copy(installing = false, error = result.error) ?: current
                 }
+            }
+            }
+            // guarded 降级后若仍停在 installing，复位避免界面永久转圈。
+            _importState.update { current ->
+                (current as? PluginImportState.Preview)?.takeIf { it.installing }
+                    ?.copy(installing = false, error = PluginError(PluginErrorCode.STORAGE_FAILED)) ?: current
             }
         }
     }
@@ -168,7 +195,7 @@ class PluginInstallCoordinator @Inject constructor(
         if (state is PluginImportState.Preview && state.installing) return
         _importState.value = PluginImportState.Idle
         if (state is PluginImportState.Preview) {
-            scope.launch { manager.discard(state.preview.token) }
+            scope.launch { guarded("discard") { manager.discard(state.preview.token) } }
         }
     }
 
@@ -185,11 +212,14 @@ class PluginInstallCoordinator @Inject constructor(
             val result = try {
                 PluginDevPackageBuilder.zip(File(manager.devDir, project.dirName), zip)
                 zip.inputStream().use { manager.preview(it, development = true) }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "打包开发插件失败: ${project.dirName}", e)
                 PluginPreviewResult.Failed(listOf(PluginError(PluginErrorCode.ARCHIVE_UNREADABLE)))
             } finally {
-                zip.delete()
+                runCatching { zip.delete() }
+                    .onFailure { FileLogger.w(TAG, "删除开发插件临时包失败: ${project.dirName}", it) }
             }
             _importState.value = when (result) {
                 is PluginPreviewResult.Ready -> PluginImportState.Preview(
@@ -208,40 +238,48 @@ class PluginInstallCoordinator @Inject constructor(
         capabilities: Set<com.hulicode.feature.plugin.domain.PluginCapability>? = null
     ) {
         scope.launch(Dispatchers.IO) {
-            if (!enabled) pluginHookDispatcher.dispatchPluginDisabled(id)
-            val changed = if (enabled) {
-                manager.setEnabledWithCapabilities(id, capabilities)
-            } else {
-                manager.setEnabled(id, false)
-            }
-            if (changed) {
-                if (enabled) {
-                    pluginHookDispatcher.dispatchPluginEnabled(id)
+            guarded("setEnabled") {
+                if (!enabled) step("dispatchDisabled") { pluginHookDispatcher.dispatchPluginDisabled(id) }
+                val changed = if (enabled) {
+                    manager.setEnabledWithCapabilities(id, capabilities)
                 } else {
-                    removeProviders(id)
+                    manager.setEnabled(id, false)
                 }
-            }
-            if (!enabled) {
-                pluginTerminalRunner.closePlugin(id)
-                tipManager.dismissPlugin(id)
-                overlayManager.closePlugin(id)
+                if (changed) {
+                    if (enabled) {
+                        step("dispatchEnabled") { pluginHookDispatcher.dispatchPluginEnabled(id) }
+                    } else {
+                        removeProviders(id)
+                    }
+                }
+                if (!enabled) {
+                    step("terminal") { pluginTerminalRunner.closePlugin(id) }
+                    step("tips") { tipManager.dismissPlugin(id) }
+                    step("overlay") { overlayManager.closePlugin(id) }
+                }
             }
         }
     }
 
     fun uninstall(id: String, scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
-            pluginHookDispatcher.dispatchPluginUninstalled(id)
-            manager.uninstall(id)
-            if (manager.plugins.value.none { it.id == id }) {
-                removeProviders(id)
-                grants.revokeAll(id)
-                runCatching { secretStore.clearForPlugin(id) }
-            } else {
-                overlayManager.closePlugin(id)
+            guarded("uninstall") {
+                step("dispatchUninstalled") { pluginHookDispatcher.dispatchPluginUninstalled(id) }
+                manager.uninstall(id)
+                if (manager.plugins.value.none { it.id == id }) {
+                    removeProviders(id)
+                    guarded("revokeAll") { grants.revokeAll(id) }
+                    runCatching { secretStore.clearForPlugin(id) }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            FileLogger.w(TAG, "卸载后清理插件密钥失败: $id", it)
+                        }
+                } else {
+                    step("overlay") { overlayManager.closePlugin(id) }
+                }
+                step("terminal") { pluginTerminalRunner.closePlugin(id) }
+                step("tips") { tipManager.dismissPlugin(id) }
             }
-            pluginTerminalRunner.closePlugin(id)
-            tipManager.dismissPlugin(id)
         }
     }
 
@@ -249,7 +287,9 @@ class PluginInstallCoordinator @Inject constructor(
     private suspend fun removeProviders(pluginId: String) {
         try {
             pluginProviderRegistrar.removeAll(pluginId)
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             FileLogger.e(TAG, "移除插件提供商失败: $pluginId", e)
         }
     }

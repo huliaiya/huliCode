@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.domain
 
 import com.hulicode.core.theme.ThemePackAssetReader
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.theme.ThemePackSpec
 import com.hulicode.feature.agent.domain.mcp.McpConfigParser
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
@@ -298,7 +299,8 @@ object PluginContentLoader {
         val themes = manifest.themes.mapNotNull { ref ->
             val spec = try {
                 readTheme(ref)
-            } catch (_: IOException) {
+            } catch (e: Throwable) {
+                FileLogger.w("PluginContent", "读取插件主题失败: ${manifest.id}/${ref.file}", e)
                 null
             }
             if (spec == null) {

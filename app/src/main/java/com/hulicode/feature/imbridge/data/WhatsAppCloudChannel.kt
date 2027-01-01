@@ -23,11 +23,15 @@ class WhatsAppCloudChannel(
     fun isConnected(): Boolean = config.phoneNumberId.isNotBlank() && config.accessToken.isNotBlank()
 
     fun start() {
-        onStatus("connected", null)
+        imIsolateCallback("WhatsAppCloudChannel", "WhatsApp 状态回调失败") {
+            onStatus("connected", null)
+        }
     }
 
     fun stop() {
-        onStatus("stopped", null)
+        imIsolateCallback("WhatsAppCloudChannel", "WhatsApp 状态回调失败") {
+            onStatus("stopped", null)
+        }
     }
 
     suspend fun sendText(target: String, text: String) {

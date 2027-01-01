@@ -17,6 +17,7 @@ import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
 import com.hulicode.feature.agent.domain.permission.PermissionChoice
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalChoice
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -233,12 +234,14 @@ class AgentApprovalNotificationManager @Inject constructor(
         })
         // 初始空列表的渲染会清掉上一进程被杀时残留的审批通知。
         scope.launch {
-            approvals.collect { render() }
+            runCollectorLoop("审批通知渲染") { approvals.collect { render() } }
         }
         // 切会话触发重渲染：正在看的会话审批被抑制时切走要立即补弹，
         // 切回来要立即撤销（生命周期/审批列表此时都不会变化）。
         scope.launch {
-            visibleSessionTracker.visibleSessionId.collect { render() }
+            runCollectorLoop("审批通知可见会话") {
+                visibleSessionTracker.visibleSessionId.collect { render() }
+            }
         }
     }
 

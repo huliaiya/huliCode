@@ -57,7 +57,7 @@ class TelegramChannel(
         pollJob = null
         scope?.cancel()
         scope = null
-        onStatus("stopped", null)
+        imIsolateCallback("TelegramChannel", "Telegram 状态回调失败") { onStatus("stopped", null) }
     }
 
     private suspend fun pollLoop() {
@@ -76,8 +76,11 @@ class TelegramChannel(
                         val updateId = update.optLong("update_id", -1L)
                         if (updateId < 0) continue
                         offset = maxOf(offset, updateId + 1)
-                        val message = update.optJSONObject("message") ?: continue
-                        parseMessage(message)?.let { onMessage(it) }
+                        // 逐条隔离：offset 已推进，一条坏消息只记录不拖掉同批其余消息。
+                        runCatching {
+                            val message = update.optJSONObject("message") ?: return@runCatching
+                            parseMessage(message)?.let { onMessage(it) }
+                        }.onFailure { imBoundaryLog("TelegramChannel", "Telegram 单条消息处理失败", it) }
                     }
                     // 成功轮次最小间隔 1s：服务端若立即返回空结果（不 honor 长轮询 timeout），防忙等打满网络。
                     val elapsedMs = (System.nanoTime() - roundStartedAtNs) / 1_000_000L
@@ -88,8 +91,11 @@ class TelegramChannel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                onStatus("error", (e.message ?: "轮询失败").take(200))
+            } catch (e: Throwable) {
+                imBoundaryLog("TelegramChannel", "Telegram 轮询失败，退避重试", e)
+                imIsolateCallback("TelegramChannel", "Telegram 状态回调失败") {
+                    onStatus("error", (e.message ?: "轮询失败").take(200))
+                }
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(30_000L)
             }

@@ -91,7 +91,7 @@ class PluginToolAdapter(
         } catch (e: PluginProcessException) {
             FileLogger.w(TAG, "插件工具执行失败: $pluginId/${tool.localId} (${e.code})")
             ToolResult.Error(e.message, e.code)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.e(TAG, "插件工具执行异常: $pluginId/${tool.localId}", e)
             ToolResult.Error(
                 context.getString(R.string.plugin_runtime_failed),

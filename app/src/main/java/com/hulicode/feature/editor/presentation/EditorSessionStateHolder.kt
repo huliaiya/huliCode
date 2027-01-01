@@ -3,6 +3,7 @@ package com.hulicode.feature.editor.presentation
 import android.content.Context
 import android.os.SystemClock
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.execution.domain.BackendExecutionBinding
 import com.hulicode.feature.execution.domain.BackendExecutionContext
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
@@ -920,7 +921,7 @@ internal class EditorSessionStateHolder(
             applyPersistResult(doc, result)
             if (result is SaveResult.Success && session != null && lspSession === session) {
                 coroutineScope.launch(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingNonFatal {
                         withTimeoutOrNull(LSP_SAVED_TIMEOUT_MS) {
                             session.saved(result.savedText, result.revision)
                         }

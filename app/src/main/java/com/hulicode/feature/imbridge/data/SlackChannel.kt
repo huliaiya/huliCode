@@ -60,8 +60,11 @@ class SlackChannel(
                     backoff = 1_000L
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    onStatus("error", (e.message ?: "连接失败").take(200))
+                } catch (e: Throwable) {
+                    imBoundaryLog("SlackChannel", "Slack 连接失败，退避重连", e)
+                    imIsolateCallback("SlackChannel", "Slack 状态回调失败") {
+                        onStatus("error", (e.message ?: "连接失败").take(200))
+                    }
                     delay(backoff)
                     backoff = (backoff * 2).coerceAtMost(60_000L)
                 }
@@ -85,7 +88,7 @@ class SlackChannel(
                     runCatching { JSONObject(text).optString("url") }.getOrNull()?.let { socketUrl = it }
                 }
             }
-        }
+        }.imRethrowCancellation("SlackChannel", "Slack Socket Mode 地址发现失败，回退默认网关")
         val closed = CompletableDeferred<Unit>()
         runCatching { ws?.close(1000, null) }
         val socket = client.newWebSocket(
@@ -95,18 +98,23 @@ class SlackChannel(
                 .build(),
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    webSocket.send(JSONObject().put("type", "authed").put("payload", JSONObject()
-                        .put("type", "socket_client_auth_payload")
-                        .put("app_token", appToken)).toString())
+                    runCatching {
+                        webSocket.send(JSONObject().put("type", "authed").put("payload", JSONObject()
+                            .put("type", "socket_client_auth_payload")
+                            .put("app_token", appToken)).toString())
+                    }.onFailure { imBoundaryLog("SlackChannel", "Slack 鉴权帧发送失败", it) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                     runCatching { handleEvent(text) }
+                        .onFailure { imBoundaryLog("SlackChannel", "Slack 事件处理失败", it) }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    imBoundaryLog("SlackChannel", "Slack WebSocket 失败", t)
                     runCatching { if (running) onStatus("error", (t.message ?: "连接断开").take(200)) }
+                        .onFailure { imBoundaryLog("SlackChannel", "Slack 状态回调失败", it) }
                     if (ws === webSocket) ws = null
                     closed.complete(Unit)
                 }
@@ -130,8 +138,11 @@ class SlackChannel(
         }
         val events = payload.optJSONArray("events") ?: return
         for (i in 0 until events.length()) {
-            val event = events.optJSONObject(i) ?: continue
-            if (event.optString("type") == "message") parseMessage(event)?.let { onMessage(it) }
+            // 逐事件隔离：一条坏事件/回调失败不拖掉同批其余事件。
+            runCatching {
+                val event = events.optJSONObject(i) ?: return@runCatching
+                if (event.optString("type") == "message") parseMessage(event)?.let { onMessage(it) }
+            }.onFailure { imBoundaryLog("SlackChannel", "Slack 单条事件处理失败", it) }
         }
     }
 

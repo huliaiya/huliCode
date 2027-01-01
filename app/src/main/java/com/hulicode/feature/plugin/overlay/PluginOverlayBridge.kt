@@ -6,8 +6,10 @@ import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.core.plugin.PluginPage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,12 +62,16 @@ internal class PluginOverlayBridge(
                     put("ok", true)
                     put("data", dispatch(method, params))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: PluginHostException) {
                 errorReply(e.code, e.message)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "插件悬浮窗桥调用失败: $pluginId/$overlayId $method", e)
                 errorReply("INTERNAL", e.message ?: e.javaClass.simpleName)
             }
-            deliver(id, reply)
+            runCatching { deliver(id, reply) }
+                .onFailure { FileLogger.w(TAG, "插件悬浮窗桥回传失败: $pluginId/$overlayId $method", it) }
         }
     }
 
@@ -104,7 +110,10 @@ internal class PluginOverlayBridge(
         }
 
         "overlay.close" -> {
-            mainHandler.post { onClose() }
+            mainHandler.post {
+                runCatching { onClose() }
+                    .onFailure { FileLogger.w(TAG, "关闭插件悬浮窗回调失败: $pluginId/$overlayId", it) }
+            }
             JsonNull
         }
 
@@ -151,7 +160,8 @@ internal class PluginOverlayBridge(
         // 浮层页面只负责渲染；需要状态或副作用的消息转给插件进程。
         "overlay.postMessage" -> {
             val payload = params["payload"] ?: JsonNull
-            onPageMessage(payload)
+            runCatching { onPageMessage(payload) }
+                .onFailure { FileLogger.w(TAG, "插件悬浮窗页面消息回调失败: $pluginId/$overlayId", it) }
             JsonNull
         }
 
@@ -171,6 +181,7 @@ internal class PluginOverlayBridge(
             ?: throw PluginHostException("PARAM_INVALID", "$key required")
 
     private companion object {
+        const val TAG = "PluginOverlayBridge"
         val VISIBILITY_POLICIES = setOf("always", "foreground", "background")
     }
 

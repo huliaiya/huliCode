@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.shizuku.ShizukuManager
 import com.hulicode.feature.agent.domain.shizuku.ShizukuState
 import com.hulicode.feature.plugin.data.PluginShizukuPermissionRepository
@@ -63,7 +64,8 @@ class PluginShizukuRunner @Inject constructor(
             throw e
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.w("PluginShizukuRunner", "插件 Shizuku 执行失败: $pluginId", e)
             throw PluginShizukuException("SHIZUKU_FAILED", e.message ?: e.javaClass.simpleName)
         }
     }

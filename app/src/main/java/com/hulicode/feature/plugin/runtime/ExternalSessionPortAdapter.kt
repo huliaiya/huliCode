@@ -12,9 +12,11 @@ import com.hulicode.feature.agent.domain.session.external.ExternalSessionWatch
 import com.hulicode.feature.agent.domain.session.external.ExternalSessionWatchEvent
 import com.hulicode.feature.agent.domain.session.external.PendingExternalQuestion
 import com.hulicode.feature.agent.domain.tool.question.UserQuestionAnswer
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginHostException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emitAll
@@ -42,11 +44,12 @@ class ExternalSessionPortAdapter @Inject constructor(
     override val maxFailuresWithoutProgress: Int = ExternalSessionWatchRetry.MAX_FAILURES_WITHOUT_PROGRESS
 
     override fun syncDeclaredSources() {
-        service.syncDeclaredSources()
+        runCatching { service.syncDeclaredSources() }
+            .onFailure { FileLogger.w(TAG, "同步外部会话来源失败", it) }
     }
 
     override suspend fun requestRefresh(sourceKey: String?) {
-        service.requestRefresh(sourceKey)
+        mappingPluginErrors { service.requestRefresh(sourceKey) }
     }
 
     override suspend fun readMessages(
@@ -64,7 +67,9 @@ class ExternalSessionPortAdapter @Inject constructor(
     }
 
     override fun supportsAttachmentRead(sourceKey: String): Boolean =
-        service.supportsAttachmentRead(sourceKey)
+        runCatching { service.supportsAttachmentRead(sourceKey) }
+            .onFailure { FileLogger.w(TAG, "读取外部附件支持状态失败: $sourceKey", it) }
+            .getOrDefault(false)
 
     override suspend fun readAttachment(
         sourceKey: String,
@@ -99,34 +104,44 @@ class ExternalSessionPortAdapter @Inject constructor(
         pinned: Boolean
     ): ExternalSessionSummary? = mappingPluginErrors { service.pinSession(sourceKey, sessionId, pinned) }
 
-    override fun findSession(compositeId: String): ExternalSessionSummary? = store.findSession(compositeId)
+    override fun findSession(compositeId: String): ExternalSessionSummary? =
+        runCatching { store.findSession(compositeId) }
+            .onFailure { FileLogger.w(TAG, "查找外部会话失败", it) }
+            .getOrNull()
 
     override fun findSource(sourceKey: String): ExternalSessionSourceInfo? =
-        store.findSource(sourceKey)?.let { source ->
-            ExternalSessionSourceInfo(
-                pluginId = source.pluginId,
-                readAttachmentSupported = !source.handlers.readAttachment.isNullOrBlank(),
-                watchMessagesSupported = !source.handlers.watchMessages.isNullOrBlank()
-            )
-        }
+        runCatching {
+            store.findSource(sourceKey)?.let { source ->
+                ExternalSessionSourceInfo(
+                    pluginId = source.pluginId,
+                    readAttachmentSupported = !source.handlers.readAttachment.isNullOrBlank(),
+                    watchMessagesSupported = !source.handlers.watchMessages.isNullOrBlank()
+                )
+            }
+        }.onFailure { FileLogger.w(TAG, "查找外部会话来源失败: $sourceKey", it) }
+            .getOrNull()
 
     override fun updateSummary(
         sourceKey: String,
         sessionId: String,
         transform: (ExternalSessionSummary) -> ExternalSessionSummary
     ) {
-        store.updateSummary(sourceKey, sessionId, transform)
+        runCatching { store.updateSummary(sourceKey, sessionId, transform) }
+            .onFailure { FileLogger.w(TAG, "更新外部会话摘要失败: $sourceKey", it) }
     }
 
     override fun clearThinking(sessionId: String) {
-        store.clearThinking(sessionId)
+        runCatching { store.clearThinking(sessionId) }
+            .onFailure { FileLogger.w(TAG, "清除外部会话思考状态失败", it) }
     }
 
     override fun resolveQuestion(
         pendingId: String,
         selectedSessionId: String,
         answer: UserQuestionAnswer
-    ): Boolean = questions.resolve(pendingId, selectedSessionId, answer)
+    ): Boolean = runCatching { questions.resolve(pendingId, selectedSessionId, answer) }
+        .onFailure { FileLogger.w(TAG, "回答外部会话问题失败", it) }
+        .getOrDefault(false)
 
     override fun watchMessages(
         sourceKey: String,
@@ -141,7 +156,12 @@ class ExternalSessionPortAdapter @Inject constructor(
         sessionId: String,
         messages: List<ExternalSessionMessage>
     ) {
-        service.registerWatchAttachments(sourceKey, sessionId, messages)
+        runCatching { service.registerWatchAttachments(sourceKey, sessionId, messages) }
+            .onFailure { FileLogger.w(TAG, "登记外部会话订阅附件失败: $sourceKey", it) }
+    }
+
+    private companion object {
+        const val TAG = "ExternalSessionPort"
     }
 
     /** 适配器抛出的 [ExternalSessionException] 先还原为插件异常再判断，保证错误码语义不变。 */
@@ -153,11 +173,18 @@ class ExternalSessionPortAdapter @Inject constructor(
     override fun backoffMs(failures: Int): Long = ExternalSessionWatchRetry.backoffMs(failures)
 }
 
-/** 把插件宿主/进程错误映射为 agent 侧 [ExternalSessionException]；取消与其它异常原样抛出。 */
+/** 把插件宿主/进程及其它 Throwable 映射为 agent 侧 [ExternalSessionException]；取消原样抛出。 */
 private inline fun <T> mappingPluginErrors(block: () -> T): T = try {
     block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: ExternalSessionException) {
+    throw e
 } catch (e: PluginHostException) {
     throw ExternalSessionException(e.code, e.message, e)
 } catch (e: PluginProcessException) {
     throw ExternalSessionException(e.code, e.message, e)
+} catch (e: Throwable) {
+    FileLogger.w("ExternalSessionPort", "外部会话调用失败", e)
+    throw ExternalSessionException("PLUGIN_ERROR", e.message ?: e.javaClass.simpleName, e)
 }

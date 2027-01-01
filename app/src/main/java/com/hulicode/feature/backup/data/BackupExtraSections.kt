@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.core.security.KeystoreCipher
 import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.backup.domain.AutoBackupDto
 import com.hulicode.feature.backup.domain.AutoBackupFrequency
 import com.hulicode.feature.backup.domain.BackupOptions
@@ -62,7 +63,7 @@ internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
         runCatching { navBarStyleRepository?.snapshot()?.name }.getOrNull()
     } else null
     val extraGeneral = if (options.appSettings) {
-        runCatching {
+        runCatchingNonFatal {
             val g = generalSettingsRepository
             val fw = g.floatingWindowSettingsFlow.first()
             ExtraGeneralSettingsDto(
@@ -89,7 +90,7 @@ internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
     } else null
 
     val targets = if (options.backupTargets) {
-        runCatching {
+        runCatchingNonFatal {
             backupTargetDao?.getAll()?.first().orEmpty().map { entity ->
                 // 不含密钥时附带字段同样脱敏：名称/路径/账号/桶里
                 // 粘贴的令牌形态不得随明文/自动备份带出。
@@ -183,8 +184,8 @@ internal suspend fun BackupManagerImpl.collectExtraSectionsMeta(
     } else emptyList()
 
     val autoBackup = if (options.backupSettings) {
-        runCatching {
-            val repo = autoBackupSettingsRepository ?: return@runCatching null
+        runCatchingNonFatal {
+            val repo = autoBackupSettingsRepository ?: return@runCatchingNonFatal null
             val settings = repo.settings.first()
             AutoBackupDto(
                 frequency = settings.frequency.name,
@@ -241,7 +242,7 @@ internal suspend fun BackupManagerImpl.writeExtraSectionEntries(
         }
     }
     if (options.appearanceAssets) {
-        val backgroundPath = runCatching {
+        val backgroundPath = runCatchingNonFatal {
             backgroundSettingsRepository.imagePathFlow.first()
         }.getOrNull()
         backgroundPath?.let { path ->
@@ -392,7 +393,7 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
         if (dao == null) {
             failures += meta.backupTargets.size
         } else {
-            val existing = runCatching { dao.getAll().first() }.getOrDefault(emptyList())
+            val existing = runCatchingNonFatal { dao.getAll().first() }.getOrDefault(emptyList())
                 .associateBy { it.id }
             // 同 id 重复条目只认第一条：第二条不得借 MERGE 的既有检查
             // （按还原前快照判定）覆盖第一条刚写入的目标与密钥。
@@ -550,8 +551,8 @@ internal suspend fun BackupManagerImpl.restoreExtraSectionsMeta(
         conflictPolicy != com.hulicode.feature.backup.domain.ConflictPolicy.MERGE
     ) {
         meta.autoBackup?.let { dto ->
-            runCatching {
-                val repo = autoBackupSettingsRepository ?: return@runCatching
+            runCatchingNonFatal {
+                val repo = autoBackupSettingsRepository ?: return@runCatchingNonFatal
                 val current = repo.settings.first()
                 repo.save(
                     current.copy(

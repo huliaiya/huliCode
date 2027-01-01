@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationManagerCompat
+import com.hulicode.core.util.runIsolatedCallback
 import com.hulicode.feature.credentials.data.CredentialRequestBridge
 import com.hulicode.feature.credentials.data.GenericCredentialRequestManager
 import dagger.hilt.android.AndroidEntryPoint
@@ -35,24 +36,29 @@ class CredentialApprovalActionReceiver : BroadcastReceiver() {
     lateinit var genericRequestManager: GenericCredentialRequestManager
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION) return
-        val kind = intent.getStringExtra(EXTRA_KIND) ?: return
-        val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return
+        // 非协程系统回调隔离：普通 Exception 只记日志不崩进程（审批请求
+        // 保持待决，用户仍可在应用内处理）；Error 仍上抛。注意 Hilt 注入
+        // 发生在生成的父类 onReceive，注入本身失败不在此隔离范围内。
+        runIsolatedCallback("凭证审批通知接收器", Unit) {
+        if (intent.action != ACTION) return@runIsolatedCallback
+        val kind = intent.getStringExtra(EXTRA_KIND) ?: return@runIsolatedCallback
+        val requestId = intent.getStringExtra(EXTRA_REQUEST_ID) ?: return@runIsolatedCallback
         val allow = intent.getBooleanExtra(EXTRA_ALLOW, false)
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
         val deviceLocked =
             context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true
-        if (credentialAllowBlockedByLock(allow, deviceLocked)) return
+        if (credentialAllowBlockedByLock(allow, deviceLocked)) return@runIsolatedCallback
         when (kind) {
             // approve 只对命中已保存凭据的请求生效；填写类请求无 saved 条目，
             // bridge.approve 会回 cancel，不会误放行。
             KIND_GIT -> if (allow) bridge.approve(requestId) else bridge.cancel(requestId)
             KIND_GENERIC_USE -> genericRequestManager.resolveUse(requestId, allow)
             KIND_GENERIC_ADD -> if (!allow) genericRequestManager.resolveAdd(requestId, null)
-            else -> return
+            else -> return@runIsolatedCallback
         }
         if (notificationId >= 0) {
             NotificationManagerCompat.from(context).cancel(notificationId)
+        }
         }
     }
 

@@ -2,6 +2,7 @@ package com.hulicode.feature.agent.domain.workflow
 
 import android.os.SystemClock
 import com.hulicode.feature.agent.domain.checkpoint.CheckpointManager
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
 import com.hulicode.feature.agent.domain.hook.PermissionReviewDecision
 import com.hulicode.feature.agent.domain.hook.ToolDelegation
@@ -140,7 +141,7 @@ class ToolCallPipeline @Inject constructor(
 
     /** 读取当前工具循环阈值（设置项变更即时生效；每次运行创建独立的检测器）。 */
     suspend fun toolLoopConfig(): ToolLoopConfig {
-        val settings = runCatching { loopPreferences.reasoningLoopSettings() }
+        val settings = runCatchingCancellable { loopPreferences.reasoningLoopSettings() }
             .getOrDefault(ReasoningLoopSettings())
         return ToolLoopConfig(
             repeatLimit = settings.toolLoopRepeatLimit.coerceIn(

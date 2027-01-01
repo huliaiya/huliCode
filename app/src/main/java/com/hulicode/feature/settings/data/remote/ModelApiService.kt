@@ -2,6 +2,8 @@ package com.hulicode.feature.settings.data.remote
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.util.toUserMessage
 import com.hulicode.feature.agent.domain.provider.joinUrl
 import com.hulicode.feature.agent.domain.provider.model.ModelMetadata
@@ -116,7 +118,7 @@ class ModelApiService @Inject constructor(
         val start = System.nanoTime()
         var capturedUrl = ""
         var capturedHeaders: Map<String, String> = emptyMap()
-        runCatching {
+        runCatchingNonFatal {
             // 空 Key 只放行本地运行时与钉扎免费通道（档案+精确同源+模型锁定）。
             val pinnedFree = isPinnedFreeEndpoint(vendorProfileId, type, baseUrl, model, useFullUrl, apiKey)
             if (apiKey.isBlank() && !pinnedFree && !isKeylessLocalProvider(baseUrl)) {
@@ -229,6 +231,7 @@ class ModelApiService @Inject constructor(
                 FetchModelsResult(modelList, debug, apiMetadata)
             }
         }.recoverCatching { e ->
+            e.rethrowIfFatalOrCancellation()
             if (e is FetchModelsException) {
                 throw e
             }

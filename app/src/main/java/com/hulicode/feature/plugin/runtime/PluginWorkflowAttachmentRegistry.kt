@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.FileLogger
 
 import android.content.Context
 import com.hulicode.feature.plugin.domain.PluginHostException
@@ -154,7 +155,7 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
         } finally {
             if (!completed) {
                 created.forEach { handles.remove(it.file.name) }
-                withContext(NonCancellable + Dispatchers.IO) { dir.deleteRecursively() }
+                withContext(NonCancellable + Dispatchers.IO) { deleteDirSafely(dir) }
             }
         }
     }
@@ -219,6 +220,11 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
         }
     }
 
+    private fun deleteDirSafely(dir: File) {
+        runCatching { dir.deleteRecursively() }
+            .onFailure { FileLogger.w(TAG, "清理插件附件暂存目录失败: ${dir.name}", it) }
+    }
+
     /** 轮次结束、取消或失败时撤销整轮句柄并清理暂存文件。 */
     suspend fun closeRun(pluginId: String, runId: String) {
         val dir = mutex.withLock {
@@ -226,7 +232,7 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
             handles.entries.removeAll { it.value.pluginId == pluginId && it.value.runId == runId }
             run.dir
         }
-        withContext(Dispatchers.IO) { dir.deleteRecursively() }
+        withContext(Dispatchers.IO) { deleteDirSafely(dir) }
     }
 
     /** 插件停用/卸载或来源移除：先使全部引用失效，再异步清理磁盘。 */
@@ -242,7 +248,7 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
             }
             removed
         }
-        if (dirs.isNotEmpty()) cleanupScope.launch { dirs.forEach { it.deleteRecursively() } }
+        if (dirs.isNotEmpty()) cleanupScope.launch { dirs.forEach { deleteDirSafely(it) } }
     }
 
     /** 外部会话被删除或主动关闭：先使该会话句柄失效，再异步清理磁盘。 */
@@ -258,7 +264,7 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
             }
             removed
         }
-        if (dirs.isNotEmpty()) cleanupScope.launch { dirs.forEach { it.deleteRecursively() } }
+        if (dirs.isNotEmpty()) cleanupScope.launch { dirs.forEach { deleteDirSafely(it) } }
     }
 
     private fun requirePluginActive(pluginId: String) {
@@ -347,6 +353,7 @@ class PluginWorkflowAttachmentRegistry @Inject constructor(
         (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.let { it.longOrNull ?: it.intOrNull?.toLong() }
 
     companion object {
+        const val TAG = "PluginWorkflowAttachments"
         const val MAX_FILES = 8
         const val MAX_FILE_BYTES = 16L * 1024 * 1024
         const val MAX_TOTAL_BYTES = 32L * 1024 * 1024

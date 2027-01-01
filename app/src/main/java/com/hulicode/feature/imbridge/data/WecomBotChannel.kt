@@ -212,7 +212,8 @@ class WecomBotChannel(
                 connectOnce(gen, loopScope, connection)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                imBoundaryLog("WecomBotChannel", "企业微信机器人连接失败，退避重连", e)
                 Outcome((e.message ?: "连接失败").take(200))
             }
             if (!running || !isCurrent(gen)) break
@@ -292,16 +293,19 @@ class WecomBotChannel(
                     return
                 }
                 connection.lastFrameAtMs = System.currentTimeMillis()
-                val sent = webSocket.send(
-                    JSONObject()
-                        .put("cmd", "aibot_subscribe")
-                        .put("headers", JSONObject().put("req_id", connection.subscribeReqId))
-                        .put(
-                            "body",
-                            JSONObject().put("bot_id", botId).put("secret", secret)
-                        )
-                        .toString()
-                )
+                val sent = runCatching {
+                    webSocket.send(
+                        JSONObject()
+                            .put("cmd", "aibot_subscribe")
+                            .put("headers", JSONObject().put("req_id", connection.subscribeReqId))
+                            .put(
+                                "body",
+                                JSONObject().put("bot_id", botId).put("secret", secret)
+                            )
+                            .toString()
+                    )
+                }.onFailure { imBoundaryLog("WecomBotChannel", "企业微信机器人订阅帧发送抛错", it) }
+                    .getOrDefault(false)
                 if (!sent) connection.finish(Outcome("订阅帧发送失败"))
             }
 
@@ -311,6 +315,7 @@ class WecomBotChannel(
                 if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                 // 入站处理异常不能打死 OkHttp 读线程，也不能刷状态/日志。
                 runCatching { handleFrame(connection, text) }
+                    .onFailure { imBoundaryLog("WecomBotChannel", "企业微信机器人帧处理失败", it) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -418,6 +423,7 @@ class WecomBotChannel(
                 val body = frame.optJSONObject("body") ?: return
                 parseMessage(body, reqId)?.let { message ->
                     runCatching { onMessage(message) }
+                        .onFailure { imBoundaryLog("WecomBotChannel", "企业微信机器人消息回调失败", it) }
                 }
             }
             "aibot_event_callback" -> {
@@ -561,7 +567,7 @@ class WecomBotChannel(
             val next = state to detail
             if (lastStatus == next) return
             lastStatus = next
-            onStatus(state, detail)
+            imIsolateCallback("WecomBotChannel", "企业微信机器人状态回调失败") { onStatus(state, detail) }
         }
     }
 

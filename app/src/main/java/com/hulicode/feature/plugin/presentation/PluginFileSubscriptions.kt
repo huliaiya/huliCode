@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.presentation
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginHostException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +52,10 @@ internal class PluginFileSubscriptions(
     }
 
     fun remove(id: String) {
-        synchronized(lock) { entries.remove(id)?.job?.cancel() }
+        synchronized(lock) {
+            runCatching { entries.remove(id)?.job?.cancel() }
+                .onFailure { FileLogger.w(TAG, "取消插件文件订阅失败: $id", it) }
+        }
     }
 
     fun setActive(value: Boolean, restart: Boolean = false) {
@@ -59,8 +63,15 @@ internal class PluginFileSubscriptions(
             if (closed || (active == value && !restart)) return
             active = value
             generation++
-            entries.values.forEach { it.job?.cancel(); it.job = null }
-            if (value) entries.values.forEach { start(it, generation) }
+            entries.values.forEach { entry ->
+                runCatching { entry.job?.cancel() }
+                    .onFailure { FileLogger.w(TAG, "取消插件文件订阅失败: ${entry.id}", it) }
+                entry.job = null
+            }
+            if (value) entries.values.forEach { entry ->
+                runCatching { start(entry, generation) }
+                    .onFailure { FileLogger.w(TAG, "启动插件文件订阅失败: ${entry.id}", it) }
+            }
         }
     }
 
@@ -69,7 +80,10 @@ internal class PluginFileSubscriptions(
             closed = true
             active = false
             generation++
-            entries.values.forEach { it.job?.cancel() }
+            entries.values.forEach { entry ->
+                runCatching { entry.job?.cancel() }
+                    .onFailure { FileLogger.w(TAG, "取消插件文件订阅失败: ${entry.id}", it) }
+            }
             entries.clear()
         }
     }
@@ -82,7 +96,8 @@ internal class PluginFileSubscriptions(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "插件文件订阅失败: ${entry.id}", e)
                 sendIfCurrent(entry, version, buildJsonObject {
                     put("error", buildJsonObject {
                         put("code", (e as? PluginHostException)?.code ?: "WATCH_FAILED")
@@ -96,15 +111,19 @@ internal class PluginFileSubscriptions(
     private fun sendIfCurrent(entry: Entry, version: Long, payload: JsonObject) {
         synchronized(lock) {
             if (!active || closed || generation != version || entries[entry.id] !== entry) return
-            emit(buildJsonObject {
-                payload.forEach { (key, value) -> put(key, value) }
-                put("subscriptionId", entry.id)
-                put("path", entry.path)
-            })
+            // emit 回调隔离：抛错不能打断 watch 收集或持锁状态。
+            runCatching {
+                emit(buildJsonObject {
+                    payload.forEach { (key, value) -> put(key, value) }
+                    put("subscriptionId", entry.id)
+                    put("path", entry.path)
+                })
+            }.onFailure { FileLogger.w(TAG, "投递插件文件订阅事件失败: ${entry.id}", it) }
         }
     }
 
     private companion object {
+        const val TAG = "PluginFileSubscriptions"
         const val MAX_SUBSCRIPTIONS = 16
         val ID_PATTERN = Regex("^[A-Za-z0-9_-]{1,64}$")
     }

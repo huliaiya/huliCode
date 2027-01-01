@@ -103,6 +103,17 @@ class McpOAuthManager @Inject constructor(
      * 由 UI 引导用户重新授权。绑定与当前配置不一致（改 URL 等）时不恢复旧令牌。
      */
     suspend fun prepare(cfg: McpServerConfig) {
+        try {
+            prepareInternal(cfg)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 契约即失败不抛出：Error 也只记录，连接按 401/需授权降级。
+            FileLogger.w(TAG, "[${cfg.name}] OAuth 连接前准备失败，按未授权继续", e)
+        }
+    }
+
+    private suspend fun prepareInternal(cfg: McpServerConfig) {
         if (cfg.auth == null) {
             sessions.remove(cfg.name)
             return
@@ -271,8 +282,8 @@ class McpOAuthManager @Inject constructor(
             discovery.fetchAuthorizationServerMetadata(state.issuer)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "[${cfg.name}] 刷新令牌前获取元数据失败：${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[${cfg.name}] 刷新令牌前获取元数据失败", e)
             return
         }
         // 令牌端点钉住校验：刷新时元数据把 token_endpoint 换到其他 origin 时
@@ -289,8 +300,8 @@ class McpOAuthManager @Inject constructor(
             exchangeRefreshToken(metadata, state.registration, refreshToken, state.binding.resourceUrl)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "[${cfg.name}] 刷新令牌失败：${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[${cfg.name}] 刷新令牌失败", e)
             return
         }
         // RFC 6749 §6：刷新响应可能省略 refresh_token（表示继续使用旧值），不能把旧 refresh token 清空。
@@ -459,6 +470,11 @@ class McpOAuthManager @Inject constructor(
             // 只清这一份注册，不连带同 issuer 的其他 client_id。
             if (existing != null) tokenStore.clearClient(existing.issuer, existing.clientId)
             McpLoopbackServer(0, CALLBACK_PATH).bind()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "绑定 OAuth 回调端口失败", e)
+            throw McpOAuthException("无法绑定 OAuth 回调端口: ${e.message ?: e.javaClass.simpleName}", e)
         }
     }
 

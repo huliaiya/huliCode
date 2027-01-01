@@ -16,6 +16,7 @@ import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -126,7 +127,9 @@ internal suspend fun PluginManager.stagePreview(input: InputStream, development:
             ensureLoaded()
             discardAll()
         }
-    } catch (e: IOException) {
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
         FileLogger.w(PluginManager.TAG, "清理插件暂存包失败", e)
         return@withContext PluginPreviewResult.Failed(listOf(PluginError(PluginErrorCode.STORAGE_FAILED)))
     }
@@ -217,7 +220,9 @@ internal suspend fun PluginManager.commitStagedInstall(
                 PluginInstallResult.Failed(
                     PluginError(PluginErrorCode.VERSION_ROLLBACK, "${e.installed} -> ${e.candidate}")
                 )
-            } catch (e: IOException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 FileLogger.e(PluginManager.TAG, "安装插件失败: ${manifest.id}", e)
                 PluginInstallResult.Failed(PluginError(PluginErrorCode.STORAGE_FAILED, e.javaClass.simpleName))
             }
@@ -333,16 +338,21 @@ private suspend fun PluginManager.commitInstall(token: String, pending: StagedPa
         // 也不让新来源包读到旧来源的数据（secrets 由调用方在安装前先清）。
         if (sourceChanged) deleteTree(dataDirFor(manifest.id))
         saveRecords(others.map { it.record } + record, themePluginId, if (record.enabled) prepared else emptyMap())
-    } catch (e: IOException) {
+    } catch (e: Throwable) {
         // 只在 registry 提交前回滚；恢复失败时保留私有事务与备份供下次重试。
+        // Error 与取消也先尝试回滚，再原样抛出由外层转安装失败/取消。
         try {
             if (movedNew) moveDirectory(target, pending.pkg.dir)
             if (movedOld) moveDirectory(backup, target)
             if (transactionSaved) store.clearInstallTransaction()
-        } catch (rollback: IOException) {
+        } catch (rollback: Throwable) {
+            FileLogger.e(PluginManager.TAG, "插件安装回滚失败: ${manifest.id}", rollback)
             e.addSuppressed(rollback)
         }
-        if (record.hasThemes) themePackRepository?.prunePrepared(manifest.id, existing?.record?.installRevision)
+        if (record.hasThemes) {
+            runCatching { themePackRepository?.prunePrepared(manifest.id, existing?.record?.installRevision) }
+                .onFailure { FileLogger.w(PluginManager.TAG, "清理插件主题暂存失败: ${manifest.id}", it) }
+        }
         throw e
     }
     staged.remove(token)

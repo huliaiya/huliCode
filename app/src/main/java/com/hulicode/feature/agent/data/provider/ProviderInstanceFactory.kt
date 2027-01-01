@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.data.provider
 
 import com.hulicode.feature.agent.data.remote.anthropic.AnthropicApi
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.data.remote.gemini.GeminiApi
 import com.hulicode.feature.agent.data.remote.openai.OpenAIApi
 import com.hulicode.feature.agent.domain.preferences.AgentRuntimeSettings
@@ -179,7 +180,7 @@ class ProviderInstanceFactory @Inject constructor(
         provider.streamIdleTimeoutMs = generalSettingsRepository.streamIdleTimeoutMs()
         provider.maxNetworkRetries = generalSettingsRepository.maxNetworkRetries()
         provider.retryBackoff = generalSettingsRepository.retryBackoff()
-        val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
+        val loopSettings = runCatchingCancellable { loopPreferences.reasoningLoopSettings() }
             .getOrDefault(ReasoningLoopSettings())
         provider.repetitionPenalty = RepetitionPenalty(
             frequencyPenalty = loopSettings.frequencyPenalty,

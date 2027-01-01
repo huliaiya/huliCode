@@ -12,6 +12,7 @@ import com.hulicode.feature.plugin.runtime.PluginRuntimeStatus
 import java.io.File
 import java.util.Locale
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,11 +49,15 @@ class PluginRuntimeStateCoordinator @Inject constructor(
 
     /** 重新检测插件运行时容器状态；进入插件页、回到前台和下拉刷新时调用。 */
     fun refreshRuntimeStatus(scope: CoroutineScope) {
-        runtimeStatusJob?.cancel()
+        runCatching { runtimeStatusJob?.cancel() }
+            .onFailure { FileLogger.w(TAG, "取消插件运行时状态检测失败", it) }
         runtimeStatusJob = scope.launch(Dispatchers.IO) {
             runCatching { pluginRuntimeManager.runtimeStatus() }
                 .onSuccess { _runtimeStatus.value = it }
-                .onFailure { FileLogger.w(TAG, "读取插件运行时状态失败", it) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "读取插件运行时状态失败", it)
+                }
         }
     }
 
@@ -61,9 +66,15 @@ class PluginRuntimeStateCoordinator @Inject constructor(
         if (_refreshing.value) return
         _refreshing.value = true
         scope.launch(Dispatchers.IO) {
-            runCatching { manager.refresh() }
-                .onFailure { FileLogger.w(TAG, "刷新插件失败", it) }
-            _refreshing.value = false
+            try {
+                runCatching { manager.refresh() }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        FileLogger.w(TAG, "刷新插件失败", it)
+                    }
+            } finally {
+                _refreshing.value = false
+            }
         }
     }
 

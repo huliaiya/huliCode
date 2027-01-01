@@ -62,8 +62,11 @@ class DiscordChannel(
                     backoff = 1_000L
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    onStatus("error", (e.message ?: "连接失败").take(200))
+                } catch (e: Throwable) {
+                    imBoundaryLog("DiscordChannel", "Discord 连接失败，退避重连", e)
+                    imIsolateCallback("DiscordChannel", "Discord 状态回调失败") {
+                        onStatus("error", (e.message ?: "连接失败").take(200))
+                    }
                     delay(backoff)
                     backoff = (backoff * 2).coerceAtMost(60_000L)
                 }
@@ -87,26 +90,31 @@ class DiscordChannel(
                     runCatching { JSONObject(text).optString("url") }.getOrNull()?.let { discovered -> wsUrl = discovered }
                 }
             }
-        }
+        }.imRethrowCancellation("DiscordChannel", "Discord gateway 发现失败，回退默认地址")
         val wsRequest = Request.Builder().url(wsUrl).build()
         val closed = CompletableDeferred<Unit>()
         runCatching { ws?.close(1000, null) }
         val socket = client.newWebSocket(wsRequest, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send(JSONObject().put("op", 1).put("d", JSONObject()
-                    .put("token", botToken)
-                    .put("intents", INTENTS)
-                    .put("properties", JSONObject()
-                        .put("os", "android").put("browser", "hulicode").put("device", "hulicode"))).toString())
+                runCatching {
+                    webSocket.send(JSONObject().put("op", 1).put("d", JSONObject()
+                        .put("token", botToken)
+                        .put("intents", INTENTS)
+                        .put("properties", JSONObject()
+                            .put("os", "android").put("browser", "hulicode").put("device", "hulicode"))).toString())
+                }.onFailure { imBoundaryLog("DiscordChannel", "Discord IDENTIFY 发送失败", it) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                 runCatching { handleEvent(webSocket, text) }
+                    .onFailure { imBoundaryLog("DiscordChannel", "Discord 事件处理失败", it) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                imBoundaryLog("DiscordChannel", "Discord WebSocket 失败", t)
                 runCatching { if (running) onStatus("error", (t.message ?: "连接断开").take(200)) }
+                    .onFailure { imBoundaryLog("DiscordChannel", "Discord 状态回调失败", it) }
                 if (ws === webSocket) ws = null
                 closed.complete(Unit)
             }

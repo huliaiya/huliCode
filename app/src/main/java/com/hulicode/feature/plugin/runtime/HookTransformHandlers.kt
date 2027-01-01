@@ -94,7 +94,8 @@ internal class HookTransformHandlers(
                             }
                         } catch (e: CancellationException) {
                             throw e
-                        } catch (_: Exception) {
+                        } catch (e: Throwable) {
+                            FileLogger.w(TAG, "聊天显示转化 hook 失败: ${target.pluginId}", e)
                             null
                         }
                     }
@@ -155,7 +156,8 @@ internal class HookTransformHandlers(
             }.sortedBy { it.pluginId }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "读取聊天显示转化目标失败", e)
             emptyList()
         }
     }
@@ -280,7 +282,14 @@ internal class HookTransformHandlers(
                             val chunk = (response["chunk"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                                 ?: throw PluginProcessException("PLUGIN_DELEGATE_PROTOCOL", "Invalid progress")
                             if (chunk.length > 64 * 1024) throw PluginProcessException("PLUGIN_DELEGATE_PROTOCOL", "Progress too large")
-                            onProgress(chunk)
+                            // 进度回调隔离：回调抛错只记录，不打断委托执行；取消重抛。
+                            try {
+                                onProgress(chunk)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                FileLogger.w(TAG, "工具委托进度回调失败", e)
+                            }
                         }
                         "completed" -> {
                             val data = response["data"] ?: JsonNull
@@ -304,7 +313,8 @@ internal class HookTransformHandlers(
             } ?: ToolResult.Error("Tool delegate timed out", "PLUGIN_DELEGATE_TIMEOUT")
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "工具委托执行失败", e)
             return ToolResult.Error(
                 e.message ?: "Tool delegate failed", (e as? PluginProcessException)?.code ?: "PLUGIN_DELEGATE_FAILED"
             )
@@ -312,7 +322,12 @@ internal class HookTransformHandlers(
             if (!completed) {
                 withContext(NonCancellable) {
                     withTimeoutOrNull(2_000L) {
-                        try { call("cancel") } catch (_: Exception) { }
+                        try {
+                            call("cancel")
+                        } catch (e: Throwable) {
+                            // 清理失败不能掩盖原结果/取消。
+                            FileLogger.w(TAG, "工具委托取消清理失败", e)
+                        }
                     }
                 }
             }
@@ -336,7 +351,9 @@ internal class HookTransformHandlers(
         if (sessionId == null) return ToolAfterHookResult()
         val targets = engine.hooksFor(PluginHookEvents.AGENT_TOOL_AFTER, PluginHookModes.TRANSFORM)
         if (targets.isEmpty()) return ToolAfterHookResult()
-        var current = data() ?: return ToolAfterHookResult()
+        var current = runCatching { data() }
+            .onFailure { FileLogger.w(TAG, "工具后 hook 读取结果数据失败", it) }
+            .getOrNull() ?: return ToolAfterHookResult()
         val deadline = System.currentTimeMillis() + TRANSFORM_TOTAL_TIMEOUT_MS
         var changed = false
         for ((version, hook) in targets) {
@@ -548,8 +565,8 @@ internal class HookTransformHandlers(
             result
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "可写 hook 调用失败: ${hook.pluginId}/${hook.event} (${e.javaClass.simpleName})")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "可写 hook 调用失败: ${hook.pluginId}/${hook.event}", e)
             null
         }
     }

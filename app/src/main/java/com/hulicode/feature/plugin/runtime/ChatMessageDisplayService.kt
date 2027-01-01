@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.FileLogger
 
 import com.hulicode.feature.agent.domain.model.ChatDisplayText
 import com.hulicode.feature.agent.domain.session.ChatDisplayPort
@@ -91,18 +92,24 @@ class ChatMessageDisplayService internal constructor(
                     if (grant.matches(plugin)) pluginId to grant else null
                 }.toMap()
             }.collect { activeGrants ->
-                val jobs = synchronized(lock) {
-                    val activeChanged = _active.value != activeGrants.isNotEmpty()
-                    val grantsChanged = activeGrants != lastActiveGrants
-                    if (!activeChanged && !grantsChanged) {
-                        null
-                    } else {
-                        lastActiveGrants = activeGrants
-                        _active.value = activeGrants.isNotEmpty()
-                        invalidateLocked()
+                try {
+                    val jobs = synchronized(lock) {
+                        val activeChanged = _active.value != activeGrants.isNotEmpty()
+                        val grantsChanged = activeGrants != lastActiveGrants
+                        if (!activeChanged && !grantsChanged) {
+                            null
+                        } else {
+                            lastActiveGrants = activeGrants
+                            _active.value = activeGrants.isNotEmpty()
+                            invalidateLocked()
+                        }
                     }
+                    jobs?.forEach { it.cancel() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e("ChatMessageDisplayService", "聊天显示授权状态更新失败", e)
                 }
-                jobs?.forEach { it.cancel() }
             }
         }
     }
@@ -179,15 +186,18 @@ class ChatMessageDisplayService internal constructor(
     }
 
     private fun onJobFinished(key: CacheKey, job: Job) {
-        var next: Job? = null
-        synchronized(lock) {
-            if (inFlight[key]?.job === job) inFlight.remove(key)
-            if (inFlight.size < MAX_IN_FLIGHT) {
-                val queued = pending.removeFirstOrNull()
-                if (queued != null) next = startLocked(queued)
+        // invokeOnCompletion 回调隔离：抛错不能打断完成通知链，队列尽量继续推进。
+        runCatching {
+            var next: Job? = null
+            synchronized(lock) {
+                if (inFlight[key]?.job === job) inFlight.remove(key)
+                if (inFlight.size < MAX_IN_FLIGHT) {
+                    val queued = pending.removeFirstOrNull()
+                    if (queued != null) next = startLocked(queued)
+                }
             }
-        }
-        next?.start()
+            next?.start()
+        }.onFailure { FileLogger.w("ChatMessageDisplayService", "聊天显示任务完成回调失败", it) }
     }
 
     private suspend fun transformAndStore(
@@ -201,7 +211,8 @@ class ChatMessageDisplayService internal constructor(
             dispatcher.transformChatMessageDisplay(sessionId, messageId, text)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.w("ChatMessageDisplayService", "聊天显示转化失败，保持原文", e)
             null
         } ?: return
         synchronized(lock) {

@@ -134,11 +134,14 @@ class StdioTransport(
         } catch (e: WriteSkippedException) {
             pending.remove(id)
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             pending.remove(id)
             // 只失效本请求所属代次：旧代次写失败不能销毁已重连的新进程。
             if (!closed) invalidate(gen)
-            throw McpException(message = "[$serverName] 写入 stdin 失败: ${e.message}", cause = e)
+            throw McpException(
+                message = "[$serverName] 写入 stdin 失败: ${e.message ?: e.javaClass.simpleName}",
+                cause = e
+            )
         }
 
         val timeoutMs = if (method == "tools/call") TOOL_CALL_TIMEOUT_MS else REQUEST_TIMEOUT_MS
@@ -170,8 +173,8 @@ class StdioTransport(
             writeLine(json.encodeToString(JsonRpcNotification.serializer(), payload), gen, w)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "[$serverName] 发送通知 $method 失败: ${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[$serverName] 发送通知 $method 失败", e)
         }
     }
 
@@ -239,8 +242,11 @@ class StdioTransport(
                 engine.startStdioProcess(program, programArgs, projectPath, extraEnv, runtimeProfile)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                throw McpException(message = "[$serverName] 启动子进程失败: ${e.message}", cause = e)
+            } catch (e: Throwable) {
+                throw McpException(
+                    message = "[$serverName] 启动子进程失败: ${e.message ?: e.javaClass.simpleName}",
+                    cause = e
+                )
             }
             var registeredWriter: BufferedWriter? = null
             val registered = synchronized(stateLock) {
@@ -294,7 +300,7 @@ class StdioTransport(
                     w.write("\n")
                     w.flush()
                     done.complete(Unit)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     done.completeExceptionally(e)
                 }
             }
@@ -306,7 +312,7 @@ class StdioTransport(
         } catch (e: CancellationException) {
             cancelled.set(true)
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // 旧代次的写失败不能连带 invalidate 已重连的新进程。
             if (generation.get() != gen && e !is WriteSkippedException) {
                 throw WriteSkippedException(serverName)
@@ -372,8 +378,8 @@ class StdioTransport(
                     entry.deferred.complete(resp)
                 }
             }
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "[$serverName] stdout 读循环异常结束: ${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[$serverName] stdout 读循环异常结束", e)
         } finally {
             FileLogger.i(TAG, "[$serverName] stdout 已结束（进程可能已退出）")
             logExitCode(p)
@@ -427,7 +433,7 @@ class StdioTransport(
                     FileLogger.i(TAG, "[$serverName] stderr: ${line.take(500)}${suppressedNote(suppressed)}")
                 }
             }
-        }
+        }.onFailure { FileLogger.w(TAG, "[$serverName] stderr 排空异常结束", it) }
     }
 
     private fun suppressedNote(suppressed: Long): String =

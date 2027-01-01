@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.presentation
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.shizuku.ShizukuManager
 import com.hulicode.feature.agent.domain.shizuku.ShizukuState
 import com.hulicode.feature.plugin.data.PluginBackupPermissionRepository
@@ -13,6 +14,7 @@ import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.domain.declaresChatDisplayTransform
 import com.hulicode.feature.plugin.overlay.PluginOverlayManager
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,26 +61,57 @@ class PluginGrantsState @Inject constructor(
     /** 全部聊天显示转化授权，按插件 ID 独立保存；单个插件的启用/撤销互不影响。 */
     val chatDisplayGrants: StateFlow<Map<String, PluginChatDisplayGrant>> = _chatDisplayGrants.asStateFlow()
 
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件授权任务失败: $label", e)
+        }
+    }
+
     /** 启动四类授权集合的收集。 */
     fun observe(scope: CoroutineScope) {
         // 启动校验：授权与当前包摘要/代际不一致（换包残留、旧版无绑定）一律剪掉，
         // 不等使用者打开详情才发现旧授权还在。插件列表未加载完时不剪（避免误删）。
         scope.launch {
             combine(manager.plugins, shizukuPermissionRepository.grants) { plugins, grants ->
-                pruneMismatched(plugins, grants) { shizukuPermissionRepository.revoke(it) }
-                grantedPluginIds(plugins, grants) { it.content.shizuku != null }
+                try {
+                    pruneMismatched(plugins, grants) { shizukuPermissionRepository.revoke(it) }
+                    grantedPluginIds(plugins, grants) { it.content.shizuku != null }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e(TAG, "同步 Shizuku 授权集合失败", e)
+                    emptySet()
+                }
             }.collect { _shizukuGrantedPluginIds.value = it }
         }
         scope.launch {
             combine(manager.plugins, overlayPermissionRepository.grants) { plugins, grants ->
-                pruneMismatched(plugins, grants) { overlayManager.revokePermissionAndClosePlugin(it) }
-                grantedPluginIds(plugins, grants) { it.content.overlay != null }
+                try {
+                    pruneMismatched(plugins, grants) { overlayManager.revokePermissionAndClosePlugin(it) }
+                    grantedPluginIds(plugins, grants) { it.content.overlay != null }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e(TAG, "同步悬浮窗授权集合失败", e)
+                    emptySet()
+                }
             }.collect { _overlayGrantedPluginIds.value = it }
         }
         scope.launch {
             combine(manager.plugins, backupPermissionRepository.grants) { plugins, grants ->
-                pruneMismatched(plugins, grants) { backupPermissionRepository.revoke(it) }
-                grantedPluginIds(plugins, grants) { it.content.backup != null }
+                try {
+                    pruneMismatched(plugins, grants) { backupPermissionRepository.revoke(it) }
+                    grantedPluginIds(plugins, grants) { it.content.backup != null }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e(TAG, "同步备份授权集合失败", e)
+                    emptySet()
+                }
             }.collect { _backupGrantedPluginIds.value = it }
         }
         scope.launch {
@@ -90,10 +123,12 @@ class PluginGrantsState @Inject constructor(
     fun setShizukuGranted(plugin: InstalledPlugin, granted: Boolean, scope: CoroutineScope) {
         if (plugin.content.shizuku == null) return
         scope.launch(Dispatchers.IO) {
-            if (granted) {
-                shizukuPermissionRepository.grant(plugin)
-            } else {
-                shizukuPermissionRepository.revoke(plugin.id)
+            guarded("setShizukuGranted") {
+                if (granted) {
+                    shizukuPermissionRepository.grant(plugin)
+                } else {
+                    shizukuPermissionRepository.revoke(plugin.id)
+                }
             }
         }
     }
@@ -102,10 +137,12 @@ class PluginGrantsState @Inject constructor(
     fun setOverlayGranted(plugin: InstalledPlugin, granted: Boolean, scope: CoroutineScope) {
         if (plugin.content.overlay == null) return
         scope.launch(Dispatchers.IO) {
-            if (granted) {
-                overlayPermissionRepository.grant(plugin)
-            } else {
-                overlayManager.revokePermissionAndClosePlugin(plugin.id)
+            guarded("setOverlayGranted") {
+                if (granted) {
+                    overlayPermissionRepository.grant(plugin)
+                } else {
+                    overlayManager.revokePermissionAndClosePlugin(plugin.id)
+                }
             }
         }
     }
@@ -114,10 +151,12 @@ class PluginGrantsState @Inject constructor(
     fun setBackupGranted(plugin: InstalledPlugin, granted: Boolean, scope: CoroutineScope) {
         if (plugin.content.backup == null) return
         scope.launch(Dispatchers.IO) {
-            if (granted) {
-                backupPermissionRepository.grant(plugin)
-            } else {
-                backupPermissionRepository.revoke(plugin.id)
+            guarded("setBackupGranted") {
+                if (granted) {
+                    backupPermissionRepository.grant(plugin)
+                } else {
+                    backupPermissionRepository.revoke(plugin.id)
+                }
             }
         }
     }
@@ -126,10 +165,12 @@ class PluginGrantsState @Inject constructor(
     fun setChatDisplayGranted(plugin: InstalledPlugin, granted: Boolean, scope: CoroutineScope) {
         if (!plugin.declaresChatDisplayTransform()) return
         scope.launch(Dispatchers.IO) {
-            if (granted) {
-                chatDisplayPermissionRepository.select(plugin)
-            } else {
-                chatDisplayPermissionRepository.revoke(plugin.id)
+            guarded("setChatDisplayGranted") {
+                if (granted) {
+                    chatDisplayPermissionRepository.select(plugin)
+                } else {
+                    chatDisplayPermissionRepository.revoke(plugin.id)
+                }
             }
         }
     }
@@ -181,10 +222,16 @@ class PluginGrantsState @Inject constructor(
         if (!manager.isLoaded.value) return
         val byId = plugins.associateBy { it.id }
         grants.keys.forEach { pluginId ->
-            val plugin = byId[pluginId]
-            if (plugin == null || !grantMatches(grants[pluginId], plugin)) {
-                revoke(pluginId)
+            guarded("pruneMismatched:$pluginId") {
+                val plugin = byId[pluginId]
+                if (plugin == null || !grantMatches(grants[pluginId], plugin)) {
+                    revoke(pluginId)
+                }
             }
         }
+    }
+
+    private companion object {
+        const val TAG = "PluginGrantsState"
     }
 }

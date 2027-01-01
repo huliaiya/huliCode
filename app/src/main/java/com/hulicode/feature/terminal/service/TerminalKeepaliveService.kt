@@ -20,6 +20,9 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.hulicode.MainActivity
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
+import com.hulicode.core.util.runIsolatedCallback
 import com.hulicode.R
 import com.hulicode.feature.terminal.domain.KeepalivePreferences
 import dagger.hilt.android.AndroidEntryPoint
@@ -76,6 +79,12 @@ class TerminalKeepaliveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        // 非协程系统回调隔离：普通 Exception 只记日志不崩进程，Error 上抛。
+        // Hilt 注入在生成的父类 onCreate，注入失败不在此隔离范围内。
+        runIsolatedCallback("保活服务 onCreate", Unit) { onCreateInternal() }
+    }
+
+    private fun onCreateInternal() {
         FileLogger.i(TAG, "Service created")
         // 服务内统一心跳：仅有 owner 时每 5 分钟重申前台并续期双锁
         // （唤醒锁超时 6 小时，5 分钟续期足够）。仅常驻保活不持锁，
@@ -107,24 +116,31 @@ class TerminalKeepaliveService : Service() {
     }
 
     override fun onDestroy() {
-        startRequested = false
-        inForeground = false
-        serviceScope.cancel()
-        releaseWifiLocks()
-        releaseWakeLock()
-        super.onDestroy()
+        // 每步独立隔离：一步抛错不能挡住放锁与 super.onDestroy。
+        runIsolatedCallback("保活服务 onDestroy", Unit) {
+            startRequested = false
+            inForeground = false
+            serviceScope.cancel()
+        }
+        runIsolatedCallback("保活服务 onDestroy 放锁", Unit) {
+            releaseWifiLocks()
+            releaseWakeLock()
+        }
+        runIsolatedCallback("保活服务 super.onDestroy", Unit) { super.onDestroy() }
     }
 
     /** Android 15+ dataSync 前台服务超时回调：必须在时限内停前台，否则系统强杀进程。 */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        FileLogger.w(TAG, "Foreground service timeout startId=$startId type=$fgsType, stopping")
-        stopForegroundAndSelf()
+        runIsolatedCallback("保活服务 onTimeout", Unit) {
+            FileLogger.w(TAG, "Foreground service timeout startId=$startId type=$fgsType, stopping")
+            stopForegroundAndSelf()
+        }
     }
 
     private fun stopForegroundAndSelf() {
         // stopForeground 本身也可能抛（服务记录已被系统回收等），
         // 不能让它挡住后面的放锁与 stopSelf，更不能崩进程。
-        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        runCatchingNonFatal { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
             .onFailure { FileLogger.w(TAG, "stopForeground failed", it) }
         inForeground = false
         releaseWifiLocks()
@@ -133,6 +149,10 @@ class TerminalKeepaliveService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        runIsolatedCallback("保活服务 onTaskRemoved", Unit) { onTaskRemovedInternal(rootIntent) }
+    }
+
+    private fun onTaskRemovedInternal(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         // 有活跃 owner（Agent 运行/后台终端/SSH）时划掉任务/一键清理不撤保活：
         // 任务还在进程里跑却失去前台服务保护，正是部分机型后台异常中断的主因。
@@ -154,7 +174,22 @@ class TerminalKeepaliveService : Service() {
         FileLogger.i(TAG, "Task removed, keepalive stopped")
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int =
+        try {
+            onStartCommandInternal(intent, flags, startId)
+        } catch (t: Throwable) {
+            // 非协程系统回调隔离：普通 Exception 只记日志不崩进程，Error 上抛。
+            // 尚未进前台时失败必须 stopSelf，否则 FGS 启动时限到期系统强杀进程。
+            t.rethrowIfFatalOrCancellation()
+            FileLogger.e(TAG, "onStartCommand failed, action=${intent?.action}", t)
+            if (!inForeground) {
+                startRequested = false
+                runCatchingNonFatal { stopSelf() }
+            }
+            START_NOT_STICKY
+        }
+
+    private fun onStartCommandInternal(intent: Intent?, flags: Int, startId: Int): Int {
         // 活跃工作例外：无障碍保活与正在执行的 AI/终端/SSH 会话不得被划掉抑制挡住。
         // 此前仅无障碍例外：服务被厂商杀后重建、owner 登记表为空的窗口里用户
         // 一键清理/划掉任务即写入抑制，看门狗此后每周期 startSession 都被拒，
@@ -227,7 +262,8 @@ class TerminalKeepaliveService : Service() {
         return START_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onBind(intent: Intent?): IBinder =
+        runIsolatedCallback("保活服务 onBind", binder) { binder }
 
     /**
      * 进入前台并刷新通知；文案随「常驻保活 / 后台会话」组合变化。
@@ -296,7 +332,7 @@ class TerminalKeepaliveService : Service() {
         // 但初始化步失败/渠道被删时 startForeground 会因通知无效抛错、服务
         // 被迫 stopSelf，退后台后整轮运行失去前台保活。进前台前幂等补建。
         ensureNotificationChannel()
-        runCatching {
+        runCatchingNonFatal {
             // Android 14+ 传 specialUse（Manifest 同步声明）：dataSync 在
             // Android 15+ 累计 6 小时超时，onTimeout 停前台后长任务失去
             // 保护被回收；specialUse 无此超时，适合用户显式启动的长任务。
@@ -337,7 +373,7 @@ class TerminalKeepaliveService : Service() {
     /** 幂等补建保活通知渠道（重要性与 NotificationInitStep 一致，已存在时系统忽略）。 */
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        runCatching {
+        runCatchingNonFatal {
             val manager = getSystemService(android.app.NotificationManager::class.java) ?: return
             if (manager.getNotificationChannel(CHANNEL_ID) != null) return
             manager.createNotificationChannel(
@@ -385,7 +421,7 @@ class TerminalKeepaliveService : Service() {
      * 与心跳确保持有，无 owner 时由 syncLocks 释放，服务停止时亦 release。
      */
     private fun acquireWifiLocks() {
-        runCatching {
+        runCatchingNonFatal {
             if (!wifiLockInitialized) {
                 val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
                 @Suppress("DEPRECATION")
@@ -405,12 +441,12 @@ class TerminalKeepaliveService : Service() {
 
     private fun releaseWifiLocks() {
         wifiLock?.let { lock ->
-            runCatching { if (lock.isHeld) lock.release() }
+            runCatchingNonFatal { if (lock.isHeld) lock.release() }
         }
     }
 
     private fun acquireWakeLock() {
-        runCatching {
+        runCatchingNonFatal {
             val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
                 ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HuliCode:KeepaliveService")
                 ?.apply { setReferenceCounted(false) }
@@ -422,7 +458,7 @@ class TerminalKeepaliveService : Service() {
     }
 
     private fun releaseWakeLock() {
-        wakeLock?.let { lock -> runCatching { if (lock.isHeld) lock.release() } }
+        wakeLock?.let { lock -> runCatchingNonFatal { if (lock.isHeld) lock.release() } }
     }
 
     companion object {
@@ -479,7 +515,7 @@ class TerminalKeepaliveService : Service() {
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_ENABLE_PERSISTENT
             }
-            return runCatching {
+            return runCatchingNonFatal {
                 ContextCompat.startForegroundService(context, intent)
                 startRequested = true
                 true
@@ -500,7 +536,7 @@ class TerminalKeepaliveService : Service() {
             val intent = Intent(context, TerminalKeepaliveService::class.java).apply {
                 action = ACTION_DISABLE_PERSISTENT
             }
-            runCatching { context.startService(intent) }
+            runCatchingNonFatal { context.startService(intent) }
                 .onFailure {
                     if (isBackgroundStartRestriction(it)) {
                         startRequested = false
@@ -526,7 +562,7 @@ class TerminalKeepaliveService : Service() {
                 putExtra(EXTRA_OWNER, owner)
                 generation?.let { putExtra(EXTRA_GENERATION, it) }
             }
-            return runCatching {
+            return runCatchingNonFatal {
                 ContextCompat.startForegroundService(context, intent)
                 startRequested = true
                 true
@@ -552,7 +588,7 @@ class TerminalKeepaliveService : Service() {
                 putExtra(EXTRA_OWNER, owner)
                 generation?.let { putExtra(EXTRA_GENERATION, it) }
             }
-            runCatching { context.startService(intent) }
+            runCatchingNonFatal { context.startService(intent) }
                 .onFailure {
                     if (isBackgroundStartRestriction(it)) {
                         startRequested = false
@@ -588,7 +624,7 @@ class TerminalKeepaliveService : Service() {
 
         /** 后台启动被拒后排精确闹钟重试；无精确闹钟权限时回落普通闹钟。 */
         private fun scheduleRetry(context: Context, owner: String?, generation: Long?) {
-            runCatching {
+            runCatchingNonFatal {
                 val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
                     ?: return
                 val triggerAt = SystemClock.elapsedRealtime() + RETRY_DELAY_MS
@@ -608,7 +644,7 @@ class TerminalKeepaliveService : Service() {
         }
 
         private fun cancelRetry(context: Context, owner: String?) {
-            runCatching {
+            runCatchingNonFatal {
                 val alarm = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
                     ?: return
                 alarm.cancel(retryPendingIntent(context, owner, null))
@@ -625,7 +661,7 @@ class TerminalKeepaliveService : Service() {
 
         /** 判断保活服务当前是否在运行。WorkManager 兜底拉起前先探测，避免反复 startService。 */
         @Suppress("DEPRECATION")
-        fun isRunning(context: Context): Boolean = runCatching {
+        fun isRunning(context: Context): Boolean = runCatchingNonFatal {
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
             val serviceName = TerminalKeepaliveService::class.java.name
             am.getRunningServices(Int.MAX_VALUE)
@@ -684,6 +720,12 @@ internal class KeepaliveOwnerRegistry {
  */
 class KeepaliveRetryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        // 非协程系统回调隔离：普通 Exception 只记日志不崩进程，Error 上抛；
+        // 本次重试丢失由看门狗/Worker 下一周期补拉，不在此循环重试。
+        runIsolatedCallback("保活闹钟重试接收器", Unit) { onReceiveInternal(context, intent) }
+    }
+
+    private fun onReceiveInternal(context: Context, intent: Intent?) {
         val persistent = intent?.getBooleanExtra(
             TerminalKeepaliveService.EXTRA_RETRY_PERSISTENT, false
         ) == true

@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.model.BrowserWorkspaceToken
 import com.hulicode.feature.execution.domain.ExecutionBackend
 import com.hulicode.feature.execution.domain.RemoteSshConnection
@@ -179,7 +180,8 @@ class PluginToolService @Inject constructor(
                 throw e
             } catch (e: PluginHostException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w("PluginToolService", "插件调用工具失败: $pluginId/$name", e)
                 throw PluginHostException("TOOL_ERROR", e.message ?: e.javaClass.simpleName)
             } ?: throw PluginHostException("TOOL_TIMEOUT", "tool execution timed out: $name")
             guard.check()
@@ -308,14 +310,20 @@ class PluginToolService @Inject constructor(
             pluginActive: Boolean = pluginManager.plugins.value.any { it.id == pluginId && it.isActive }
         ) {
             if (failure.get() != null) return
-            val error = when {
-                !pluginActive -> PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
-                currentWorkspacePath != workspacePath ||
-                    (browserToken != null && workspaceRepository.browserWorkspaceToken.value !== browserToken) ||
-                    currentBackend.id != backendId ||
-                    currentBackend.environmentCacheKey() != environmentKey ->
-                    PluginHostException("STALE_CONTEXT", "tool execution context has changed")
-                else -> null
+            // 守卫检查本身抛错（含 Error）按失效关闭：记录并置 STALE，不让 watcher 死掉后继续放行。
+            val error = try {
+                when {
+                    !pluginActive -> PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
+                    currentWorkspacePath != workspacePath ||
+                        (browserToken != null && workspaceRepository.browserWorkspaceToken.value !== browserToken) ||
+                        currentBackend.id != backendId ||
+                        currentBackend.environmentCacheKey() != environmentKey ->
+                        PluginHostException("STALE_CONTEXT", "tool execution context has changed")
+                    else -> null
+                }
+            } catch (e: Throwable) {
+                FileLogger.w("PluginToolService", "插件工具执行守卫检查失败，按失效处理: $pluginId", e)
+                PluginHostException("STALE_CONTEXT", "tool execution context check failed")
             }
             if (error != null && failure.compareAndSet(null, error)) invalidated.complete(error)
         }
@@ -327,26 +335,35 @@ class PluginToolService @Inject constructor(
 
         suspend fun <T> run(block: suspend () -> T): T = supervisorScope {
             // Unconfined 让状态发布时立即留下失效标记，避免切走再切回恢复旧授权。
+            // watcher 单项隔离：refresh 默认参数求值抛错也不能让 watcher 永久失效。
+            fun refreshSafely(block: () -> Unit) {
+                runCatching(block)
+                    .onFailure { FileLogger.w("PluginToolService", "插件工具守卫 watcher 刷新失败: $pluginId", it) }
+            }
             val watchers = listOf(
                 launch(Dispatchers.Unconfined) {
-                    workspaceRepository.current.collect { refresh(currentWorkspacePath = it?.path) }
+                    workspaceRepository.current.collect { refreshSafely { refresh(currentWorkspacePath = it?.path) } }
                 },
                 launch(Dispatchers.Unconfined) {
-                    executionModeHolder.activeBackend.collect { refresh(currentBackend = it) }
+                    executionModeHolder.activeBackend.collect { refreshSafely { refresh(currentBackend = it) } }
                 },
                 launch(Dispatchers.Unconfined) {
                     pluginManager.plugins.collect { plugins ->
-                        refresh(pluginActive = plugins.any { it.id == pluginId && it.isActive })
+                        refreshSafely { refresh(pluginActive = plugins.any { it.id == pluginId && it.isActive }) }
                     }
                 },
-                launch(Dispatchers.Unconfined) { remoteSshConnection.connectionState.collect { refresh() } },
+                launch(Dispatchers.Unconfined) {
+                    remoteSshConnection.connectionState.collect { refreshSafely { refresh() } }
+                },
                 browserToken?.let {
-                    launch(Dispatchers.Unconfined) { workspaceRepository.browserWorkspaceToken.collect { refresh() } }
+                    launch(Dispatchers.Unconfined) {
+                        workspaceRepository.browserWorkspaceToken.collect { refreshSafely { refresh() } }
+                    }
                 },
                 // config 只有同步快照，没有专门的身份流；连接状态之外补充有界检查。
                 launch {
                     while (isActive) {
-                        refresh()
+                        refreshSafely { refresh() }
                         delay(CONTEXT_CHECK_INTERVAL_MS)
                     }
                 }
@@ -365,12 +382,16 @@ class PluginToolService @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 check()
                 throw e
             } finally {
-                execution.cancel()
-                watchers.forEach { it.cancel() }
+                runCatching { execution.cancel() }
+                    .onFailure { FileLogger.w("PluginToolService", "取消插件工具执行失败: $pluginId", it) }
+                watchers.forEach { watcher ->
+                    runCatching { watcher.cancel() }
+                        .onFailure { FileLogger.w("PluginToolService", "取消插件工具守卫 watcher 失败: $pluginId", it) }
+                }
             }
         }
     }

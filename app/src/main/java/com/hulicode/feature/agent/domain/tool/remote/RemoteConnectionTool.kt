@@ -9,6 +9,8 @@ import com.hulicode.feature.execution.domain.ContainerSettings
 import com.hulicode.feature.execution.domain.ExecutionModeStore
 import com.hulicode.feature.execution.domain.RemoteConnectionSource
 import com.hulicode.feature.execution.domain.RootfsSource
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
@@ -62,11 +64,17 @@ class RemoteConnectionTool @Inject constructor(
 
     init {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
+        // 重启环收集：此前 runCatching{collect} 吞掉取消与异常后收集器
+        // 直接退出，审批快照缓存永久冻结在旧值。
         scope.launch {
-            runCatching { containerSettings.customProfilesFlow.collect { cachedProfiles = it } }
+            runCollectorLoop("远程容器 profile 缓存") {
+                containerSettings.customProfilesFlow.collect { cachedProfiles = it }
+            }
         }
         scope.launch {
-            runCatching { remoteConnections.connections().collect { cachedConnections = it } }
+            runCollectorLoop("远程连接缓存") {
+                remoteConnections.connections().collect { cachedConnections = it }
+            }
         }
     }
 
@@ -114,10 +122,10 @@ class RemoteConnectionTool @Inject constructor(
         // 异步审批读实时配置做快照，展示与执行复核用同一份解析结果。
         val action = normalizeAction(args)
         if (action == "use" || action == "use_local") {
-            val profiles = runCatching {
+            val profiles = runCatchingCancellable {
                 containerSettings.customProfilesFlow.first() + listOf(ContainerProfile.BUILTIN_ALPINE)
             }.getOrDefault(cachedProfiles + listOf(ContainerProfile.BUILTIN_ALPINE))
-            val connections = runCatching { remoteConnections.connections().first() }
+            val connections = runCatchingCancellable { remoteConnections.connections().first() }
                 .getOrDefault(cachedConnections)
             val snapshot = resolveRemoteApprovalSnapshot(
                 action = action,

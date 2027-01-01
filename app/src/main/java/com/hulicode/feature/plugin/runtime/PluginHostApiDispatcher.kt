@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.CommandEngine
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
@@ -86,6 +87,11 @@ class PluginHostApiDispatcher @Inject constructor(
             throw PluginHostException(e.code, e.message.orEmpty())
         } catch (e: PluginTipException) {
             throw PluginHostException(e.code, e.message.orEmpty())
+        } catch (e: Throwable) {
+            // 宿主 API 总边界：未分类 Exception/Error 一律转 HOST_ERROR 回给插件，
+            // 只降级本次调用，不冒泡打死整进程；取消已在上方重抛。
+            FileLogger.e("PluginHostApiDispatcher", "宿主 API 调用失败: $pluginId/$method", e)
+            throw PluginHostException("HOST_ERROR", e.message ?: e.javaClass.simpleName)
         }
     }
 

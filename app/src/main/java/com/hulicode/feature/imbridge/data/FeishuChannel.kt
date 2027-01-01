@@ -145,7 +145,8 @@ class FeishuChannel(
                 connectOnce(gen, loopScope, connection)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                imBoundaryLog("FeishuChannel", "飞书连接失败，退避重连", e)
                 (e.message ?: "连接失败").take(200)
             }
             if (!running || !isCurrent(gen)) break
@@ -257,7 +258,11 @@ class FeishuChannel(
             if (isLive(gen, connection)) emitStatus("connected", null)
             // 连接后立即发一帧协议 ping（此前在 onOpen 前发、且从不报 connected，
             // 状态永远停在「连接中」）。
-            if (!webSocket.send(ByteString.of(*controlFrame("ping", connection.serviceId)))) {
+            val pingSent = runCatching {
+                webSocket.send(ByteString.of(*controlFrame("ping", connection.serviceId)))
+            }.onFailure { imBoundaryLog("FeishuChannel", "飞书 ping 发送抛错", it) }
+                .getOrDefault(false)
+            if (!pingSent) {
                 connection.finish("飞书 ping 发送失败")
             }
         }
@@ -268,6 +273,7 @@ class FeishuChannel(
             if (bytes.size > IM_BRIDGE_MAX_RESPONSE_BYTES) return
             // 入站处理异常不能打死 OkHttp 读线程，也不能刷状态/日志。
             runCatching { handleFrame(connection, webSocket, bytes.toByteArray()) }
+                .onFailure { imBoundaryLog("FeishuChannel", "飞书帧处理失败", it) }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -422,7 +428,7 @@ class FeishuChannel(
                     isBot = senderObj.optString("sender_type") == "app"
                 )
             )
-        }
+        }.onFailure { imBoundaryLog("FeishuChannel", "飞书消息回调失败", it) }
     }
 
     /**
@@ -469,7 +475,7 @@ class FeishuChannel(
             val next = state to detail
             if (lastStatus == next) return
             lastStatus = next
-            onStatus(state, detail)
+            imIsolateCallback("FeishuChannel", "飞书状态回调失败") { onStatus(state, detail) }
         }
     }
 

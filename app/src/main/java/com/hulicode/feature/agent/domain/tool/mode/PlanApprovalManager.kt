@@ -4,6 +4,7 @@ import com.hulicode.core.util.AppCoroutineExceptionHandler
 
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.AgentMode
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
 import com.hulicode.feature.agent.domain.session.ChatObservationEvents
 import com.hulicode.core.workspace.model.WorkspaceRef
@@ -122,7 +123,7 @@ class PlanApprovalManager @Inject constructor(
     private fun rollbackModeToPlan(sessionId: String?) {
         val sid = sessionId ?: return
         scope.launch {
-            runCatching {
+            runCatchingCancellable {
                 val session = chatSessionRepository.getById(sid)
                 if (session != null && session.mode != AgentMode.PLAN) {
                     chatSessionRepository.upsert(session.copy(mode = AgentMode.PLAN))

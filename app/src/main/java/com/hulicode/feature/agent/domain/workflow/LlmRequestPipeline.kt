@@ -5,6 +5,7 @@ import android.util.Base64
 import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
@@ -345,7 +346,7 @@ class LlmRequestPipeline @Inject constructor(
             judgeProvider = if (loopSettings.detectionEnabled &&
                 LoopJudge.needsJudge(loopSettings.detectionMode, loopSettings.judgeModel.isNotBlank())
             ) {
-                runCatching {
+                runCatchingCancellable {
                     modelResolver.loopJudgeProvider(
                         loopSettings.judgeProviderId, loopSettings.judgeModel, context.sessionId
                     )?.also { judge ->
@@ -893,7 +894,7 @@ class LlmRequestPipeline @Inject constructor(
                     // 只清 Room 会话的快照：外部会话 id 与 Room 共用
                     // id 空间时，按外部 id 清会串到同名 Room 会话。
                     roomSessionId?.let { sessionId ->
-                        runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
+                        runCatchingCancellable { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
                     }
                     callError = error.message
                     nextAction = AgentAction.InitRequest(stripped)
@@ -998,7 +999,7 @@ class LlmRequestPipeline @Inject constructor(
                     // 只清 Room 会话的快照：外部会话 id 与 Room 共用
                     // id 空间时，按外部 id 清会串到同名 Room 会话。
                     roomSessionId?.let { sessionId ->
-                        runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
+                        runCatchingCancellable { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
                     }
                     callError = error.message
                     nextAction = AgentAction.InitRequest(stripped)
@@ -1237,7 +1238,7 @@ class LlmRequestPipeline @Inject constructor(
                 context.reasoningEffort,
                 context.loopGuard
             )
-            val loopSettings = runCatching { loopPreferences.reasoningLoopSettings() }
+            val loopSettings = runCatchingCancellable { loopPreferences.reasoningLoopSettings() }
                 .getOrDefault(ReasoningLoopSettings())
             // 已学到的上游单请求上限封顶元数据窗口：元数据 1M、上游只收
             // 100k 时，发送前预算/压缩阈值都按 100k 算，不再每轮先压到

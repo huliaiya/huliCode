@@ -6,7 +6,9 @@ import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.terminal.service.TerminalKeepaliveService
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -129,3 +131,62 @@ class RunKeepalive @Inject constructor(
         const val WATCHDOG_INTERVAL_MS = 60_000L
     }
 }
+
+/**
+ * [runCatching] 的协程版：其余失败照常收进 [Result]，[CancellationException] 原样重抛。
+ *
+ * 裸 runCatching 罩住挂起调用时会把取消吞成普通失败，调用方随后继续执行后续步骤
+ * （落库、入队、启动新一轮），等于取消失效。挂起上下文里凡 runCatching 罩住可能
+ * 挂起的调用，一律用本函数；纯同步解析/关闭类 runCatching 不涉及协程取消，保持原样。
+ * NonCancellable 清理块内同样保持原样：那里刻意屏蔽取消让收尾完成。
+ */
+inline fun <T> runCatchingCancellable(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+
+/**
+ * 进程级长驻收集器的重启环：收集体正常返回、抛非取消异常、或抛与本协程取消无关的
+ * [CancellationException]（内部超时/子任务取消被误传）时，记日志并退避后重新收集，
+ * 不能让收集协程静默退出、后续事件永久无人处理（started 幂等标记还会挡住手动重启）。
+ *
+ * 只有本协程真的被取消（[isActive] 为 false）才把取消原样上抛。退避封顶，避免
+ * StateFlow 重放同一毒状态时忙转刷日志；StateFlow 重收集会重放当前值自愈，
+ * SharedFlow 在退避窗口内的事件仍可能丢失，故初始退避取短。
+ */
+internal suspend fun runCollectorLoop(name: String, block: suspend () -> Unit) {
+    var backoffMs = COLLECTOR_INITIAL_BACKOFF_MS
+    while (currentCoroutineContext().isActive) {
+        val startedAt = System.currentTimeMillis()
+        try {
+            block()
+            FileLogger.w(COLLECTOR_TAG, "收集器 $name 正常返回，退避 ${backoffMs}ms 后重新收集")
+        } catch (e: CancellationException) {
+            if (!currentCoroutineContext().isActive) throw e
+            FileLogger.w(
+                COLLECTOR_TAG,
+                "收集器 $name 收到与自身取消无关的 CancellationException，退避 ${backoffMs}ms 后重新收集",
+                e
+            )
+        } catch (e: Throwable) {
+            // OOM/VM 级错误重启只会放大压力，原样上抛交进程级处理器。
+            if (e is VirtualMachineError) throw e
+            FileLogger.w(COLLECTOR_TAG, "收集器 $name 异常退出，退避 ${backoffMs}ms 后重新收集", e)
+        }
+        // 稳定运行过一阵再失败的，退避从头计；一启动就失败的毒状态逐级拉长间隔。
+        if (System.currentTimeMillis() - startedAt >= COLLECTOR_STABLE_RUN_MS) {
+            backoffMs = COLLECTOR_INITIAL_BACKOFF_MS
+        }
+        delay(backoffMs)
+        backoffMs = (backoffMs * 2).coerceAtMost(COLLECTOR_MAX_BACKOFF_MS)
+    }
+}
+
+private const val COLLECTOR_TAG = "CollectorLoop"
+private const val COLLECTOR_INITIAL_BACKOFF_MS = 250L
+private const val COLLECTOR_MAX_BACKOFF_MS = 5_000L
+private const val COLLECTOR_STABLE_RUN_MS = 30_000L

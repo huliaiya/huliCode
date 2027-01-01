@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.FileLogger
 
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.ProviderFactory
@@ -14,6 +15,7 @@ import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.execution.domain.PathHomeResolver
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,7 +100,13 @@ class PluginModelService internal constructor(
         scope.launch {
             while (isActive) {
                 delay(CLEANUP_INTERVAL_MS)
-                registry.cleanupStale()
+                try {
+                    registry.cleanupStale()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e("PluginModelService", "清理过期插件模型流失败", e)
+                }
             }
         }
     }

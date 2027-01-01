@@ -6,6 +6,7 @@ import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.core.workspace.model.WorkspaceRef
 import com.hulicode.feature.agent.domain.mcp.McpManager
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.ChatSession
@@ -486,7 +487,7 @@ class SessionCoordinator @Inject constructor(
         for (workspace in visible) {
             val key = scope.instanceId + "\u0000" + workspace.id
             if (!migratedScopeKeys.add(key)) continue
-            runCatching {
+            runCatchingCancellable {
                 var moved = chatSessionRepository.migrateBackendInstanceId(
                     workspaceId = workspace.id,
                     workspacePath = workspace.path,
@@ -696,7 +697,7 @@ class SessionCoordinator @Inject constructor(
      * 复用串话：绑定还指着它，删掉后机器人下一条消息只能报「原来的会话
      * 已被删除」再新建，用户看到的就是旧会话被清空。
      */
-    private suspend fun bridgeBoundSessionIds(): Set<String> = runCatching {
+    private suspend fun bridgeBoundSessionIds(): Set<String> = runCatchingCancellable {
         val ids = mutableSetOf<String>()
         imBridgeStore.loadBindings().values.forEach { ids += it.sessionId }
         imBridgeStore.loadConfig().accounts.forEach {

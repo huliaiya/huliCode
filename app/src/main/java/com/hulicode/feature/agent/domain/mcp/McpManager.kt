@@ -216,19 +216,33 @@ class McpManager @Inject constructor(
     private val _statuses = MutableStateFlow<List<McpServerStatus>>(emptyList())
     val statuses: StateFlow<List<McpServerStatus>> = _statuses.asStateFlow()
 
+    /**
+     * 收集器单项隔离：一次重载抛 Exception/Error 只记录并继续收集，
+     * 不能让某个监听永久死亡或把 Error 冒泡成整进程崩溃；取消照常重抛。
+     */
+    private suspend fun guardedReload(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "MCP $label 失败，已降级跳过本次", e)
+        }
+    }
+
     fun start() {
         // 跟随当前工作区切换自动重载。初始化完成前 current 为 null 且没有项目上下文，
         // 跳过首个 null 快照；就绪、切换或失效（重新变 null）时重新比较并重建连接。
         scope.launch {
             workspaceRepository.current
                 .dropWhile { it == null }
-                .collectLatest { reloadIfChanged() }
+                .collectLatest { guardedReload("工作区变化重载") { reloadIfChanged() } }
         }
         // 配置文件被外部（容器内/手工）直接编辑：数秒内自动重载，使新增/删除/启停即时生效。
         scope.launch {
             configRepository.externalChanges.collect {
                 FileLogger.i(TAG, "检测到 MCP 配置文件外部变更，自动重载")
-                reloadIfChanged()
+                guardedReload("外部配置变化重载") { reloadIfChanged() }
             }
         }
         // 插件安装/启用/更新/卸载时，同步重连插件贡献的 MCP server。
@@ -237,7 +251,7 @@ class McpManager @Inject constructor(
         scope.launch {
             pluginContributions.activeServerConfigChanges
                 .drop(1)
-                .collect { reloadIfChanged() }
+                .collect { guardedReload("插件贡献变化重载") { reloadIfChanged() } }
         }
         // 执行后端切换（本地容器 <-> 远程 SSH / 插件后端）：项目级 server 的
         // 身份含后端实例、stdio 运行容器桶也随之变化，必须触发增量重载；
@@ -246,27 +260,31 @@ class McpManager @Inject constructor(
         // 局域网端点始终手机直连，不因切到远程 SSH 而改道。drop(1) 跳过首帧。
         runCatching { executionModeHolder.activeBackend }.getOrNull()?.let { backendFlow ->
             scope.launch {
-                backendFlow.drop(1).collect { reloadIfChanged() }
+                backendFlow.drop(1).collect { guardedReload("后端变化重载") { reloadIfChanged() } }
             }
         }
         // 容器 profile 切换：stdio server 的进程跑在旧容器的 rootfs 上，必须重建才能用新容器；
         // HTTP server 不依赖容器，不受影响。drop(1) 跳过启动首帧（reload 已处理）。
         scope.launch {
             containerSettingsRepository.activeProfileIdFlow.drop(1).collect {
-                reloadStdioServers()
+                guardedReload("容器 profile 变化重建") { reloadStdioServers() }
             }
         }
         // 默认容器变化：非本地容器直连模式（如远程 SSH 或远程插件后端）下 stdio server 运行在默认本地容器上，需要重建。
         scope.launch {
             containerSettingsRepository.defaultContainerIdFlow.drop(1).collect {
-                if (usesDefaultLocalContainer()) {
-                    reloadStdioServers()
+                guardedReload("默认容器变化重建") {
+                    if (usesDefaultLocalContainer()) {
+                        reloadStdioServers()
+                    }
                 }
             }
         }
     }
 
-    suspend fun reload() = reloadMutex.withLock { reloadLocked(force = true) }
+    suspend fun reload() = guardedReload("手动重载") {
+        reloadMutex.withLock { reloadLocked(force = true) }
+    }
 
     /**
      * 状态驱动（工作区/插件/配置变化）的重载：目标工作区、执行后端与生效 server
@@ -533,11 +551,18 @@ class McpManager @Inject constructor(
         } catch (e: CancellationException) {
             // reload 被新的配置/工作区变更取消是正常流程，不当连接失败上报。
             runCatching { closeClient?.close() ?: closeTransport?.close() }
+                .onFailure { FileLogger.w(TAG, "[${cfg.name}] 取消后关闭连接失败", it) }
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Error 也只降级该 server 为 FAILED，不冒泡整进程。
             runCatching { closeClient?.close() ?: closeTransport?.close() }
+                .onFailure { FileLogger.w(TAG, "[${cfg.name}] 失败后关闭连接失败", it) }
             FileLogger.e(TAG, "[${cfg.name}] 连接失败（${System.currentTimeMillis() - t0}ms）", e)
-            McpServerStatus(cfg.name, McpServerStatus.State.FAILED, error = e.message)
+            McpServerStatus(
+                cfg.name,
+                McpServerStatus.State.FAILED,
+                error = e.message ?: e.javaClass.simpleName
+            )
         }
     }
 
@@ -664,7 +689,7 @@ class McpManager @Inject constructor(
      * stdio server 首跑可能长时间卡在下载依赖/握手超时，同步等待会让「新建会话」看起来卡死。
      */
     fun reconnectUnconnectedAsync() {
-        scope.launch { reconnectUnconnected() }
+        scope.launch { guardedReload("兜底重连") { reconnectUnconnected() } }
     }
 
     /** AI 管理工具修改配置后异步对齐单个 server：仍存在则重连，已删除则断开并移除状态。 */
@@ -674,10 +699,13 @@ class McpManager @Inject constructor(
                 effectiveServers().any { it.name == name }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "[$name] 配置变更后读取生效 server 失败，按已删除处理", e)
                 false
             }
-            if (exists) reloadServer(name) else removeServer(name)
+            guardedReload("配置变更同步 $name") {
+                if (exists) reloadServer(name) else removeServer(name)
+            }
         }
     }
 
@@ -807,7 +835,8 @@ class McpManager @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "[$name] GitHub 凭据复用授权失败", e)
                 Result.failure(e)
             }
         }
@@ -822,22 +851,29 @@ class McpManager @Inject constructor(
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$name] OAuth 授权失败", e)
             Result.failure(e)
         }
     }
 
-    /** 退出登录：清除该 server 的令牌并重连（将再次变为需要授权）。 */
+    /** 退出登录：清除该 server 的令牌并重连（将再次变为需要授权）。失败只记录降级，不抛给界面。 */
     suspend fun logout(name: String) {
-        val server = effectiveServers().firstOrNull { it.name == name } ?: return
-        oauthMutex(name).withLock { oauthManager.logout(server.cfg) }
-        if (McpPresets.usesGitHubCredentialReuse(server.cfg)) {
-            // GitHub 凭据是 git 建仓/push 共享的，不能因 MCP 退出就删：
-            // 只抑制该 server 的凭据复用，重新点登录即解除。
-            configRepository.setGitHubReuseSuppressed(name, true)
-            gitHubCredentialTokens.remove(name)
+        try {
+            val server = effectiveServers().firstOrNull { it.name == name } ?: return
+            oauthMutex(name).withLock { oauthManager.logout(server.cfg) }
+            if (McpPresets.usesGitHubCredentialReuse(server.cfg)) {
+                // GitHub 凭据是 git 建仓/push 共享的，不能因 MCP 退出就删：
+                // 只抑制该 server 的凭据复用，重新点登录即解除。
+                configRepository.setGitHubReuseSuppressed(name, true)
+                gitHubCredentialTokens.remove(name)
+            }
+            reloadServer(name)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$name] 退出登录失败，已降级", e)
         }
-        reloadServer(name)
     }
 
     /** 取消某个 server 正在进行的 OAuth 授权。 */
@@ -890,23 +926,33 @@ class McpManager @Inject constructor(
             // 按登记表反注册（工具表重连变更后 client.tools 已不是注册时的表）。
             registeredToolsByServer.remove(name)?.forEach { toolName ->
                 if (registeredToolOwners[toolName] == name) {
-                    toolRegistry.unregister(toolName)
+                    runCatching { toolRegistry.unregister(toolName) }
+                        .onFailure { FileLogger.w(TAG, "[$name] 反注册工具失败: $toolName", it) }
                     registeredToolOwners.remove(toolName)
                 }
             }
-            if (client != null) runCatching { client.close() }
+            if (client != null) {
+                runCatching { client.close() }
+                    .onFailure { FileLogger.w(TAG, "[$name] 关闭 client 失败", it) }
+            }
         }
     }
 
     private fun teardown() {
         gitHubCredentialTokens.clear()
         synchronized(activeClients) {
-            registeredToolOwners.keys.forEach { toolRegistry.unregister(it) }
+            registeredToolOwners.keys.forEach { toolName ->
+                runCatching { toolRegistry.unregister(toolName) }
+                    .onFailure { FileLogger.w(TAG, "反注册工具失败: $toolName", it) }
+            }
             registeredToolOwners.clear()
             registeredToolsByServer.clear()
             activeConfigs.clear()
             activeIdentities.clear()
-            activeClients.values.forEach { runCatching { it.close() } }
+            activeClients.forEach { (name, client) ->
+                runCatching { client.close() }
+                    .onFailure { FileLogger.w(TAG, "[$name] 关闭 client 失败", it) }
+            }
             activeClients.clear()
         }
     }

@@ -100,12 +100,20 @@ class PluginProcessTransport(
             try {
                 val result = channel.request(method = method, metaParams = params, timeoutMs = timeoutMs)
                 return decodeBinaryResultToJson(result)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: PluginIpcUnavailableException) {
                 if (closed) throw e
                 FileLogger.w(TAG, "[$pluginId] 二进制 IPC 未就绪，回退 NDJSON: ${e.message}")
             } catch (e: PluginProcessException) {
                 if (e.code == "PLUGIN_TIMEOUT" && closeOnTimeout) close()
                 throw e
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "[$pluginId] 二进制 IPC 请求失败", e)
+                throw PluginProcessException(
+                    "PLUGIN_RUNTIME_FAILED",
+                    "[$pluginId] ${e.message ?: e.javaClass.simpleName}"
+                )
             }
         }
         val id = idCounter.incrementAndGet()
@@ -122,7 +130,8 @@ class PluginProcessTransport(
                 })
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "[$pluginId] 写入 stdin 失败", e)
                 throw PluginProcessException("PLUGIN_WRITE_FAILED", "[$pluginId] 写入 stdin 失败: ${e.message}")
             }
 
@@ -149,9 +158,17 @@ class PluginProcessTransport(
             ?: throw PluginIpcUnavailableException("[$pluginId] 二进制 IPC 通道未就绪")
         return try {
             channel.request(method = method, metaParams = metaParams, payload = payload, timeoutMs = timeoutMs)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PluginProcessException) {
             if (e.code == "PLUGIN_TIMEOUT" && closeOnTimeout) close()
             throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 二进制 IPC 请求失败", e)
+            throw PluginProcessException(
+                "PLUGIN_RUNTIME_FAILED",
+                "[$pluginId] ${e.message ?: e.javaClass.simpleName}"
+            )
         }
     }
 
@@ -162,10 +179,22 @@ class PluginProcessTransport(
         payload: ByteArray = BinaryFrame.EMPTY_BYTES,
         timeoutMs: Long = DEFAULT_BINARY_TIMEOUT_MS
     ): Flow<BinaryStreamChunk> = flow {
-        ensureStarted()
-        val channel = binaryChannel?.takeIf { it.isConnected }
-            ?: throw PluginIpcUnavailableException("[$pluginId] 二进制 IPC 通道未就绪")
-        emitAll(channel.openStream(method = method, metaParams = metaParams, payload = payload, timeoutMs = timeoutMs))
+        try {
+            ensureStarted()
+            val channel = binaryChannel?.takeIf { it.isConnected }
+                ?: throw PluginIpcUnavailableException("[$pluginId] 二进制 IPC 通道未就绪")
+            emitAll(channel.openStream(method = method, metaParams = metaParams, payload = payload, timeoutMs = timeoutMs))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PluginProcessException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 二进制 IPC 流式请求失败", e)
+            throw PluginProcessException(
+                "PLUGIN_RUNTIME_FAILED",
+                "[$pluginId] ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
     }
 
     suspend fun uploadBinary(
@@ -179,9 +208,17 @@ class PluginProcessTransport(
             ?: throw PluginIpcUnavailableException("[$pluginId] 二进制 IPC 通道未就绪")
         return try {
             channel.upload(method = method, metaParams = metaParams, payload = payload, timeoutMs = timeoutMs)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PluginProcessException) {
             if (e.code == "PLUGIN_TIMEOUT" && closeOnTimeout) close()
             throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 二进制 IPC 上传失败", e)
+            throw PluginProcessException(
+                "PLUGIN_RUNTIME_FAILED",
+                "[$pluginId] ${e.message ?: e.javaClass.simpleName}"
+            )
         }
     }
 
@@ -191,10 +228,14 @@ class PluginProcessTransport(
         FileLogger.i(TAG, "[$pluginId] 关闭插件进程")
         scope.cancel()
         runCatching { binaryChannel?.close() }
+            .onFailure { FileLogger.w(TAG, "[$pluginId] 关闭二进制通道失败", it) }
         binaryChannel = null
         runCatching { ipcSocketFile?.delete() }
+            .onFailure { FileLogger.w(TAG, "[$pluginId] 删除 IPC socket 失败", it) }
         runCatching { writer?.close() }
+            .onFailure { FileLogger.w(TAG, "[$pluginId] 关闭 stdin 失败", it) }
         runCatching { process?.destroy() }
+            .onFailure { FileLogger.w(TAG, "[$pluginId] 销毁插件进程失败", it) }
         writer = null
         process = null
         failAllPending("插件进程已关闭")
@@ -213,7 +254,10 @@ class PluginProcessTransport(
                 profile = profile,
                 workingDir = workingDir
             )
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 启动插件进程失败", e)
             throw PluginProcessException("PLUGIN_START_FAILED", "[$pluginId] 启动进程失败: ${e.message}")
         }
         process = p
@@ -253,23 +297,31 @@ class PluginProcessTransport(
                 }
                 val method = (obj["method"] as? JsonPrimitive)?.contentOrNull
                 val idElement = obj["id"]
-                when {
-                    method != null && idElement != null -> handlePeerRequest(idElement, method, obj)
-                    method != null -> handleNotification(method, obj)
-                    idElement != null -> handleResponse(idElement, obj)
-                    else -> FileLogger.d(TAG, "[$pluginId] 忽略无 id 无 method 的消息")
-                }
+                // 单条分发隔离：一帧处理抛错（含 Error）不结束读循环。
+                runCatching {
+                    when {
+                        method != null && idElement != null -> handlePeerRequest(idElement, method, obj)
+                        method != null -> handleNotification(method, obj)
+                        idElement != null -> handleResponse(idElement, obj)
+                        else -> FileLogger.d(TAG, "[$pluginId] 忽略无 id 无 method 的消息")
+                    }
+                }.onFailure { FileLogger.w(TAG, "[$pluginId] 处理 stdout 消息失败", it) }
             }
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "[$pluginId] stdout 读循环异常结束: ${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[$pluginId] stdout 读循环异常结束", e)
         } finally {
             FileLogger.i(TAG, "[$pluginId] stdout 已结束")
-            logExitCode(p)
+            runCatching { logExitCode(p) }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 记录进程退出码失败", it) }
             runCatching { binaryChannel?.close() }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 关闭二进制通道失败", it) }
             binaryChannel = null
             runCatching { ipcSocketFile?.delete() }
-            failAllPending("插件进程 stdout 已关闭")
-            onExit()
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 删除 IPC socket 失败", it) }
+            runCatching { failAllPending("插件进程 stdout 已关闭") }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 结束在途请求失败", it) }
+            runCatching { onExit() }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 插件退出回调失败", it) }
         }
     }
 
@@ -287,6 +339,9 @@ class PluginProcessTransport(
                             put("message", "host peer request limit exceeded")
                         })
                     })
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "[$pluginId] 回写 PEER_BUSY 失败", it)
                 }
             }
             return
@@ -307,7 +362,10 @@ class PluginProcessTransport(
                         put("id", idElement)
                         put("result", result)
                     })
-                }.onFailure { FileLogger.w(TAG, "[$pluginId] 回写 $method 响应失败", it) }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "[$pluginId] 回写 $method 响应失败", it)
+                }
             }.onFailure { error ->
                 val code = (error as? PluginProcessException)?.code ?: "HOST_ERROR"
                 runCatching {
@@ -319,7 +377,10 @@ class PluginProcessTransport(
                             put("message", error.message ?: error.javaClass.simpleName)
                         })
                     })
-                }.onFailure { FileLogger.w(TAG, "[$pluginId] 回写 $method 错误失败", it) }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "[$pluginId] 回写 $method 错误失败", it)
+                }
             }
           } finally {
             peerInFlight.decrementAndGet()
@@ -375,10 +436,12 @@ class PluginProcessTransport(
             FileLogger.i(TAG, "[$pluginId] 二进制 IPC 通道已就绪")
         } catch (e: CancellationException) {
             runCatching { channel.close() }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 取消后关闭二进制通道失败", it) }
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             runCatching { channel.close() }
-            FileLogger.w(TAG, "[$pluginId] 二进制 IPC 建连/握手失败，保持 NDJSON 通道: ${e.message}")
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 关闭失败的二进制通道失败", it) }
+            FileLogger.w(TAG, "[$pluginId] 二进制 IPC 建连/握手失败，保持 NDJSON 通道", e)
         }
     }
 
@@ -465,8 +528,9 @@ class PluginProcessTransport(
                 FileLogger.i(TAG, "[$pluginId] stderr: ${line.take(LOG_PREVIEW_CHARS)}$omitted")
                 suppressed = 0
             }
-        } catch (e: Exception) {
-            // 进程退出时流会被关闭，属于正常结束路径
+        } catch (e: Throwable) {
+            // 进程退出时流会被关闭，属于正常结束路径；Error 也只结束 stderr 诊断，不带死进程。
+            FileLogger.w(TAG, "[$pluginId] stderr 读循环结束", e)
         } finally {
             if (suppressed > 0) FileLogger.i(TAG, "[$pluginId] stderr 省略了 $suppressed 行输出")
         }
@@ -482,7 +546,9 @@ class PluginProcessTransport(
 
     private fun failAllPending(reason: String) {
         pending.keys.toList().forEach { id ->
-            pending.remove(id)?.completeExceptionally(PluginProcessException("PLUGIN_EXITED", "[$pluginId] $reason"))
+            runCatching {
+                pending.remove(id)?.completeExceptionally(PluginProcessException("PLUGIN_EXITED", "[$pluginId] $reason"))
+            }.onFailure { FileLogger.w(TAG, "[$pluginId] 结束在途请求失败 id=$id", it) }
         }
     }
 

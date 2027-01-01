@@ -1,6 +1,7 @@
 package com.hulicode
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.GlobalCoroutineHandlerGuard
 
 import android.app.ActivityManager
 import android.app.Application
@@ -227,7 +228,11 @@ class AIEditorApp : Application(), Configuration.Provider {
         AILogger.init(base)
         com.hulicode.core.util.JankLogger.init(base)
         installCrashHandler()
+        // 全局协程处理器 ServiceLoader 自检：注册缺失/损坏时置缺失兜底，
+        // 否则 viewModelScope 等作用域的后台异常会直达崩溃处理器杀进程。
+        // :crash 进程保持轻量不自检（其崩溃一律交回系统，见 installCrashHandler）。
         if (!isCrashProcess(base)) {
+            GlobalCoroutineHandlerGuard.installAndVerify()
             registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
                 override fun onActivityResumed(activity: android.app.Activity) {
                     resumedActivityCount++
@@ -539,6 +544,20 @@ class AIEditorApp : Application(), Configuration.Provider {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         val isCrash = isCrashProcess(this)
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            // Android 全局协程路径会把已被 AppCoroutineExceptionHandler 隔离的
+            // 后台普通 Exception 再转发到这里；识别命中只记日志、不杀进程
+            // （线程池会补新线程）。主线程/Error 不在此列，照常走崩溃页。
+            // ServiceLoader 注册缺失时由 GlobalCoroutineHandlerGuard 兜底识别。
+            if (GlobalCoroutineHandlerGuard.consumeIfIsolated(
+                    throwable,
+                    isMainThread = thread === android.os.Looper.getMainLooper()?.thread
+                )
+            ) {
+                runCatching {
+                    FileLogger.e("CRASH", "后台协程异常已隔离，不杀进程（线程 ${thread.name}）", throwable)
+                }
+                return@setDefaultUncaughtExceptionHandler
+            }
             val processName = getProcessNameCompat(this)
             // 处理器自身 fail-safe：OOM/磁盘满时日志失败不能逃出处理器，
             // 否则 killProcess 与错误页都到不了，进程僵死无痕。

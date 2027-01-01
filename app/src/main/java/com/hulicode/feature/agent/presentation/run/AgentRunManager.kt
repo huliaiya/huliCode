@@ -27,6 +27,8 @@ import com.hulicode.feature.agent.domain.repository.TodoRepository
 import com.hulicode.feature.agent.domain.repository.MessageRepository
 import com.hulicode.feature.agent.domain.prompt.SessionSkills
 import com.hulicode.feature.agent.domain.run.RunKeepalive
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import com.hulicode.feature.agent.domain.session.AgentChatRequest
 import com.hulicode.feature.agent.domain.session.AgentChatRequestBus
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
@@ -143,6 +145,15 @@ class AgentRunManager @Inject constructor(
     private val commandJobs = ConcurrentHashMap<String, Job>()
     private val localJobs = mutableMapOf<String, MutableSet<Job>>()
 
+    /**
+     * 停止结算的代次令牌（按会话）：点停止认领时同步登记、结算结束按身份移除。
+     * 结算落库期间会话算忙（见 [isSessionBusy]），否则主 job 先退出、接续立刻
+     * 拉起新一轮，结算的迟到落库/状态写入会与新一轮并发互相覆盖；令牌同时是
+     * 代次校验——令牌已被移除/替换说明会话已被清/删/新一轮接管，结算的流式
+     * 状态写入必须跳过，不能落到新一轮头上。
+     */
+    private val settlementTokens = ConcurrentHashMap<String, Any>()
+
     /** 插话投递串行锁（按会话）：先落库后入队时保住多条插话的先后序。 */
     private val interjectionDeliveryLocks = ConcurrentHashMap<String, Mutex>()
     private val rewindingSessions = MutableStateFlow<Set<String>>(emptySet())
@@ -236,7 +247,7 @@ class AgentRunManager @Inject constructor(
     // 准入和登记共用 sessionJobs 锁，回滚持有占用直到旧任务退出并提交截断。
     private fun isSessionBusy(sessionId: String): Boolean =
         sessionJobs[sessionId]?.isCompleted == false || sessionId in _runningCommandSessions.value ||
-            sessionId in rewindingSessions.value
+            sessionId in rewindingSessions.value || settlementTokens.containsKey(sessionId)
 
     private fun trackLocalJob(sessionId: String, job: Job) {
         localJobs.getOrPut(sessionId) { mutableSetOf() }.add(job)
@@ -320,21 +331,26 @@ class AgentRunManager @Inject constructor(
         return Job().apply { complete() }
     }
 
-    /** 进程启动时拉起订阅；重复调用幂等。 */
+    /** 进程启动时拉起订阅；重复调用幂等。各收集器走重启环，单个异常退出不静默冻结。 */
     fun start() {
         if (started) return
         started = true
-        agentChatRequestBus.attach(chatRequestConsumerId)
         scope.launch {
             try {
-                while (true) {
-                    val request = agentChatRequestBus.receive()
-                    try {
-                        handleAgentChatRequest(request)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        FileLogger.w(TAG, "处理插件会话请求失败: $request", e)
+                // 重启不 detach：detach 会 drain 已排队的插件请求，重启窗口内
+                // submit 也会因无消费者被拒；attach 幂等，队列原样保留续收。
+                // 只有本协程真被取消（进程级 scope 实际不取消）才 detach。
+                runCollectorLoop("插件会话请求") {
+                    agentChatRequestBus.attach(chatRequestConsumerId)
+                    while (true) {
+                        val request = agentChatRequestBus.receive()
+                        try {
+                            handleAgentChatRequest(request)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            FileLogger.w(TAG, "处理插件会话请求失败: $request", e)
+                        }
                     }
                 }
             } finally {
@@ -343,13 +359,15 @@ class AgentRunManager @Inject constructor(
         }
 
         scope.launch {
-            terminalSessionProvider.tabFinishedEvents.collect { event ->
-                try {
-                    handleBackgroundCommandFinished(event)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    FileLogger.w(TAG, "处理终端完成事件失败", e)
+            runCollectorLoop("终端完成事件") {
+                terminalSessionProvider.tabFinishedEvents.collect { event ->
+                    try {
+                        handleBackgroundCommandFinished(event)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        FileLogger.w(TAG, "处理终端完成事件失败", e)
+                    }
                 }
             }
         }
@@ -367,6 +385,7 @@ class AgentRunManager @Inject constructor(
         )
 
         scope.launch {
+          runCollectorLoop("子代理事件") {
             subAgentEventBus.events.collect { event ->
                 // 单个事件处理失败（DB/流程异常）不能终止整个 collector，否则后续所有子代理事件静默失效。
                 try {
@@ -395,6 +414,7 @@ class AgentRunManager @Inject constructor(
                     FileLogger.w(TAG, "处理子代理事件失败: ${event.type}", e)
                 }
             }
+          }
         }
     }
 
@@ -709,9 +729,15 @@ class AgentRunManager @Inject constructor(
      * [includeInterjections] 为 false 时跳过插话补发——启动前被拒的补发轮
      * 已把插话 restore 回队列，其完成回调若再补发同一批，上下文仍不可用
      * 就会 claim→restore→再 claim 无界空转（日志刷盘/ANR），须等下一次
-     * 外部触发（新发送/新插话/占用结束）再试。
+     * 外部触发（新发送/新插话/占用结束）再试。[includeNotifications] 为
+     * false 时同理跳过通知补发——通知轮在调度前被取消时通知尚未消费，
+     * 立即补发等于把刚停掉的轮次原样拉起，留待下一次占用结束再补。
      */
-    private fun flushPendingWork(sessionId: String, includeInterjections: Boolean = true): Boolean {
+    private fun flushPendingWork(
+        sessionId: String,
+        includeInterjections: Boolean = true,
+        includeNotifications: Boolean = true
+    ): Boolean {
         fun step(name: String, block: () -> Boolean): Boolean = try {
             block()
         } catch (e: CancellationException) {
@@ -727,7 +753,7 @@ class AgentRunManager @Inject constructor(
             false
         }
         return (includeInterjections && step("interjections") { flushPendingInterjections(sessionId) }) ||
-            step("notifications") { flushPendingNotifications(sessionId) } ||
+            (includeNotifications && step("notifications") { flushPendingNotifications(sessionId) }) ||
             step("compaction") { tryStartPendingCompaction(sessionId) } ||
             step("queue") { processNextInQueue(sessionId) }
     }
@@ -768,7 +794,9 @@ class AgentRunManager @Inject constructor(
     }
 
     private fun startCommand(sessionId: String, job: Job): Boolean = synchronized(sessionJobs) {
-        if (isSessionBusy(sessionId)) {
+        if (isSessionBusy(sessionId) || job.isCancelled) {
+            // 已取消的 LAZY job 登记后 body 永不执行、finally 永不收尾，
+            // 命令占用会永久泄漏；忙/已取消都在登记前拒绝，调用方转待办/入队。
             job.cancel()
             return@synchronized false
         }
@@ -778,6 +806,20 @@ class AgentRunManager @Inject constructor(
         commandJobs[sessionId] = job
         trackLocalJob(sessionId, job)
         stoppedAtMs.remove(sessionId)
+        // LAZY job 在首次调度前被取消（停止/停全部/删会话/回滚）时 body
+        // 根本不执行，体内 finally 的 finishCommand 永不触发，命令占用与
+        // 队列接续就此泄漏。完成回调兜底收尾：body 正常跑过时 owner 已被
+        // finishCommand 按身份移除，这里二次调用直接返回，不重复接续。
+        // 注册顺序在保活释放之前：兜底接续拉起新一轮先 acquire 再 release，
+        // 保活计数不归零。
+        job.invokeOnCompletion { cause ->
+            finishCommand(
+                sessionId,
+                cancelled = cause is CancellationException,
+                followUp = null,
+                owner = job
+            )
+        }
         // 命令/压缩同样保活：登记时同步 acquire，job 结束配对 release。
         runKeepalive.acquire()
         job.invokeOnCompletion {
@@ -798,6 +840,9 @@ class AgentRunManager @Inject constructor(
             synchronized(sessionJobs) {
                 if (owner != null && !commandJobs.remove(sessionId, owner)) return
                 _runningCommandSessions.update { it - sessionId }
+                // 停止认领命令 job 时登记的「取消中」在此清除（含回滚提前返回
+                // 路径），否则会话永久误报正在停止。
+                _cancellingSessions.update { it - sessionId }
                 stream.setCommandRunning(sessionId, false)
                 if (sessionId in rewindingSessions.value) return
                 if (!cancelled && followUp != null) {
@@ -850,6 +895,7 @@ class AgentRunManager @Inject constructor(
             synchronized(sessionJobs) {
                 sessionJobs.remove(sessionId)
                 commandJobs.remove(sessionId)
+                settlementTokens.remove(sessionId)
                 _runningCommandSessions.update { it - sessionId }
                 stream.resetForRewind(sessionId)
                 _rewindContextUsages.update { it - sessionId }
@@ -911,6 +957,17 @@ class AgentRunManager @Inject constructor(
                     }
                 }
             }
+        }.also { job ->
+            // 调度前被取消时 body/finally 永不执行，Calculating 登记会永久
+            // 泄漏（界面一直显示计算中）；完成回调按身份兜底清理，Ready
+            // 已替换登记时身份不符、不误删。
+            job.invokeOnCompletion {
+                synchronized(sessionJobs) {
+                    if (_rewindContextUsages.value[sessionId] === calculating) {
+                        _rewindContextUsages.update { it - sessionId }
+                    }
+                }
+            }
         }
     }
 
@@ -956,15 +1013,11 @@ class AgentRunManager @Inject constructor(
     /** 取消当前会话正在进行的上下文压缩（手动命令直接取消任务；自动压缩则停止本轮，原历史不受影响）。 */
     fun cancelCompaction(sessionId: String) {
         pendingCompactionSessions.remove(sessionId)
-        val command = commandJobs[sessionId]
-        if (command != null && command.isActive) {
-            // 与点停止一致：命令占用期间插入的插话随取消丢弃，
-            // 不留到下一次命令/运行收尾被补发复活。
-            interjectionQueue.discardUpToNow(sessionId)
-            command.cancel()
-            return
-        }
-        if (sessionJobs[sessionId]?.isActive == true) {
+        // 命令 job 与主运行统一走停止认领：停止时刻、插话水位、取消中登记
+        // 与状态重置口径一致，不再单独裸 cancel 命令 job。
+        if (commandJobs[sessionId]?.isActive == true ||
+            sessionJobs[sessionId]?.isActive == true
+        ) {
             stopAgentSession(sessionId)
         }
     }
@@ -1143,26 +1196,84 @@ class AgentRunManager @Inject constructor(
         // 最后才复查身份：job 恰好自然结束且队列已登记新一轮时，副作用会落到
         // 新一轮头上；并发双停（UI + 插件 Stop/子代理事件/取消压缩）还会重复
         // 结算、重复落「已停止」授权行。认领失败直接返回，副作用一律不做。
-        val claimed: Pair<Job, Boolean> = synchronized(sessionJobs) {
+        // 主运行与命令 job（斜杠命令/手动压缩）都可被停止认领：此前只认
+        // sessionJobs，命令占用期间点停止直接返回、命令照常跑完；已完成的
+        // 主 job 登记残留还会挡住后面的命令认领。两者异常并存时一并取消。
+        data class StopClaim(
+            val jobs: List<Job>,
+            val sessionJob: Job?,
+            val isExternal: Boolean,
+            val settlementToken: Any?,
+            val settlementKeepaliveHeld: Boolean
+        )
+        val claimed: StopClaim = synchronized(sessionJobs) {
             if (sessionId in rewindingSessions.value) return
             if (sessionId in _cancellingSessions.value) return
-            val job = sessionJobs[sessionId]
-                ?: sessionJobs[externalRunKey(sessionId)] ?: return
-            if (!job.isActive) return
-            val isExternal = sessionId in externalSessionIds ||
-                externalRunKey(sessionId) in externalSessionIds
+            val sessionJob = listOfNotNull(
+                sessionJobs[sessionId],
+                sessionJobs[externalRunKey(sessionId)]
+            ).firstOrNull { it.isActive }
+            val commandJob = commandJobs[sessionId]?.takeIf { it.isActive }
+            if (sessionJob == null && commandJob == null) return
+            val isExternal = sessionJob != null &&
+                (sessionId in externalSessionIds ||
+                    externalRunKey(sessionId) in externalSessionIds)
             stoppedAtMs[sessionId] = System.currentTimeMillis()
             // 停止前插入的插话就地丢弃并推进水位：取消收尾只补发停止后新发的，
             // 残留也不会被之后的命令/失败收尾或下一轮 peek 复活。
             interjectionQueue.discardUpToNow(sessionId)
+            if (commandJob != null) {
+                // 被停掉的命令/压缩不能在收尾接续里被待压缩标记原样拉起。
+                pendingCompactionSessions.remove(sessionId)
+            }
             // 先登记「取消中」再取消 job：job 结束回调里会把它清掉，顺序反了会漏掉这段真空期。
             _cancellingSessions.update { it + sessionId }
-            job to isExternal
+            // 结算令牌在认领同锁登记占忙：主 job 退出与结算 job 创建/启动
+            // 之间没有空档，接续不会抢在结算落库前拉起新一轮。结算期间
+            // 同步持有保活，退后台不被冻结；释放与接续在结算收尾配对。
+            val settlementToken = if (sessionJob != null && !isExternal) Any() else null
+            var keepaliveHeld = false
+            if (settlementToken != null) {
+                settlementTokens[sessionId] = settlementToken
+                keepaliveHeld = runCatching { runKeepalive.acquire() }
+                    .onFailure { FileLogger.w(TAG, "停止结算保活登记失败: sid=$sessionId", it) }
+                    .isSuccess
+            }
+            StopClaim(
+                jobs = listOfNotNull(sessionJob, commandJob).distinct(),
+                sessionJob = sessionJob,
+                isExternal = isExternal,
+                settlementToken = settlementToken,
+                settlementKeepaliveHeld = keepaliveHeld
+            )
         }
-        val (job, isExternal) = claimed
+        val job = claimed.sessionJob
+        val isExternal = claimed.isExternal
         var settlement: Job? = null
+        // 结算收尾恰好一次：按身份摘令牌、摘成功才接续（被清/删/新代次
+        // 取代时接续归取代方），保活在接续之后释放（新一轮先 acquire）。
+        // body finally 与完成回调都调用它——调度前取消时 body 永不执行，
+        // 靠完成回调摘令牌防占忙永久泄漏。
+        val settlementFinished = AtomicBoolean(false)
+        val finishSettlement: () -> Unit = {
+            if (settlementFinished.compareAndSet(false, true)) {
+                val token = claimed.settlementToken
+                if (token != null && settlementTokens.remove(sessionId, token)) {
+                    try {
+                        flushPendingWork(sessionId)
+                    } catch (e: Exception) {
+                        // 非协程上下文（finally/完成回调）抛错即未捕获闪退，隔离记日志。
+                        FileLogger.w(TAG, "停止结算接续失败: sid=$sessionId", e)
+                    }
+                }
+                if (claimed.settlementKeepaliveHeld) {
+                    runCatching { runKeepalive.release() }
+                        .onFailure { FileLogger.w(TAG, "停止结算保活释放失败: sid=$sessionId", it) }
+                }
+            }
+        }
         try {
-            if (!isExternal && subAgentEventBus.release(sessionId)) {
+            if (job != null && !isExternal && subAgentEventBus.release(sessionId)) {
                 scope.launch {
                     try {
                         val sub = sessionUseCase.getSessionById(sessionId)
@@ -1183,8 +1294,10 @@ class AgentRunManager @Inject constructor(
                     }
                 }
             }
-            val runningTools = stream.runningTools.value[sessionId]?.values?.toList() ?: emptyList()
-            val pendingPermission = if (isExternal) null else toolPermissionManager.pendingChatForSession(sessionId)
+            val runningTools = if (job == null) emptyList()
+                else stream.runningTools.value[sessionId]?.values?.toList() ?: emptyList()
+            val pendingPermission = if (job == null || isExternal) null
+                else toolPermissionManager.pendingChatForSession(sessionId)
             val stoppedText = context.getString(R.string.agent_stopped_by_user)
             val pendingNotifs = agentNotificationCenter.pendingCount(sessionId)
             FileLogger.d(
@@ -1192,7 +1305,7 @@ class AgentRunManager @Inject constructor(
                 "stopAgent: sid=$sessionId runningTools=${runningTools.size} pendingPerm=${pendingPermission?.id} " +
                     "pendingNotifs=$pendingNotifs state=${stream.stateOf(sessionId)}"
             )
-            val stoppedAssistant = stream.settlePartialAssistant(
+            val stoppedAssistant = if (job == null) null else stream.settlePartialAssistant(
                 sessionId = sessionId,
                 stoppedText = stoppedText,
                 stoppedAt = System.currentTimeMillis(),
@@ -1203,42 +1316,60 @@ class AgentRunManager @Inject constructor(
                     stream.emitReasoningDuration(stoppedAssistant.messageId, duration)
                 }
             }
-            settlement = if (isExternal) null else scope.launch(start = CoroutineStart.LAZY) {
+            settlement = if (claimed.settlementToken == null) null else scope.launch(start = CoroutineStart.LAZY) {
+              // 代次校验：令牌仍是本代次、且会话登记仍是被停的 job（或已
+              // 退出未被新一轮占用）才落库/写流式状态。令牌被清/删/新代次
+              // 取代后迟到结算一律跳过，不把已停止行写回已删会话、也不
+              // 把 compacting/retry 等状态写到新一轮头上。
+              fun settlementCurrent(): Boolean =
+                settlementTokens[sessionId] === claimed.settlementToken &&
+                    (sessionJobs[sessionId] == null || sessionJobs[sessionId] === job)
               try {
-                if (runningTools.isNotEmpty()) {
-                    runningTools.forEach { running ->
-                        stoppedRunPersistence.persistInterruptedTool(
-                            sessionId = sessionId,
-                            running = running,
-                            stoppedText = stoppedText,
-                            toolArgs = stream.toolArgsFor(running.messageId)
-                        )
-                        stream.forgetToolArgs(running.messageId)
+                if (settlementCurrent()) {
+                    if (runningTools.isNotEmpty()) {
+                        runningTools.forEach { running ->
+                            if (!settlementCurrent()) return@forEach
+                            stoppedRunPersistence.persistInterruptedTool(
+                                sessionId = sessionId,
+                                running = running,
+                                stoppedText = stoppedText,
+                                toolArgs = stream.toolArgsFor(running.messageId)
+                            )
+                            if (settlementCurrent()) stream.forgetToolArgs(running.messageId)
+                        }
+                    } else if (stoppedAssistant != null) {
+                        stoppedRunPersistence.persistStoppedAssistant(sessionId, stoppedAssistant)
+                        if (settlementCurrent()) {
+                            stream.markAssistantPersisted(
+                                sessionId, stoppedAssistant.messageId, stoppedAssistant.content, stoppedAssistant.reasoning
+                            )
+                        }
                     }
-                } else if (stoppedAssistant != null) {
-                    stoppedRunPersistence.persistStoppedAssistant(sessionId, stoppedAssistant)
-                    stream.markAssistantPersisted(
-                        sessionId, stoppedAssistant.messageId, stoppedAssistant.content, stoppedAssistant.reasoning
-                    )
+                    if (pendingPermission != null && settlementCurrent()) {
+                        stoppedRunPersistence.persistInterruptedPermission(sessionId, pendingPermission, stoppedText)
+                    }
+                    if (settlementCurrent()) {
+                        stream.setCompacting(sessionId, false)
+                        stream.setRetryState(sessionId, null)
+                    }
                 }
-                if (pendingPermission != null) {
-                    stoppedRunPersistence.persistInterruptedPermission(sessionId, pendingPermission, stoppedText)
-                }
-                stream.setCompacting(sessionId, false)
-                stream.setRetryState(sessionId, null)
               } catch (e: CancellationException) {
                 throw e
               } catch (e: Exception) {
                 // 停止结算落库失败只记日志，不能逃逸 launch 闪退；
-                // 队列接续放 finally，结算失败不让排队请求滞留。
+                // 接续放 finally，结算失败不让插话/通知/待压缩/队列滞留。
                 FileLogger.w(TAG, "停止结算失败: sid=$sessionId", e)
               } finally {
-                runCatching { processNextInQueue(sessionId) }
-                    .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "停止结算接续队列失败: sid=$sessionId", it) }
+                finishSettlement()
               }
             }
             if (settlement != null) {
-                synchronized(sessionJobs) { trackLocalJob(sessionId, settlement) }
+                synchronized(sessionJobs) {
+                    trackLocalJob(sessionId, settlement)
+                    // 调度前取消时 body/finally 永不执行，完成回调摘令牌
+                    // 并接续，防结算占忙永久泄漏、队列静默滞留。
+                    settlement.invokeOnCompletion { finishSettlement() }
+                }
             }
         } catch (e: Exception) {
             // 本函数在点击主线程同步执行：认领后的任一副作用抛错都不能闪退，
@@ -1249,13 +1380,25 @@ class AgentRunManager @Inject constructor(
         } finally {
             // 锁外取消与状态重置：持 sessionJobs 锁做 cancel + 一串 StateFlow
             // 更新会与 job 完成回调抢锁，放大点击线程阻塞（ANR）。
-            runCatching { job.cancel() }
-                .onFailure { FileLogger.w(TAG, "停止取消 job 失败: sid=$sessionId", it) }
+            claimed.jobs.forEach { claimedJob ->
+                runCatching { claimedJob.cancel() }
+                    .onFailure { FileLogger.w(TAG, "停止取消 job 失败: sid=$sessionId", it) }
+            }
             runCatching {
                 stream.setState(sessionId, AgentUIState.Idle)
                 stream.resetStoppedTurn(sessionId)
             }.onFailure { FileLogger.w(TAG, "停止状态重置失败: sid=$sessionId", it) }
-            runCatching { settlement?.start() }
+            val settlementJob = settlement
+            if (settlementJob == null) {
+                // 结算未创建（外部/命令/副作用失败）：摘令牌并接续，
+                // 主 job 仍在取消中时接续因忙返回、由其完成回调再接续。
+                finishSettlement()
+            } else if (!runCatching { settlementJob.start() }.getOrDefault(false) &&
+                settlementJob.isCompleted
+            ) {
+                // 启动前已被取消/完成且完成回调可能未登记：就地收尾摘令牌。
+                finishSettlement()
+            }
         }
     }
 
@@ -1269,14 +1412,21 @@ class AgentRunManager @Inject constructor(
     }
 
     suspend fun stopAllAgentsAndJoin() {
-        val jobs = (sessionJobs.values + commandJobs.values).distinct()
+        // 本地 job（停止结算/插话投递）一并等待：只等主/命令 job 时结算
+        // 可能在返回后才落库，与紧随的后端切换/新一轮并发。
+        fun snapshotJobs(): List<Job> = synchronized(sessionJobs) {
+            (sessionJobs.values + commandJobs.values +
+                localJobs.values.flatten()).distinct()
+        }
+        val jobs = snapshotJobs()
         runCatching { stopAllAgents() }
         // 有界等待：已完成泄漏登记 join 立即返回，无超时 while 会无限忙转冻死。
         withTimeoutOrNull(15_000L) {
             jobs.forEach { it.join() }
             while (true) {
-                val pending = (sessionJobs.values + commandJobs.values).distinct().filter { it.isActive }
-                if (pending.isEmpty()) break
+                val pending = snapshotJobs().filter { it.isActive }
+                // 结算令牌已登记但结算 job 尚未创建的空档也要等，不能提前返回。
+                if (pending.isEmpty() && settlementTokens.isEmpty()) break
                 pending.forEach { it.join() }
                 delay(50L)
             }
@@ -1302,15 +1452,19 @@ class AgentRunManager @Inject constructor(
         // 只取消、不清登记：旧 job 的 finally 还在落库，立刻清登记会让紧随的
         // 新发送误判空闲与旧运行并发落库、互相覆盖状态。登记由各 job 完成
         // 回调/finally 按身份移除；这段真空期新请求照常入队，旧 job 退出时消费。
-        val sessionJobSnapshot = synchronized(sessionJobs) {
-            _cancellingSessions.update { it + sessionJobs.keys }
+        val jobsToCancel = synchronized(sessionJobs) {
+            _cancellingSessions.update { it + sessionJobs.keys + commandJobs.keys }
             // 主动停止全部：取消收尾不发「后台中断」通知。
             intentionalCancelSessions.addAll(sessionJobs.keys)
-            sessionJobs.values.toList() to commandJobs.values.toList()
+            intentionalCancelSessions.addAll(commandJobs.keys)
+            // 本地 job（停止结算/插话投递）一并取消：否则投递在清队列后
+            // 迟到入队并补发，把刚停全部的会话重新拉起；结算取消后由
+            // 完成回调摘令牌，队列已清、接续无事可做。
+            (sessionJobs.values + commandJobs.values +
+                localJobs.values.flatten()).distinct()
         }
         // 逐步隔离：单个 cancel 同步触发完成回调抛错不能中断其余取消与重置。
-        sessionJobSnapshot.first.forEach { job -> runCatching { job.cancel() } }
-        sessionJobSnapshot.second.forEach { job -> runCatching { job.cancel() } }
+        jobsToCancel.forEach { job -> runCatching { job.cancel() } }
         runCatching { stream.resetAll() }
         // 保活引用计数随各 job 完成回调配对释放，不在此强行清零，
         // 免得旧 job 的迟到 release 扣掉停止后新启动运行的保活。
@@ -1386,7 +1540,11 @@ class AgentRunManager @Inject constructor(
             }
             val commandJob = commandJobs[sessionId]
             if (commandJob != null) commandJobs.remove(sessionId, commandJob)
-            listOfNotNull(sessionJob, externalJob, commandJob).distinct()
+            // 结算令牌同步摘除：迟到结算代次校验不通过，不再落库/写状态；
+            // 本地 job（结算/插话投递）一并取消，不在清运行态后迟到写回。
+            settlementTokens.remove(sessionId)
+            (listOfNotNull(sessionJob, externalJob, commandJob) +
+                localJobs[sessionId].orEmpty()).distinct()
         }
         externalSessionIds.remove(sessionId)
         externalSessionIds.remove(externalRunKey(sessionId))
@@ -1505,7 +1663,7 @@ class AgentRunManager @Inject constructor(
         when (request) {
             is AgentChatRequest.Send -> {
                 if (sessionUseCase.getSessionById(request.sessionId) == null) return
-                val mode = runCatching { generalSettingsRepository.runMessageDeliveryMode() }
+                val mode = runCatchingCancellable { generalSettingsRepository.runMessageDeliveryMode() }
                     .getOrDefault(com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode.QUEUE)
                 if (mode == com.hulicode.feature.settings.domain.model.RunMessageDeliveryMode.INTERJECT &&
                     !request.text.trimStart().startsWith("/")
@@ -1572,15 +1730,20 @@ class AgentRunManager @Inject constructor(
         // restore 回队列，完成回调不得再补发同一批（上下文仍不可用会
         // claim→restore 无界空转），只接续通知/压缩/队列。
         val rejectedBeforeStart = AtomicBoolean(false)
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-        val ownerJob = coroutineContext[Job]
-        var rejectedNotified = false
+        // body 是否真正开始执行：LAZY job 调度前被取消时 body 永不执行，
+        // 体内 notifyRejectedBeforeStart 永不触发，已 claim 的插话会随
+        // 取消被吞、未消费的通知还会被完成回调立即补发拉起。标记与
+        // 通知函数放 body 外，完成回调据此兜底回收。
+        val bodyStarted = AtomicBoolean(false)
+        val rejectedNotified = AtomicBoolean(false)
         fun notifyRejectedBeforeStart() {
             rejectedBeforeStart.set(true)
-            if (rejectedNotified) return
-            rejectedNotified = true
+            if (!rejectedNotified.compareAndSet(false, true)) return
             onRejectedBeforeStart?.invoke()
         }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+        bodyStarted.set(true)
+        val ownerJob = coroutineContext[Job]
         val runContext = try {
             runContextResolver.resolve(sessionId)
         } catch (e: CancellationException) {
@@ -1738,7 +1901,7 @@ class AgentRunManager @Inject constructor(
             val goalCompleted = !goalActiveAtTurn ||
                 sessionUseCase.getSessionById(sessionId)?.goalStatus == GoalStatus.COMPLETED
             if (!isSubSession && goalCompleted && !collector.failed) {
-                runCatching { todoRepository.completeRemaining(sessionId, System.currentTimeMillis()) }
+                runCatchingCancellable { todoRepository.completeRemaining(sessionId, System.currentTimeMillis()) }
             }
 
             sessionUseCase.touch(sessionId, messagePersistenceUseCase.nextTimestamp())
@@ -1758,6 +1921,8 @@ class AgentRunManager @Inject constructor(
             }
             if (goalActiveAtTurn) {
                 withContext(NonCancellable) {
+                    // NonCancellable 清理块内刻意吞取消：目标状态必须落下，
+                    // 不能被 DB 调用抛出的 CancellationException 打断收尾。
                     runCatching { sessionUseCase.updateGoalStatus(sessionId, GoalStatus.PAUSED) }
                 }
             }
@@ -1777,7 +1942,7 @@ class AgentRunManager @Inject constructor(
             stream.setState(sessionId, AgentUIState.Error(e.toUserMessage(context)))
             stream.unmarkCompleted(sessionId)
             if (isSubSession) {
-                runCatching {
+                runCatchingCancellable {
                     notifyParentSubAgent(sessionId, SubAgentEventType.FAILED, e.toUserMessage(context))
                 }
             }
@@ -1837,10 +2002,10 @@ class AgentRunManager @Inject constructor(
                             .onFailure { if (it is CancellationException) throw it; FileLogger.w(TAG, "收尾补发通知失败: sid=$sessionId", it) }
                     }
                     if (turnSucceeded) {
-                        runCatching { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
+                        runCatchingCancellable { goalCoordinator.maybeQueueGoalContinuation(sessionId, isGoalTurn, collector.turnHadActivity) }
                     } else if (goalActiveAtTurn && runStatus != "cancelled") {
                         // 目标 Pro 模式：轮次失败不结束目标，退避后保留上下文自动重试（Pro 关时内部直接返回）。
-                        runCatching {
+                        runCatchingCancellable {
                             goalCoordinator.maybeQueueGoalProRetry(
                                 sessionId,
                                 collector.failureText ?: runError,
@@ -1899,10 +2064,24 @@ class AgentRunManager @Inject constructor(
                     // 登记新 job 时 removed=false，不重复）。启动前被拒的补发轮
                     // 已 restore 插话，此处跳过插话项防无界重补发回路。
                     if (removed) {
-                        flushPendingWork(
-                            sessionId,
-                            includeInterjections = !rejectedBeforeStart.get()
-                        )
+                        if (!bodyStarted.get()) {
+                            // 调度前取消：回收已 claim 的插话（停止/回滚场景
+                            // restore 被水位过滤），且不补发插话/通知——
+                            // 通知尚未消费，立即补发等于拉起刚停掉的轮次；
+                            // 待压缩/队列照常接续不滞留。
+                            runCatching { notifyRejectedBeforeStart() }
+                                .onFailure { FileLogger.w(TAG, "调度前取消回收插话失败: sid=$sessionId", it) }
+                            flushPendingWork(
+                                sessionId,
+                                includeInterjections = false,
+                                includeNotifications = false
+                            )
+                        } else {
+                            flushPendingWork(
+                                sessionId,
+                                includeInterjections = !rejectedBeforeStart.get()
+                            )
+                        }
                     }
                 } catch (e: CancellationException) {
                     // 完成回调不在协程里、无可取消的当前 job，重抛只会
@@ -1950,6 +2129,11 @@ class AgentRunManager @Inject constructor(
         val runToken = Any()
         val runContext = runContextResolver.resolveExternal(workspacePath, workspaceId, backendId)
             ?: return rejectRun(externalSessionId)
+        // 调度前取消时 body/finally 永不执行：登记清理与 onFinished 必须
+        // 由完成回调兜底，且 onFinished 全程恰好一次（调用方靠它清
+        // thinking 并续接订阅，漏调即外部会话静默冻结）。
+        val bodyStarted = AtomicBoolean(false)
+        val onFinishedCalled = AtomicBoolean(false)
         val job: Job = synchronized(sessionJobs) {
             sessionJobs[runKey]?.takeIf { !it.isCompleted }?.let { return it }
             externalSessionIds.add(runKey)
@@ -1960,6 +2144,7 @@ class AgentRunManager @Inject constructor(
                 context = BackendExecutionContext.bind(runContext.backend, runContext.workspace),
                 start = CoroutineStart.LAZY
             ) {
+                bodyStarted.set(true)
                 var turnSucceeded = false
                 var runStatus = "success"
                 var runError: String? = null
@@ -2047,11 +2232,15 @@ class AgentRunManager @Inject constructor(
                     ) {
                         stream.setState(externalSessionId, AgentUIState.Idle)
                     }
-                    withContext(NonCancellable) {
-                        runCatching { onFinished(turnSucceeded) }
-                            .onFailure {
-                                FileLogger.w(TAG, "launchExternalTurn onFinished 回调失败: sid=$externalSessionId", it)
-                            }
+                    if (onFinishedCalled.compareAndSet(false, true)) {
+                        withContext(NonCancellable) {
+                            // NonCancellable finally 内刻意吞取消：回调抛
+                            // CancellationException 不能替换本轮终态。
+                            runCatching { onFinished(turnSucceeded) }
+                                .onFailure {
+                                    FileLogger.w(TAG, "launchExternalTurn onFinished 回调失败: sid=$externalSessionId", it)
+                                }
+                        }
                     }
                 }
             }.also { created ->
@@ -2063,6 +2252,34 @@ class AgentRunManager @Inject constructor(
                     try {
                         _cancellingSessions.update { it - externalSessionId - runKey }
                         stream.finishRun(externalSessionId, runToken)
+                        if (!bodyStarted.get()) {
+                            // 调度前取消：body finally 的注销永不执行，按
+                            // 身份摘登记（新一轮已登记时不误删其外部标记），
+                            // 状态从登记时的 Streaming 归 Idle，并补调
+                            // onFinished(false) 让调用方清 thinking/续订阅。
+                            val removedOwn = sessionJobs.remove(runKey, created)
+                            if (removedOwn) {
+                                externalSessionIds.remove(runKey)
+                                val state = stream.stateOf(externalSessionId)
+                                if (state is AgentUIState.Loading ||
+                                    state is AgentUIState.Streaming
+                                ) {
+                                    stream.setState(externalSessionId, AgentUIState.Idle)
+                                    stream.unmarkCompleted(externalSessionId)
+                                }
+                            }
+                            if (onFinishedCalled.compareAndSet(false, true)) {
+                                scope.launch {
+                                    try {
+                                        onFinished(false)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        FileLogger.w(TAG, "launchExternalTurn onFinished 回调失败: sid=$externalSessionId", e)
+                                    }
+                                }
+                            }
+                        }
                     } catch (e: Exception) {
                         FileLogger.w(TAG, "外部运行完成回调失败: sid=$externalSessionId", e)
                     } finally {

@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import javax.inject.Inject
@@ -49,6 +50,7 @@ class PluginWorkflowEventBus @Inject constructor() {
         if (pluginId.isBlank() || turnId.isBlank()) return
         listeners[Key(pluginId, turnId)]?.forEach { listener ->
             runCatching { listener(event) }
+                .onFailure { FileLogger.w("PluginWorkflowEventBus", "工作流事件监听者失败: $pluginId/$turnId", it) }
         }
     }
 

@@ -13,6 +13,7 @@ import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.RepoDataFetcher
 import com.hulicode.core.net.applyGitHubMirror
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.net.isValidGitHubMirror
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.TimeUnit
@@ -253,7 +254,7 @@ class GitHubMirrorSettingsRepository @Inject constructor(
             }
             return
         }
-        val legacyPlugin = runCatching {
+        val legacyPlugin = runCatchingNonFatal {
             context.legacyPluginStoreDataStore.data.first()[KEY_LEGACY_PLUGIN]
         }.getOrNull()?.trim().orEmpty()
         val legacyUpdate = context

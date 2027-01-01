@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.FileLogger
 
 import com.hulicode.feature.execution.domain.BackendExecutionContext
 import com.hulicode.feature.agent.domain.session.ChatObservationEvents
@@ -50,11 +51,14 @@ class PluginObservationEvents internal constructor(private val currentWorkspaceR
             val workspace = binding.workspace ?: return null
             return workspace.ref.takeIf { it.backendInstanceId == binding.instanceId }
         }
-        return currentWorkspaceRef()
+        return runCatching { currentWorkspaceRef() }
+            .onFailure { FileLogger.w("PluginObservationEvents", "读取当前工作区引用失败", it) }
+            .getOrNull()
     }
 
     internal fun publishPage(name: String, payload: JsonObject, workspaceRef: WorkspaceRef? = null) {
-        pageEvents.tryEmit(PageEvent(name, payload, workspaceRef))
+        runCatching { pageEvents.tryEmit(PageEvent(name, payload, workspaceRef)) }
+            .onFailure { FileLogger.w("PluginObservationEvents", "发布插件页面观察事件失败: $name", it) }
     }
 
     override fun sessionCreated(sessionId: String, source: String, workspaceRef: WorkspaceRef?) =
@@ -108,16 +112,22 @@ class PluginObservationEvents internal constructor(private val currentWorkspaceR
         scope.launch {
             delay(MESSAGE_BATCH_MS)
             val sessions = synchronized(dirtySessions) { dirtySessions.toList().also { dirtySessions.clear() } }
-            sessions.forEach { (id, ref) -> emit(PluginHookEvents.CHAT_MESSAGES_CHANGED, id, ref) {} }
+            sessions.forEach { (id, ref) ->
+                runCatching { emit(PluginHookEvents.CHAT_MESSAGES_CHANGED, id, ref) {} }
+                    .onFailure { FileLogger.w("PluginObservationEvents", "发布消息变更观察事件失败: $id", it) }
+            }
         }
     }
 
     private fun emit(name: String, sessionId: String, workspaceRef: WorkspaceRef?, fields: JsonObjectBuilder.() -> Unit) {
         if (workspaceRef == null) return
-        events.tryEmit(Event(name, sessionId, workspaceRef, buildJsonObject {
-            put("sessionId", sessionId)
-            fields()
-        }))
+        // 观察事件是旁路：构建/投递抛 Error 只记录，绝不打断聊天主流程调用方。
+        runCatching {
+            events.tryEmit(Event(name, sessionId, workspaceRef, buildJsonObject {
+                put("sessionId", sessionId)
+                fields()
+            }))
+        }.onFailure { FileLogger.w("PluginObservationEvents", "发布观察事件失败: $name/$sessionId", it) }
     }
 
     private companion object {

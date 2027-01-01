@@ -53,32 +53,47 @@ class PluginDevProjectsCoordinator @Inject constructor(
     private var devWatcherJob: Job? = null
     private val devLastLoaded = mutableMapOf<String, Long>()
 
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "开发插件任务失败: $label", e)
+        }
+    }
+
     /** 启动开发开关的收集：开启时扫描项目并监听目录，关闭时停止监听并清空列表。 */
     fun observe(scope: CoroutineScope) {
         scope.launch {
             devSettingsRepository.enabled.collect { enabled ->
-                _devMode.value = enabled
-                if (enabled) {
-                    refreshDevProjects(scope)
-                    startDevWatcher(scope)
-                } else {
-                    devWatcherJob?.cancel()
-                    devWatcherJob = null
-                    _devProjects.value = emptyList()
+                guarded("observe") {
+                    _devMode.value = enabled
+                    if (enabled) {
+                        refreshDevProjects(scope)
+                        startDevWatcher(scope)
+                    } else {
+                        runCatching { devWatcherJob?.cancel() }
+                            .onFailure { FileLogger.w(TAG, "停止开发插件监听失败", it) }
+                        devWatcherJob = null
+                        _devProjects.value = emptyList()
+                    }
                 }
             }
         }
     }
 
     fun setDevMode(enabled: Boolean, scope: CoroutineScope) {
-        scope.launch(Dispatchers.IO) { devSettingsRepository.setEnabled(enabled) }
+        scope.launch(Dispatchers.IO) {
+            guarded("setDevMode") { devSettingsRepository.setEnabled(enabled) }
+        }
     }
 
     fun refreshDevProjects(scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             _devRefreshing.value = true
             try {
-                _devProjects.value = scanDevProjects()
+                guarded("refreshDevProjects") { _devProjects.value = scanDevProjects() }
             } finally {
                 _devRefreshing.value = false
             }
@@ -104,10 +119,14 @@ class PluginDevProjectsCoordinator @Inject constructor(
                 val manifestFile = File(dir, "plugin.json")
                 val parsed = runCatching {
                     if (manifestFile.isFile) PluginManifestParser.parse(manifestFile.readText()) else null
-                }.getOrNull()
+                }.onFailure { FileLogger.w(TAG, "解析开发插件清单失败: ${dir.name}", it) }
+                    .getOrNull()
                 val isTheme = (parsed as? ManifestParseResult.Success)?.manifest?.themes?.isNotEmpty() == true
                 val lastModified = if (isTheme) manifestFile.lastModified() else {
-                    dir.walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: 0L
+                    runCatching {
+                        dir.walkTopDown().filter { it.isFile }.maxOfOrNull { it.lastModified() } ?: 0L
+                    }.onFailure { FileLogger.w(TAG, "扫描开发插件目录失败: ${dir.name}", it) }
+                        .getOrDefault(0L)
                 }
                 when (parsed) {
                     is ManifestParseResult.Success -> PluginDevProject(
@@ -155,10 +174,10 @@ class PluginDevProjectsCoordinator @Inject constructor(
                         fallbackPoll = true
                     )
                         .debounce(DEV_RELOAD_DEBOUNCE_MS)
-                        .collect { scanDevChanges() }
+                        .collect { guarded("scanDevChanges") { scanDevChanges() } }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "开发插件监听失败，稍后重试", e)
                     delay(DEV_WATCH_RETRY_MS)
                 }
@@ -171,20 +190,22 @@ class PluginDevProjectsCoordinator @Inject constructor(
         val projects = scanDevProjects()
         _devProjects.value = projects
         projects.forEach { project ->
-            if (project.error != null) return@forEach
-            val baseline = devLastLoaded[project.dirName]
-            val versionChanged = project.installedVersion != null &&
-                project.installedVersion != project.version
-            if (baseline == null && !versionChanged) {
-                if (project.installedVersion != null) devLastLoaded[project.dirName] = project.lastModified
-                return@forEach
-            }
-            if (project.installedVersion != null && project.installedDevelopment &&
-                (versionChanged || project.lastModified > (baseline ?: 0L))
-            ) {
-                if (reloadDevProject(project)) {
-                    devLastLoaded[project.dirName] = project.lastModified
-                    FileLogger.i(TAG, "开发插件已重载: ${project.dirName}")
+            guarded("scanDevProject:${project.dirName}") {
+                if (project.error != null) return@guarded
+                val baseline = devLastLoaded[project.dirName]
+                val versionChanged = project.installedVersion != null &&
+                    project.installedVersion != project.version
+                if (baseline == null && !versionChanged) {
+                    if (project.installedVersion != null) devLastLoaded[project.dirName] = project.lastModified
+                    return@guarded
+                }
+                if (project.installedVersion != null && project.installedDevelopment &&
+                    (versionChanged || project.lastModified > (baseline ?: 0L))
+                ) {
+                    if (reloadDevProject(project)) {
+                        devLastLoaded[project.dirName] = project.lastModified
+                        FileLogger.i(TAG, "开发插件已重载: ${project.dirName}")
+                    }
                 }
             }
         }
@@ -196,15 +217,20 @@ class PluginDevProjectsCoordinator @Inject constructor(
             pluginRuntimeManager.closePlugin(project.pluginId)
             pluginHookDispatcher.dispatchPluginInstalled(project.pluginId, project.installedVersion)
             true
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "自动重载开发插件失败: ${project.dirName}", e)
             false
         }
     }
 
     private fun devDirModified(dirName: String): Long =
-        File(manager.devDir, dirName).walkTopDown().filter { it.isFile }
-            .maxOfOrNull { it.lastModified() } ?: 0L
+        runCatching {
+            File(manager.devDir, dirName).walkTopDown().filter { it.isFile }
+                .maxOfOrNull { it.lastModified() } ?: 0L
+        }.onFailure { FileLogger.w(TAG, "读取开发插件目录修改时间失败: $dirName", it) }
+            .getOrDefault(0L)
 
     private companion object {
         const val TAG = "PluginDevProjectsCoordinator"

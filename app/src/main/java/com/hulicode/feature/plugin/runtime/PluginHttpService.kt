@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.net.AppProxy
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.feature.plugin.domain.PluginHostException
 import com.hulicode.feature.plugin.domain.PluginHostPaths
@@ -10,6 +11,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -127,24 +129,20 @@ class PluginHttpService @Inject constructor(
     private fun execute(request: PluginHttpRequest): JsonElement {
         // SSRF 防护：插件页面/代码经宿主进程发请求，不得打本机/内网服务。
         // pinnedClient 校验公网目标并钉住 DNS 解析结果（防 rebinding），且不跟随重定向。
-        val pinned = try {
-            com.hulicode.core.util.UrlSafety.pinnedClient(plainClient, request.url.toString())
-        } catch (e: IOException) {
-            throw PluginHostException("HTTP_FAILED", e.message ?: "url rejected")
-        }
-        val httpClient = pinned.newBuilder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .callTimeout(request.timeoutSeconds, TimeUnit.SECONDS)
-            .build()
-        val builder = Request.Builder().url(request.url)
-        if (request.headers.isNotEmpty()) {
-            val headers = Headers.Builder()
-            request.headers.forEach { (name, value) -> headers.add(name, value) }
-            builder.headers(headers.build())
-        }
-        builder.method(request.method, requestBody(request))
         return try {
+            val pinned = com.hulicode.core.util.UrlSafety.pinnedClient(plainClient, request.url.toString())
+            val httpClient = pinned.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .callTimeout(request.timeoutSeconds, TimeUnit.SECONDS)
+                .build()
+            val builder = Request.Builder().url(request.url)
+            if (request.headers.isNotEmpty()) {
+                val headers = Headers.Builder()
+                request.headers.forEach { (name, value) -> headers.add(name, value) }
+                builder.headers(headers.build())
+            }
+            builder.method(request.method, requestBody(request))
             httpClient.newCall(builder.build()).execute().use { response ->
                 val headers = response.headers.toMultimap()
                     .mapValues { (_, values) -> values.joinToString(", ") }
@@ -154,7 +152,12 @@ class PluginHttpService @Inject constructor(
                     body = response.peekBody(MAX_RESPONSE_BYTES + 1L).bytes()
                 )
             }
-        } catch (e: IOException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PluginHostException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w("PluginHttpService", "插件 HTTP 请求失败", e)
             throw PluginHostException("HTTP_FAILED", e.message ?: e.javaClass.simpleName)
         }
     }

@@ -67,19 +67,19 @@ class PluginPackageReader(private val limits: Limits = Limits()) {
                 )
             )
         } catch (e: Rejected) {
-            targetDir.deleteRecursively()
+            runCatching { targetDir.deleteRecursively() }
+                .onFailure { FileLogger.w(TAG, "清理插件包暂存目录失败", it) }
             PackageReadResult.Failed(e.error)
-        } catch (e: IOException) {
+        } catch (e: Throwable) {
+            // ZipException 之外，部分设备的 ZipFile 会对畸形包抛出运行时异常甚至 Error；
+            // 不可信包只降级为不可读，不整进程死。
             FileLogger.w(TAG, "读取插件包失败", e)
-            targetDir.deleteRecursively()
-            PackageReadResult.Failed(PluginError(PluginErrorCode.ARCHIVE_UNREADABLE, e.javaClass.simpleName))
-        } catch (e: RuntimeException) {
-            // ZipException 之外，部分设备的 ZipFile 会对畸形包抛出运行时异常
-            FileLogger.w(TAG, "读取插件包失败", e)
-            targetDir.deleteRecursively()
+            runCatching { targetDir.deleteRecursively() }
+                .onFailure { FileLogger.w(TAG, "清理插件包暂存目录失败", it) }
             PackageReadResult.Failed(PluginError(PluginErrorCode.ARCHIVE_UNREADABLE, e.javaClass.simpleName))
         } finally {
-            archive.delete()
+            runCatching { archive.delete() }
+                .onFailure { FileLogger.w(TAG, "删除插件包临时文件失败", it) }
         }
     }
 

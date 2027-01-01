@@ -21,6 +21,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,7 +144,7 @@ class AgentLiveNotificationManager @Inject constructor(
         // 节流由上游（RunNotifier 的 500ms debounce）完成，这里直接渲染。
         // 初始空列表的渲染会清掉上一进程被杀时残留的通知。
         scope.launch {
-            sessions.collect { render() }
+            runCollectorLoop("实时通知渲染") { sessions.collect { render() } }
         }
     }
 

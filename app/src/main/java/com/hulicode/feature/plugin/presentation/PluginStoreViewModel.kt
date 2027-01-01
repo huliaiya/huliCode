@@ -192,32 +192,46 @@ class PluginStoreViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var installJob: Job? = null
 
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件商店任务失败: $label", e)
+        }
+    }
+
     init {
         viewModelScope.launch {
             sourceRepository.sources.collect { sources ->
-                _state.update { it.copy(sources = sources) }
-                val urls = sources.map { it.indexUrl }
-                if (urls != loadedUrls) {
-                    loadedUrls = urls
-                    loadAll(force = false)
+                guarded("sources") {
+                    _state.update { it.copy(sources = sources) }
+                    val urls = sources.map { it.indexUrl }
+                    if (urls != loadedUrls) {
+                        loadedUrls = urls
+                        loadAll(force = false)
+                    }
                 }
             }
         }
         viewModelScope.launch {
             manager.plugins.collect { installed ->
-                val versions = installed.associate { it.id to it.record.version }
-                _state.update { current ->
-                    val updatedItems = current.items.map { item ->
-                        val version = versions[item.plugin.id]
-                        item.copy(
-                            installedVersion = version,
-                            updateAvailable = isNewer(item.plugin.version, version)
+                guarded("installed") {
+                    val versions = installed.associate { it.id to it.record.version }
+                    _state.update { current ->
+                        val updatedItems = current.items.map { item ->
+                            val version = versions[item.plugin.id]
+                            item.copy(
+                                installedVersion = version,
+                                updateAvailable = isNewer(item.plugin.version, version)
+                            )
+                        }
+                        current.copy(
+                            items = updatedItems,
+                            updatesByPluginId = updatesOf(updatedItems)
                         )
                     }
-                    current.copy(
-                        items = updatedItems,
-                        updatesByPluginId = updatesOf(updatedItems)
-                    )
                 }
             }
         }
@@ -244,20 +258,33 @@ class PluginStoreViewModel @Inject constructor(
         if (sources.isEmpty()) return
         _state.update { it.copy(trendingLoading = true) }
         loadJob = viewModelScope.launch {
-            val rankings = fetchStoreRankings(sources, force = false)
-            currentCoroutineContext().ensureActive()
-            rankingsBySource = rankings
-            _state.update {
-                it.copy(
-                    trendingEntries = computeTrendingEntries(it.items, rankings, System.currentTimeMillis()),
-                    trendingLoading = false
-                )
+            try {
+                val rankings = fetchStoreRankings(sources, force = false)
+                currentCoroutineContext().ensureActive()
+                rankingsBySource = rankings
+                _state.update {
+                    it.copy(
+                        trendingEntries = computeTrendingEntries(it.items, rankings, System.currentTimeMillis()),
+                        trendingLoading = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "加载插件商店排行失败", e)
+                _state.update { it.copy(trendingLoading = false) }
             }
         }
     }
 
-    suspend fun readPluginLogoCache(url: String): PluginLogoCacheEntry? =
+    suspend fun readPluginLogoCache(url: String): PluginLogoCacheEntry? = try {
         client.readPluginLogoCache(url)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "读取插件图标缓存失败", e)
+        null
+    }
 
     /**
      * 进入商店详情页时拉取仓库星标、插件下载量与更新日志。
@@ -286,7 +313,8 @@ class PluginStoreViewModel @Inject constructor(
                 client.fetchRepoStats(item.plugin, forceRefresh)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "读取插件仓库信息失败: ${item.plugin.id}", e)
                 null
             }
             _state.update { state ->
@@ -304,27 +332,37 @@ class PluginStoreViewModel @Inject constructor(
         }
     }
 
-    suspend fun refreshPluginLogo(url: String): PluginLogoCacheEntry? =
+    suspend fun refreshPluginLogo(url: String): PluginLogoCacheEntry? = try {
         client.refreshPluginLogo(url)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "刷新插件图标失败", e)
+        null
+    }
 
     /** 按来源顺序先展示磁盘缓存，再拉取网络索引并叠加结果。 */
     private fun loadAll(force: Boolean) {
         val sources = _state.value.sources
         if (sources.isEmpty()) return
-        loadJob?.cancel()
+        runCatching { loadJob?.cancel() }
+            .onFailure { FileLogger.w(TAG, "取消插件商店加载失败", it) }
         _state.update { it.copy(loading = true, refreshing = it.items.isNotEmpty(), trendingLoading = true, error = null) }
         loadJob = viewModelScope.launch {
+            try {
             val previous = _state.value.items.groupBy { it.source.id }
             val cachedItems = mutableListOf<PluginStoreItem>()
             val cachedRankings = mutableMapOf<String, PluginStoreRanking>()
             sources.forEach { source ->
-                val cached = client.readCachedIndex(source)
-                if (cached != null) {
-                    cachedItems += storeItems(source, cached.index.plugins)
-                } else {
-                    cachedItems += previous[source.id].orEmpty()
+                guarded("readCache:${source.id}") {
+                    val cached = client.readCachedIndex(source)
+                    if (cached != null) {
+                        cachedItems += storeItems(source, cached.index.plugins)
+                    } else {
+                        cachedItems += previous[source.id].orEmpty()
+                    }
+                    client.readCachedStoreRanking(source)?.let { cachedRankings[source.id] = it }
                 }
-                client.readCachedStoreRanking(source)?.let { cachedRankings[source.id] = it }
             }
             currentCoroutineContext().ensureActive()
             rankingsBySource = cachedRankings
@@ -343,7 +381,7 @@ class PluginStoreViewModel @Inject constructor(
                     client.fetchIndex(source, forceRefresh = force)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "读取插件索引失败: ${source.id}", e)
                     failureCount++
                     if (firstError == null) {
@@ -363,7 +401,9 @@ class PluginStoreViewModel @Inject constructor(
                 if (!snapshot.stale) {
                     try {
                         sourceRepository.markFetched(source.id, snapshot.fetchedAt)
-                    } catch (e: IOException) {
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
                         FileLogger.w(TAG, "无法保存插件索引刷新时间: ${source.id}", e)
                     }
                 }
@@ -393,6 +433,22 @@ class PluginStoreViewModel @Inject constructor(
                 val trendingEntries = computeTrendingEntries(items, rankings, System.currentTimeMillis())
                 _state.update { it.copy(trendingEntries = trendingEntries, trendingLoading = false) }
             }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "加载插件商店失败", e)
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        refreshing = false,
+                        trendingLoading = false,
+                        error = PluginStoreError(
+                            code = PluginStoreErrorCode.NETWORK,
+                            detail = e.message ?: e.javaClass.simpleName
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -402,7 +458,16 @@ class PluginStoreViewModel @Inject constructor(
     ): Map<String, PluginStoreRanking> = coroutineScope {
         lastRankingProbePeriod = pluginStorePeriodStart(System.currentTimeMillis())
         val requests = sources.associate { source ->
-            source.id to async { client.fetchStoreRanking(source, forceRefresh = force) }
+            source.id to async {
+                try {
+                    client.fetchStoreRanking(source, forceRefresh = force)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.w(TAG, "读取插件商店排行失败: ${source.id}", e)
+                    null
+                }
+            }
         }
         buildMap {
             requests.forEach { (sourceId, request) -> request.await()?.let { put(sourceId, it) } }
@@ -533,7 +598,7 @@ class PluginStoreViewModel @Inject constructor(
                         )
                     )
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "下载插件失败: ${item.plugin.id}", e)
                 _state.update {
                     it.copy(
@@ -558,7 +623,8 @@ class PluginStoreViewModel @Inject constructor(
         val itemKey = _state.value.installingItemKey ?: return
         val job = installJob ?: return
         installJob = null
-        job.cancel()
+        runCatching { job.cancel() }
+            .onFailure { FileLogger.w(TAG, "取消插件下载失败", it) }
         _state.update { current ->
             if (current.installingItemKey == itemKey) {
                 current.copy(installingItemKey = null, downloadProgress = null, error = null)

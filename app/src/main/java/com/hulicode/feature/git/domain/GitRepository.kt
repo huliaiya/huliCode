@@ -2,6 +2,7 @@ package com.hulicode.feature.git.domain
 
 import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.execution.domain.CommandEngine
 import com.hulicode.feature.git.domain.model.GitBranch
@@ -164,7 +165,7 @@ class GitRepository @Inject constructor(
             (executionModeHolder.capabilities().isRemoteEnvironment ||
                 clean == "/tmp" || clean.startsWith("/tmp/") ||
                 clean.startsWith("/root/") || clean.startsWith("/home/"))
-        suspend fun probeDashC(): Boolean = runCatching {
+        suspend fun probeDashC(): Boolean = runCatchingNonFatal {
             engine.runCommandSyncUnbounded(
                 GitCommandGuard.command(
                     listOf("rev-parse", "--is-inside-work-tree", "--git-dir"), dashC = clean

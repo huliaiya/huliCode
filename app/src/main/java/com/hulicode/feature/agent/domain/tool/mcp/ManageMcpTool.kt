@@ -6,6 +6,7 @@ import com.hulicode.core.util.FileLogger
 import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.mcp.McpConfigRepository
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.mcp.McpImportParser
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.mcp.McpPresets
@@ -210,10 +211,13 @@ class ManageMcpTool @Inject constructor(
         // 审批必须展示执行将作用的真实作用域与条目：缺省 scope 时按名称在
         // 全局/项目两边定位（与 execute 同一规则），同名双存明示歧义且执行
         // 将被拒绝，绝不让审批写项目级、执行却改全局条目。
-        val resolved = runCatching {
+        val resolved = runCatchingCancellable {
             val project = mcpConfigRepository.getProjectServers()
             val global = mcpConfigRepository.getGlobalServers()
             Triple(project, global, resolveExistingScope(args, action, project, global))
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            FileLogger.w(TAG, "审批作用域解析失败", it)
         }.getOrNull()
         val extraLines = mutableListOf<String>()
         var actualScopeLabel: String? = null
@@ -762,7 +766,7 @@ class ManageMcpTool @Inject constructor(
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.e(TAG, "manage_mcp 执行失败: ${e.message}", e)
             ToolResult.Error("管理 MCP 失败：${e.message}")
         }

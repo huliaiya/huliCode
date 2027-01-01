@@ -53,7 +53,20 @@ class MatrixChannel(
         running = true
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler())
         pollJob = scope?.launch {
-            if (token.isBlank() && user.isNotBlank() && password.isNotBlank()) login()
+            if (token.isBlank() && user.isNotBlank() && password.isNotBlank()) {
+                try {
+                    login()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    imBoundaryLog("MatrixChannel", "Matrix 登录失败", e)
+                    imIsolateCallback("MatrixChannel", "Matrix 状态回调失败") {
+                        onStatus("error", (e.message ?: "Matrix 登录失败").take(200))
+                    }
+                    running = false
+                    return@launch
+                }
+            }
             if (token.isBlank()) {
                 onStatus("error", "Matrix 登录失败，请检查账号或 homeserver")
                 running = false
@@ -70,7 +83,7 @@ class MatrixChannel(
                             userId = JSONObject(resp.readBoundedText()).optString("user_id")
                         }
                     }
-                }
+                }.imRethrowCancellation("MatrixChannel", "Matrix whoami 失败")
             }
             onStatus("connected", null)
             pollLoop()
@@ -125,9 +138,12 @@ class MatrixChannel(
                     val room = join.optJSONObject(roomName) ?: continue
                     val timeline = room.optJSONArray("timeline") ?: continue
                     for (i in 0 until timeline.length()) {
-                        val event = timeline.optJSONObject(i) ?: continue
-                        if (event.optString("type") != "m.room.message") continue
-                        parseMessage(event, roomName)?.let { onMessage(it) }
+                        // 逐事件隔离：一条坏事件只记录，不拖掉同批其余房间/消息。
+                        runCatching {
+                            val event = timeline.optJSONObject(i) ?: return@runCatching
+                            if (event.optString("type") != "m.room.message") return@runCatching
+                            parseMessage(event, roomName)?.let { onMessage(it) }
+                        }.onFailure { imBoundaryLog("MatrixChannel", "Matrix 单条事件处理失败", it) }
                     }
                 }
                 onStatus("connected", null)
@@ -137,8 +153,11 @@ class MatrixChannel(
                 if (elapsedMs < 1_000L) delay(1_000L - elapsedMs)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                onStatus("error", (e.message ?: "轮询失败").take(200))
+            } catch (e: Throwable) {
+                imBoundaryLog("MatrixChannel", "Matrix 轮询失败，退避重试", e)
+                imIsolateCallback("MatrixChannel", "Matrix 状态回调失败") {
+                    onStatus("error", (e.message ?: "轮询失败").take(200))
+                }
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
             }

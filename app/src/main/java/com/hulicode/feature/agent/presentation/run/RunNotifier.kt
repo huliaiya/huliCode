@@ -11,6 +11,8 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.notification.AgentPushNotifier
 import com.hulicode.feature.agent.domain.preferences.AgentNotificationPreferences
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.tool.ToolPermissionManager
 import com.hulicode.feature.agent.domain.tool.mode.PlanApprovalManager
@@ -122,26 +124,34 @@ class RunNotifier @Inject constructor(
 
     /** 订阅通知开关与待审批会话；由 [AgentRunManager.start] 的幂等入口调用一次。 */
     fun start() {
+        // 长驻收集器统一走重启环：任一处理异常此前直接终止收集协程，
+        // 通知/超级岛静默冻结且 started 幂等挡住重启。
         scope.launch {
-            // 超级岛/实时通知任一开关变化都按当前运行态重渲染：关时 render
-            // 内部隐藏/降级、开时立即恢复。绝不能在关时清空运行列表——
-            // 运行态按状态去重，状态不变不会重推，再开开关岛就恢复不了。
-            combine(
-                agentNotificationPreferences.superIslandEnabled,
-                agentNotificationPreferences.liveNotificationEnabled
-            ) { island, live -> island to live }
-                .collectLatest { agentLiveNotificationManager.refresh() }
-        }
-
-        scope.launch {
-            // 同理：审批开关关只隐藏不清空待审批列表，再开立即恢复。
-            agentNotificationPreferences.approvalNotificationEnabled.collectLatest {
-                agentApprovalNotificationManager.refresh()
+            runCollectorLoop("超级岛开关") {
+                // 超级岛/实时通知任一开关变化都按当前运行态重渲染：关时 render
+                // 内部隐藏/降级、开时立即恢复。绝不能在关时清空运行列表——
+                // 运行态按状态去重，状态不变不会重推，再开开关岛就恢复不了。
+                combine(
+                    agentNotificationPreferences.superIslandEnabled,
+                    agentNotificationPreferences.liveNotificationEnabled
+                ) { island, live -> island to live }
+                    .collectLatest { agentLiveNotificationManager.refresh() }
             }
         }
 
         scope.launch {
+            runCollectorLoop("审批通知开关") {
+                // 同理：审批开关关只隐藏不清空待审批列表，再开立即恢复。
+                agentNotificationPreferences.approvalNotificationEnabled.collectLatest {
+                    agentApprovalNotificationManager.refresh()
+                }
+            }
+        }
+
+        scope.launch {
+            // 已推送 key 放重启环外：收集重启重放当前审批时不重复外推。
             val pushedApprovalKeys = mutableSetOf<String>()
+            runCollectorLoop("待审批聚合") {
             combine(
                 toolPermissionManager.pendingRequests,
                 askUserQuestionManager.pendingQuestion,
@@ -234,7 +244,7 @@ class RunNotifier @Inject constructor(
                 pushedApprovalKeys.addAll(keys)
                 fresh.forEach { item ->
                     scope.launch {
-                        runCatching {
+                        runCatchingCancellable {
                             // 外部推送（webhook/邮件）只带标签不带详情；强确认明示须回 App。
                             agentPushNotifier.notifyApprovalRequired(
                                 item.sessionTitle,
@@ -249,6 +259,7 @@ class RunNotifier @Inject constructor(
                     }
                 }
             }
+            }
         }
     }
 
@@ -262,6 +273,7 @@ class RunNotifier @Inject constructor(
         retryingSessions: Flow<Set<String>>
     ) {
         scope.launch {
+          runCollectorLoop("运行中会话通知") {
             // 先投影去重再采样：流式 token 高频变更 agentStates，此前
             // debounce(500) 在 token 间隔 <500ms 时永远等不到静默期，
             // 超级岛整轮不出现/状态冻结（debounce 饿死）。投影只保留
@@ -336,13 +348,14 @@ class RunNotifier @Inject constructor(
                     agentLiveNotificationManager.update(running)
                     agentFloatingWindowManager.update(running)
                 }
+          }
         }
     }
 
     /** 一轮完成时弹系统完成通知，并发送外部消息推送（跳过子代理会话）。 */
     suspend fun notifyCompletedInBackground(userRequest: String, sessionId: String? = null) {
         val session = sessionId?.let { sid ->
-            runCatching { sessionUseCase.getSessionById(sid) }.getOrNull()
+            runCatchingCancellable { sessionUseCase.getSessionById(sid) }.getOrNull()
         }
         if (session?.parentId != null) return
         val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
@@ -361,7 +374,7 @@ class RunNotifier @Inject constructor(
         }
         if (sessionId != null) {
             scope.launch {
-                runCatching { agentPushNotifier.notifyAgentCompleted(title, userRequest) }
+                runCatchingCancellable { agentPushNotifier.notifyAgentCompleted(title, userRequest) }
                     .onFailure { FileLogger.w(TAG, "发送完成消息推送失败", it) }
             }
         }
@@ -370,7 +383,7 @@ class RunNotifier @Inject constructor(
     /** 一轮异常失败时发送外部消息推送（跳过子代理会话）。 */
     fun notifyRunFailed(sessionId: String, userRequest: String, error: String) {
         scope.launch {
-            val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull()
+            val session = runCatchingCancellable { sessionUseCase.getSessionById(sessionId) }.getOrNull()
             if (session?.parentId != null) return@launch
             val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
                 ?: context.getString(R.string.chat_default_session_title)
@@ -391,7 +404,7 @@ class RunNotifier @Inject constructor(
                     )
                 )
             }
-            runCatching { agentPushNotifier.notifyAgentFailed(title, userRequest, error) }
+            runCatchingCancellable { agentPushNotifier.notifyAgentFailed(title, userRequest, error) }
                 .onFailure { FileLogger.w(TAG, "发送失败消息推送失败", it) }
         }
     }
@@ -403,7 +416,7 @@ class RunNotifier @Inject constructor(
      */
     fun notifyRunInterrupted(sessionId: String, userRequest: String) {
         scope.launch {
-            val session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull()
+            val session = runCatchingCancellable { sessionUseCase.getSessionById(sessionId) }.getOrNull()
             if (session?.parentId != null) return@launch
             val title = session?.title?.ifBlank { context.getString(R.string.chat_default_session_title) }
                 ?: context.getString(R.string.chat_default_session_title)
@@ -419,7 +432,7 @@ class RunNotifier @Inject constructor(
                     body = context.getString(R.string.agent_interrupted_notification_body, title)
                 )
             }
-            runCatching {
+            runCatchingCancellable {
                 agentPushNotifier.notifyAgentFailed(
                     title, userRequest,
                     context.getString(R.string.agent_interrupted_notification_body, title)

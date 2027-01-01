@@ -119,6 +119,17 @@ class PluginWebBridge(
     private val queuedEvents = ArrayDeque<QueuedEvent>()
     private var eventFlushScheduled = false
     private val eventFlush = Runnable { flushEvents() }
+
+    /** 收集器单项隔离：取消重抛，其余 Throwable 记录后继续收集。 */
+    private suspend fun guardedCollect(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件页面桥收集失败: ${page.pluginId}/$label", e)
+        }
+    }
     private val fileSubscriptions = PluginFileSubscriptions(
         scope = scope,
         watch = { path, recursive -> environment.watch(hostPaths, path, recursive) },
@@ -129,6 +140,7 @@ class PluginWebBridge(
     }
     private val runSubscription = scope.launch {
         agentRunStateStore.events.collect { event ->
+            guardedCollect("agentRun") {
             when (event) {
                 is AgentRunEvent.Started -> postEvent("chat.run.started", buildJsonObject {
                     put("sessionId", event.sessionId)
@@ -141,33 +153,44 @@ class PluginWebBridge(
                     put("finishedAt", event.finishedAt)
                 })
             }
+            }
         }
     }
 
     init {
         scope.launch {
-            pluginObservations.pageChanges.collect(::postObservation)
+            pluginObservations.pageChanges.collect { event ->
+                guardedCollect("pageChanges") { postObservation(event) }
+            }
         }
         // 状态发布时立即关闭旧桥，避免快速停用再启用被 StateFlow 合并后恢复旧授权。
         scope.launch(Dispatchers.Unconfined) {
             pluginManager.plugins.collect {
-                if (!isAuthorized()) {
-                    val wasVisible = visible
-                    close()
-                    mainHandler.post {
-                        PluginWebViewCache.invalidateBridge(this@PluginWebBridge)
-                        if (wasVisible) onClosePage()
+                guardedCollect("plugins") {
+                    if (!isAuthorized()) {
+                        val wasVisible = visible
+                        close()
+                        mainHandler.post {
+                            runCatching { PluginWebViewCache.invalidateBridge(this@PluginWebBridge) }
+                                .onFailure { FileLogger.w(TAG, "失效插件页面桥缓存失败: ${page.pluginId}", it) }
+                            if (wasVisible) {
+                                runCatching { onClosePage() }
+                                    .onFailure { FileLogger.w(TAG, "关闭插件页面回调失败: ${page.pluginId}", it) }
+                            }
+                        }
                     }
                 }
             }
         }
         scope.launch {
             environment.changes.collect {
-                val key = environment.contextKey()
-                if (contextKey != key) {
-                    contextKey = key
-                    fileSubscriptions.setActive(visible, restart = true)
-                    postLifecycle("contextChanged")
+                guardedCollect("environment") {
+                    val key = environment.contextKey()
+                    if (contextKey != key) {
+                        contextKey = key
+                        fileSubscriptions.setActive(visible, restart = true)
+                        postLifecycle("contextChanged")
+                    }
                 }
             }
         }
@@ -205,11 +228,12 @@ class PluginWebBridge(
                 throw e
             } catch (e: PluginHostException) {
                 errorReply(e.code, e.message)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "插件页面桥调用失败: ${page.pluginId} $method", e)
                 errorReply("INTERNAL", e.message ?: e.javaClass.simpleName)
             }
-            deliver(id, reply)
+            runCatching { deliver(id, reply) }
+                .onFailure { FileLogger.w(TAG, "插件页面桥回传失败: ${page.pluginId} $method", it) }
         }
     }
 
@@ -218,28 +242,37 @@ class PluginWebBridge(
         if (closed) return
         closed = true
         visible = false
-        synchronized(eventLock) {
-            queuedEvents.clear()
-            eventFlushScheduled = false
-            mainHandler.removeCallbacks(eventFlush)
+        // 每步隔离：一步抛错不能阻止其余清理与 scope 取消。
+        fun step(label: String, block: () -> Unit) {
+            runCatching(block)
+                .onFailure { FileLogger.w(TAG, "关闭插件页面桥步骤失败: ${page.pluginId}/$label", it) }
         }
-        modelService.closeOrigin("page:${page.cacheKey}")
-        fileSubscriptions.close()
-        updateOverlay(false, null)
-        eventSubscription()
-        scope.cancel()
+        step("queue") {
+            synchronized(eventLock) {
+                queuedEvents.clear()
+                eventFlushScheduled = false
+                mainHandler.removeCallbacks(eventFlush)
+            }
+        }
+        step("model") { modelService.closeOrigin("page:${page.cacheKey}") }
+        step("files") { fileSubscriptions.close() }
+        step("overlay") { updateOverlay(false, null) }
+        step("eventSubscription") { eventSubscription() }
+        step("scope") { scope.cancel() }
     }
 
     fun setVisible(value: Boolean, reason: String) {
-        if (closed || (!value && !visible)) return
-        if (visible != value) visibilityGeneration++
-        visible = value
-        val key = environment.contextKey()
-        val changed = contextKey != key
-        contextKey = key
-        fileSubscriptions.setActive(value, restart = changed)
-        if (changed) postLifecycle("contextChanged")
-        postLifecycle(reason)
+        runCatching {
+            if (closed || (!value && !visible)) return
+            if (visible != value) visibilityGeneration++
+            visible = value
+            val key = environment.contextKey()
+            val changed = contextKey != key
+            contextKey = key
+            fileSubscriptions.setActive(value, restart = changed)
+            if (changed) postLifecycle("contextChanged")
+            postLifecycle(reason)
+        }.onFailure { FileLogger.w(TAG, "更新插件页面可见状态失败: ${page.pluginId}", it) }
     }
 
     /**
@@ -311,6 +344,12 @@ class PluginWebBridge(
     }
 
     private fun flushEvents() {
+        // 主线程 Runnable 隔离：刷新抛错不能带死主线程。
+        runCatching { flushEventsInternal() }
+            .onFailure { FileLogger.w(TAG, "刷新插件页面事件失败: ${page.pluginId}", it) }
+    }
+
+    private fun flushEventsInternal() {
         val batch = synchronized(eventLock) {
             val events = ArrayList<QueuedEvent>()
             var chars = 0
@@ -332,9 +371,17 @@ class PluginWebBridge(
         if (batch.isEmpty() || !isAuthorized()) return
         val key = environment.contextKey()
         val script = batch.asSequence()
-            .filter { (it.contextKey == null || it.contextKey == key) && it.canDeliver?.invoke() != false }
+            .filter { event ->
+                (event.contextKey == null || event.contextKey == key) &&
+                    runCatching { event.canDeliver?.invoke() != false }
+                        .onFailure { FileLogger.w(TAG, "插件页面事件投递检查失败: ${page.pluginId}", it) }
+                        .getOrDefault(false)
+            }
             .joinToString(";\n") { it.script }
-        if (script.isNotEmpty()) runCatching { post(script) }
+        if (script.isNotEmpty()) {
+            runCatching { post(script) }
+                .onFailure { FileLogger.w(TAG, "投递插件页面事件失败: ${page.pluginId}", it) }
+        }
     }
 
     /**
@@ -351,7 +398,9 @@ class PluginWebBridge(
         this.onClosePage = onClosePage
         this.post = post
         this.pageContext = pageContext
-        val next = pageContext()
+        val next = runCatching { pageContext() }
+            .onFailure { FileLogger.w(TAG, "读取插件页面上下文失败: ${page.pluginId}", it) }
+            .getOrDefault(PluginEntryContext())
         if (lastPageContext != null && lastPageContext != next) postLifecycle("contextChanged")
         lastPageContext = next
     }
@@ -466,8 +515,13 @@ class PluginWebBridge(
                 method = "ui.invoke",
                 timeoutMs = UI_INVOKE_TIMEOUT_MS
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: PluginProcessException) {
             throw PluginHostException(e.code, e.message)
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "插件页面调用自身进程失败: ${page.pluginId}", e)
+            throw PluginHostException("PLUGIN_RUNTIME_FAILED", e.message ?: e.javaClass.simpleName)
         }
     }
 

@@ -106,7 +106,8 @@ class WecomChannel(
                     markVerified(gen)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    imBoundaryLog("WecomChannel", "企业微信凭据验证失败", e)
                     emitIfCurrent(gen, "error", (e.message ?: "企业微信凭据验证失败").take(200))
                 }
             }
@@ -137,7 +138,7 @@ class WecomChannel(
         synchronized(lock) {
             if (!running || generation != gen) return
         }
-        onStatus(state, detail)
+        imIsolateCallback("WecomChannel", "企业微信状态回调失败") { onStatus(state, detail) }
     }
 
     private fun markVerified(gen: Int) {
@@ -145,7 +146,7 @@ class WecomChannel(
             if (!running || generation != gen || verified) return
             verified = true
         }
-        onStatus("connected", null)
+        imIsolateCallback("WecomChannel", "企业微信状态回调失败") { onStatus("connected", null) }
     }
 
     /** 发送成功回执后验证通过；发送失败把错误刷到状态，不静默。 */
@@ -157,7 +158,8 @@ class WecomChannel(
             result
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            imBoundaryLog("WecomChannel", "企业微信发送失败", e)
             // 发送失败后验证状态失效：下次成功回执重新报已连接。
             synchronized(lock) { if (generation == gen) verified = false }
             emitIfCurrent(gen, "error", (e.message ?: "企业微信发送失败").take(200))

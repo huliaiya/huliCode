@@ -42,8 +42,8 @@ class PluginHttpHookInterceptor @Inject constructor(
         val buffer = Buffer()
         try {
             originalBody.writeTo(buffer)
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "读取请求体失败，跳过 HTTP hook: ${e.javaClass.simpleName}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "读取请求体失败，跳过 HTTP hook", e)
             return chain.proceed(request)
         }
         if (buffer.size > PluginHookTransform.MAX_HTTP_BODY_BYTES) return chain.proceed(request)
@@ -64,38 +64,45 @@ class PluginHttpHookInterceptor @Inject constructor(
                     context = request.tag(AgentHttpRequestContext::class.java)
                 )
             }
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "HTTP hook 执行失败，保持原请求: ${e.javaClass.simpleName}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "HTTP hook 执行失败，保持原请求", e)
             return chain.proceed(request)
         }
         if (result.url == null && result.headers == null && result.body == null) {
             return chain.proceed(request)
         }
 
-        val targetUrl = result.url?.toHttpUrlOrNull()
-            ?.takeIf { it.scheme == "http" || it.scheme == "https" }
-        val builder = request.newBuilder()
-        targetUrl?.let { builder.url(it) }
-        if (result.headers != null || (targetUrl != null && targetUrl != originalUrl)) {
-            val merged = PluginHttpHeaders.merge(
-                originalUrl = originalUrl.toString(),
-                originalHeaders = headers,
-                returnedHeaders = result.headers ?: emptyMap(),
-                finalUrl = (targetUrl ?: originalUrl).toString()
+        // 改写构建失败保持原请求；真正 proceed 的网络错误不重试，避免重复发送。
+        val rewritten = try {
+            val targetUrl = result.url?.toHttpUrlOrNull()
+                ?.takeIf { it.scheme == "http" || it.scheme == "https" }
+            val builder = request.newBuilder()
+            targetUrl?.let { builder.url(it) }
+            if (result.headers != null || (targetUrl != null && targetUrl != originalUrl)) {
+                val merged = PluginHttpHeaders.merge(
+                    originalUrl = originalUrl.toString(),
+                    originalHeaders = headers,
+                    returnedHeaders = result.headers ?: emptyMap(),
+                    finalUrl = (targetUrl ?: originalUrl).toString()
+                )
+                val headersBuilder = Headers.Builder()
+                merged.forEach { (name, value) -> headersBuilder.add(name, value) }
+                builder.headers(headersBuilder.build())
+            }
+            val finalBody = result.body ?: bodyText
+            val contentType = originalBody.contentType() ?: JSON_MEDIA_TYPE
+            builder.method(request.method, finalBody.toRequestBody(contentType))
+            FileLogger.d(
+                TAG,
+                "HTTP hook 已改写请求 host=${originalUrl.host} " +
+                    "url=${targetUrl != null} headers=${result.headers != null} body=${result.body != null}"
             )
-            val headersBuilder = Headers.Builder()
-            merged.forEach { (name, value) -> headersBuilder.add(name, value) }
-            builder.headers(headersBuilder.build())
+            builder.build()
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "HTTP hook 改写请求失败，保持原请求", e)
+            return chain.proceed(request)
         }
-        val finalBody = result.body ?: bodyText
-        val contentType = originalBody.contentType() ?: JSON_MEDIA_TYPE
-        builder.method(request.method, finalBody.toRequestBody(contentType))
-        FileLogger.d(
-            TAG,
-            "HTTP hook 已改写请求 host=${originalUrl.host} " +
-                "url=${targetUrl != null} headers=${result.headers != null} body=${result.body != null}"
-        )
-        return chain.proceed(builder.build())
+        return chain.proceed(rewritten)
     }
 
     private companion object {

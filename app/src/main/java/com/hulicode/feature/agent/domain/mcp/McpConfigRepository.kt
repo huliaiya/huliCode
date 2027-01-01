@@ -121,7 +121,19 @@ class McpConfigRepository @Inject constructor(
         val projectPath = projectFileForPath(workspaceRepository.currentPath()).absolutePath
         val touched = batch.changes.any { it.hostPath == globalPath || it.hostPath == projectPath }
         // 同目录下其它文件的变更（如 skills.json）不触发重连；内容没真变（如 touch）也不触发。
-        if (!touched) null else if (reloadFromDisk()) Unit else null
+        // 单批重读失败只记录并丢弃本批，不能让 externalChanges 流永久死亡。
+        if (!touched) {
+            null
+        } else {
+            try {
+                if (reloadFromDisk()) Unit else null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "外部 MCP 配置变更重读失败，已跳过本批", e)
+                null
+            }
+        }
     }.shareIn(watchScope, SharingStarted.WhileSubscribed(), replay = 0)
 
     /**
@@ -173,10 +185,13 @@ class McpConfigRepository @Inject constructor(
             }
         }
         if (!hasPlainSecret) return raw
-        val encrypted = runCatching { serialize(servers, encryptSecrets = true) }.getOrNull()
-            ?: return raw
+        val encrypted = runCatching { serialize(servers, encryptSecrets = true) }
+            .onFailure { FileLogger.w(TAG, "全局 MCP 存量凭据加密失败，保留原文", it) }
+            .getOrNull() ?: return raw
         val written = withContext(Dispatchers.IO) {
-            runCatching { writeFile(globalFile, encrypted) }.isSuccess
+            runCatching { writeFile(globalFile, encrypted) }
+                .onFailure { FileLogger.w(TAG, "全局 MCP 加密回写失败，保留原文", it) }
+                .isSuccess
         }
         if (written) FileLogger.i(TAG, "全局 MCP env/headers 已加密落盘")
         return if (written) encrypted else raw
@@ -284,7 +299,7 @@ class McpConfigRepository @Inject constructor(
         ensureGlobalLoaded()
         val json = try {
             serialize(servers, encryptSecrets = true)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "全局 MCP 凭据加密失败，已拒绝明文落盘", e)
             return false
         }
@@ -301,7 +316,7 @@ class McpConfigRepository @Inject constructor(
                     true
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "写入全局 MCP 配置失败，原文件保留", e)
                     false
                 }
@@ -328,7 +343,7 @@ class McpConfigRepository @Inject constructor(
                     true
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "写入项目 MCP 配置失败，原文件保留", e)
                     false
                 }

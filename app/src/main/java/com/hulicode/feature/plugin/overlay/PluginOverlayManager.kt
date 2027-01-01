@@ -25,6 +25,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -74,23 +75,47 @@ class PluginOverlayManager @Inject constructor(
     private var screenCaptureBlocked: Boolean =
         ScreenCaptureSettingsRepository.isBlockedSync(context)
 
+    /** 单窗口隔离：一个窗口抛错（含 Error）不影响其余窗口与收集器。 */
+    private fun isolateWindow(label: String, window: PluginOverlayWindow, block: () -> Unit) {
+        runCatching(block)
+            .onFailure { FileLogger.w(TAG, "插件悬浮窗操作失败: ${window.overlayId}/$label", it) }
+    }
+
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件悬浮窗任务失败: $label", e)
+        }
+    }
+
     init {
         scope.launch {
             screenCaptureSettings.blockedFlow.collect { blocked ->
-                screenCaptureBlocked = blocked
-                windows.values.forEach { window -> window.setScreenCaptureBlocked(blocked) }
+                guarded("screenCapture") {
+                    screenCaptureBlocked = blocked
+                    windows.values.forEach { window ->
+                        isolateWindow("screenCapture", window) { window.setScreenCaptureBlocked(blocked) }
+                    }
+                }
             }
         }
         scope.launch {
             appForegroundMonitor.isForeground.collect { foreground ->
-                windows.values.forEach { window ->
-                    window.onAppForegroundChanged(foreground)
-                    window.postMessage(
-                        buildJsonObject {
-                            put("type", "appState")
-                            put("foreground", foreground)
+                guarded("foreground") {
+                    windows.values.forEach { window ->
+                        isolateWindow("foreground", window) {
+                            window.onAppForegroundChanged(foreground)
+                            window.postMessage(
+                                buildJsonObject {
+                                    put("type", "appState")
+                                    put("foreground", foreground)
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
         }
@@ -118,7 +143,8 @@ class PluginOverlayManager @Inject constructor(
 
     fun onServiceStopped() {
         serviceStarted = false
-        closeAllInternal()
+        runCatching { closeAllInternal() }
+            .onFailure { FileLogger.w(TAG, "服务停止关闭插件悬浮窗失败", it) }
     }
 
     /** 由前台上报锁屏状态：熄屏立即隐藏并暂停浮层，亮屏后各窗口按自身策略恢复。 */
@@ -126,7 +152,11 @@ class PluginOverlayManager @Inject constructor(
         if (screenOn == isOn) return
         screenOn = isOn
         scope.launch {
-            windows.values.forEach { window -> window.onScreenStateChanged(isOn) }
+            guarded("screenState") {
+                windows.values.forEach { window ->
+                    isolateWindow("screenState", window) { window.onScreenStateChanged(isOn) }
+                }
+            }
         }
     }
 
@@ -160,7 +190,9 @@ class PluginOverlayManager @Inject constructor(
         val savedPosition = positionRepository.get(pluginId, surface.localId)
         windows[surface.key]?.let { existing ->
             if (existing.visibilityPolicy() != visibilityPolicy) {
-                mainHandler.post { existing.setVisibilityPolicy(visibilityPolicy) }
+                mainHandler.post {
+                    isolateWindow("visibilityPolicy", existing) { existing.setVisibilityPolicy(visibilityPolicy) }
+                }
             }
             return@withLock existing.describe()
         }
@@ -212,8 +244,10 @@ class PluginOverlayManager @Inject constructor(
 
     fun closePlugin(pluginId: String) {
         windows.values.filter { it.pluginId == pluginId }.forEach { window ->
-            if (windows.remove(window.overlayId, window)) {
-                mainHandler.post { detachWindow(window) }
+            isolateWindow("closePlugin", window) {
+                if (windows.remove(window.overlayId, window)) {
+                    mainHandler.post { detachWindow(window) }
+                }
             }
         }
     }
@@ -227,6 +261,7 @@ class PluginOverlayManager @Inject constructor(
 
     fun reloadPlugin(pluginId: String) {
         scope.launch {
+            guarded("reloadPlugin") {
             createMutex.withLock {
                 val plugin = pluginManager.plugins.value.firstOrNull { it.id == pluginId && it.isActive }
                 val granted = plugin != null && permissionRepository.isGranted(plugin) &&
@@ -236,11 +271,12 @@ class PluginOverlayManager @Inject constructor(
                     return@withLock
                 }
                 windows.values.filter { it.pluginId == pluginId }.forEach { window ->
+                    isolateWindow("reload", window) {
                     val surface = plugin.content.overlay?.surfaces?.firstOrNull { it.key == window.overlayId }
                     val previous = window.describe()
                     val (previousWidth, previousHeight) = window.sizeDp()
                     val policy = window.visibilityPolicy()
-                    if (!windows.remove(window.overlayId, window)) return@forEach
+                    if (!windows.remove(window.overlayId, window)) return@isolateWindow
                     detachWindow(window, stopServiceIfEmpty = false)
                     if (surface != null) {
                         runCatching {
@@ -257,17 +293,23 @@ class PluginOverlayManager @Inject constructor(
                             )
                         }.onFailure { FileLogger.w(TAG, "reload overlay failed: ${window.overlayId}", it) }
                     }
+                    }
                 }
                 if (windows.isEmpty() && serviceStarted) {
                     serviceStarted = false
                     runCatching { context.stopService(Intent(context, PluginOverlayService::class.java)) }
+                        .onFailure { FileLogger.w(TAG, "停止插件悬浮窗服务失败", it) }
                 }
+            }
             }
         }
     }
 
     fun closeAll() {
-        mainHandler.post { closeAllInternal() }
+        mainHandler.post {
+            runCatching { closeAllInternal() }
+                .onFailure { FileLogger.w(TAG, "关闭全部插件悬浮窗失败", it) }
+        }
     }
 
     fun postMessage(pluginId: String, overlayId: String, payload: JsonElement): JsonObject =
@@ -314,7 +356,7 @@ class PluginOverlayManager @Inject constructor(
         val dx = (params["dx"] as? JsonPrimitive)?.floatOrNull
         val dy = (params["dy"] as? JsonPrimitive)?.floatOrNull
         if (dx != null || dy != null) {
-            mainHandler.post { window.moveBy(dx ?: 0f, dy ?: 0f) }
+            mainHandler.post { isolateWindow("moveBy", window) { window.moveBy(dx ?: 0f, dy ?: 0f) } }
         }
         val width = (params["width"] as? JsonPrimitive)?.intOrNull
         val height = (params["height"] as? JsonPrimitive)?.intOrNull
@@ -327,16 +369,16 @@ class PluginOverlayManager @Inject constructor(
             ) {
                 throw PluginOverlayException("PARAM_INVALID", "overlay size out of range")
             }
-            mainHandler.post { window.resize(nextWidth, nextHeight) }
+            mainHandler.post { isolateWindow("resize", window) { window.resize(nextWidth, nextHeight) } }
         }
         val visible = (params["visible"] as? JsonPrimitive)?.booleanOrNull
         if (visible != null) {
-            mainHandler.post { window.setVisible(visible) }
+            mainHandler.post { isolateWindow("setVisible", window) { window.setVisible(visible) } }
         }
         val visibilityPolicy = (params["visibilityPolicy"] as? JsonPrimitive)?.contentOrNull
         if (visibilityPolicy != null) {
             val policy = validateVisibilityPolicy(visibilityPolicy)
-            mainHandler.post { window.setVisibilityPolicy(policy) }
+            mainHandler.post { isolateWindow("visibilityPolicy", window) { window.setVisibilityPolicy(policy) } }
         }
         buildJsonObject { put("ok", true) }
     }
@@ -407,7 +449,9 @@ class PluginOverlayManager @Inject constructor(
             initialScreenOn = screenOn,
             onPositionChanged = { x, y ->
                 scope.launch(Dispatchers.IO) {
-                    positionRepository.save(surface.pluginId, surface.localId, x, y)
+                    guarded("savePosition") {
+                        positionRepository.save(surface.pluginId, surface.localId, x, y)
+                    }
                 }
             }
         )
@@ -418,7 +462,10 @@ class PluginOverlayManager @Inject constructor(
             density = density,
             window = window,
             hostApiDispatcher = hostApiDispatcher.get(),
-            onPageMessage = { payload -> eventSink?.invoke(surface.pluginId, surface.key, payload) },
+            onPageMessage = { payload ->
+                runCatching { eventSink?.invoke(surface.pluginId, surface.key, payload) }
+                    .onFailure { FileLogger.w(TAG, "插件悬浮窗消息转发失败: ${surface.key}", it) }
+            },
             onClose = { removeWindowById(surface.key) }
         )
         PluginWebBridgeInstaller.install(webView, bridge, surface.pluginId) { message -> bridge.postMessage(message) }
@@ -437,17 +484,19 @@ class PluginOverlayManager @Inject constructor(
     private fun detachWindow(window: PluginOverlayWindow, stopServiceIfEmpty: Boolean = true) {
         runCatching { windowManager.removeViewImmediate(window) }
             .onFailure { FileLogger.w(TAG, "remove overlay failed: ${window.overlayId}", it) }
-        window.dispose()
+        runCatching { window.dispose() }
+            .onFailure { FileLogger.w(TAG, "dispose overlay failed: ${window.overlayId}", it) }
         if (stopServiceIfEmpty && windows.isEmpty()) {
             serviceStarted = false
             runCatching { context.stopService(Intent(context, PluginOverlayService::class.java)) }
+                .onFailure { FileLogger.w(TAG, "停止插件悬浮窗服务失败", it) }
         }
     }
 
     private fun closeAllInternal() {
         val snapshot = windows.values.toList()
         windows.clear()
-        snapshot.forEach { window -> detachWindow(window) }
+        snapshot.forEach { window -> isolateWindow("closeAll", window) { detachWindow(window) } }
     }
 
     private fun ensureService() {
@@ -455,6 +504,7 @@ class PluginOverlayManager @Inject constructor(
         runCatching {
             ContextCompat.startForegroundService(context, Intent(context, PluginOverlayService::class.java))
         }.onFailure {
+            FileLogger.w(TAG, "启动插件悬浮窗服务失败", it)
             throw PluginOverlayException("OVERLAY_SERVICE_FAILED", it.message ?: it.javaClass.simpleName)
         }
     }

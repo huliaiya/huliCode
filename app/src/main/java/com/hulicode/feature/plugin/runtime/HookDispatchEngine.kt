@@ -116,8 +116,8 @@ internal class HookDispatchEngine(
     /** 是否存在指定事件与模式的 hook；索引随 [PluginManager.plugins] 的列表实例更新。 */
     fun hasHooks(event: String, mode: String): Boolean = try {
         snapshot().byEventMode[EventMode(event, mode)]?.isNotEmpty() == true
-    } catch (e: Exception) {
-        FileLogger.w(TAG, "读取插件失败: ${e.javaClass.simpleName}")
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "读取插件失败", e)
         false
     }
 
@@ -127,18 +127,24 @@ internal class HookDispatchEngine(
                 snapshot().byEventMode[EventMode(event, mode)].orEmpty()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                FileLogger.w(TAG, "hook 调度失败: $event (${e.javaClass.simpleName})")
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "hook 调度失败: $event", e)
                 emptyList()
             }
         }
 
     fun isActiveHook(hook: PluginHook, mode: String): Boolean = try {
         snapshot().activeKeys.contains(HookKey(hook.key, mode))
-    } catch (e: Exception) {
-        FileLogger.w(TAG, "hook 状态读取失败: ${hook.pluginId}/${hook.localId} (${e.javaClass.simpleName})")
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "hook 状态读取失败: ${hook.pluginId}/${hook.localId}", e)
         false
     }
+
+    /** canInvoke 回调隔离：回调抛错按不可调用处理并记录，不打断派发。 */
+    private fun canInvokeSafely(hook: PluginHook, canInvoke: (() -> Boolean)?): Boolean =
+        runCatching { canInvoke?.invoke() != false }
+            .onFailure { FileLogger.w(TAG, "hook canInvoke 回调失败: ${hook.pluginId}/${hook.localId}", it) }
+            .getOrDefault(false)
 
     /**
      * 受并发额度与熔断保护地调用一次 hook。调用失败向上抛出，由调用方按各自语义兜底；
@@ -151,7 +157,7 @@ internal class HookDispatchEngine(
         timeoutMs: Long,
         canInvoke: (() -> Boolean)? = null
     ): JsonElement? {
-        if (timeoutMs <= 0L || canInvoke?.invoke() == false) return null
+        if (timeoutMs <= 0L || !canInvokeSafely(hook, canInvoke)) return null
         if (!allowHookCall(hook)) {
             FileLogger.d(TAG, "hook 熔断中，跳过: ${hook.pluginId}/${hook.localId}")
             return null
@@ -177,7 +183,7 @@ internal class HookDispatchEngine(
             remaining = deadline - System.currentTimeMillis()
         }
         try {
-            if (remaining <= 0L || canInvoke?.invoke() == false) {
+            if (remaining <= 0L || !canInvokeSafely(hook, canInvoke)) {
                 releaseProbe(hook)
                 return null
             }
@@ -195,7 +201,7 @@ internal class HookDispatchEngine(
         } catch (e: CancellationException) {
             releaseProbe(hook)
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             recordHookFailure(hook, e)
             throw e
         } finally {
@@ -218,13 +224,26 @@ internal class HookDispatchEngine(
     /** 异步派发 observe hook；执行前再确认 hook 仍生效，失败只记日志。 */
     fun dispatchObserve(event: String, payload: JsonObject, canInvoke: (() -> Boolean)? = null) {
         scope.launch {
-            val targets = hooksFor(event, PluginHookModes.OBSERVE)
-            if (targets.isEmpty()) return@launch
-            coroutineScope {
-                targets.map { (version, hook) ->
-                    async { invoke(version, hook, payload, canInvoke = canInvoke) }
-                }.awaitAll()
+            guardedDispatch("observe $event") {
+                val targets = hooksFor(event, PluginHookModes.OBSERVE)
+                if (targets.isEmpty()) return@guardedDispatch
+                coroutineScope {
+                    targets.map { (version, hook) ->
+                        async { invoke(version, hook, payload, canInvoke = canInvoke) }
+                    }.awaitAll()
+                }
             }
+        }
+    }
+
+    /** 异步派发总隔离：单次派发抛 Error 只记录，取消重抛。 */
+    private suspend fun guardedDispatch(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件 hook 派发失败: $label", e)
         }
     }
 
@@ -242,16 +261,18 @@ internal class HookDispatchEngine(
             writeHookLogs(hook, result)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "插件生命周期 hook 调用失败: ${hook.pluginId}/${hook.event} (${e.javaClass.simpleName})")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "插件生命周期 hook 调用失败: ${hook.pluginId}/${hook.event}", e)
         }
     }
 
     /** 只向指定插件自己的 observe hook 异步派发；插件不存在时什么都不做。 */
     fun dispatchPluginEvent(event: String, pluginId: String, payload: (InstalledPlugin) -> JsonObject) {
         scope.launch {
-            val plugin = findPlugin(pluginId) ?: return@launch
-            dispatchToPlugin(event = event, plugin = plugin, payload = payload(plugin))
+            guardedDispatch("plugin $pluginId/$event") {
+                val plugin = findPlugin(pluginId) ?: return@guardedDispatch
+                dispatchToPlugin(event = event, plugin = plugin, payload = payload(plugin))
+            }
         }
     }
 
@@ -261,18 +282,22 @@ internal class HookDispatchEngine(
         pluginId: String,
         payload: (InstalledPlugin) -> JsonObject
     ) {
-        val plugin = findPlugin(pluginId) ?: return
-        dispatchToPluginAndAwait(event = event, plugin = plugin, payload = payload(plugin))
+        guardedDispatch("plugin-await $pluginId/$event") {
+            val plugin = findPlugin(pluginId) ?: return@guardedDispatch
+            dispatchToPluginAndAwait(event = event, plugin = plugin, payload = payload(plugin))
+        }
     }
 
     private fun dispatchToPlugin(event: String, plugin: InstalledPlugin, payload: JsonObject) {
         val hooks = lifecycleHooks(plugin, event)
         if (hooks.isEmpty()) return
         scope.launch {
-            coroutineScope {
-                hooks.map { hook ->
-                    async { invoke(plugin.record.version, hook, payload) }
-                }.awaitAll()
+            guardedDispatch("to-plugin ${plugin.id}/$event") {
+                coroutineScope {
+                    hooks.map { hook ->
+                        async { invoke(plugin.record.version, hook, payload) }
+                    }.awaitAll()
+                }
             }
         }
     }
@@ -308,8 +333,8 @@ internal class HookDispatchEngine(
             pluginManager.plugins.value.firstOrNull { it.id == pluginId }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "读取插件失败: $pluginId (${e.javaClass.simpleName})")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "读取插件失败: $pluginId", e)
             null
         }
     }
@@ -364,7 +389,7 @@ internal class HookDispatchEngine(
         }
     }
 
-    private fun recordHookFailure(hook: PluginHook, error: Exception) {
+    private fun recordHookFailure(hook: PluginHook, error: Throwable) {
         val state = circuitFor(hook)
         val category = errorCategory(error)
         var failures = 0
@@ -411,7 +436,7 @@ internal class HookDispatchEngine(
         }
     }
 
-    private fun errorCategory(error: Exception): String = when {
+    private fun errorCategory(error: Throwable): String = when {
         error is PluginProcessException && error.code == "PLUGIN_TIMEOUT" -> "timeout"
         error is PluginProcessException -> error.code
         else -> error.javaClass.simpleName

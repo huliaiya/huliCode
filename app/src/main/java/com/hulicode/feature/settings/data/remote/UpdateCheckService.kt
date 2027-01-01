@@ -11,6 +11,7 @@ import com.hulicode.core.net.GitHubRateLimitException
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.util.hasPrereleaseSuffix
 import com.hulicode.core.util.parseVersionTag
 import com.hulicode.feature.settings.data.repository.UpdateChannel
@@ -206,9 +207,9 @@ class UpdateCheckService @Inject constructor(
         // 更新专用代理：AUTO 现测速排名、只试测通的镜像；镜像都用不了
         // （排名为空）或逐个失败后，先经全局代理直连 GitHub，最后真直连
         // （绕开全局代理）兜底。CUSTOM 只试用户镜像，DIRECT 不试镜像。
-        val mirrors = runCatching { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
+        val mirrors = runCatchingNonFatal { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
         // 按用户所选路由：PROXY 只经当前代理、DIRECT 只真直连；AUTO/CUSTOM 保持既有兜底链。
-        val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.AUTO)
+        val mode = runCatchingNonFatal { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.AUTO)
         val candidates = when (mode) {
             GitHubMirrorMode.PROXY -> listOf(Triple(RELEASES_ATOM_URL, true, httpClient))
             GitHubMirrorMode.DIRECT -> listOf(Triple(RELEASES_ATOM_URL, true, directClient))

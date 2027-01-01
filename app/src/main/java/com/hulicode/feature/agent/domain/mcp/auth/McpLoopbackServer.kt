@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.domain.mcp.auth
 
+import com.hulicode.core.util.FileLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStreamReader
@@ -73,8 +74,17 @@ class McpLoopbackServer(
                     } catch (e: SocketException) {
                         // 上层主动 close 会打断 accept，视作用户取消。
                         throw McpOAuthCancelledException(e)
+                    } catch (e: Throwable) {
+                        FileLogger.e(TAG, "等待授权回调时 accept 失败", e)
+                        throw McpOAuthException("等待授权回调失败: ${e.message ?: e.javaClass.simpleName}", e)
                     }
-                    val callback = conn.use { handleConnection(it, expectedState, deadline) }
+                    // 单条畸形连接处理抛错只记录并继续等待合法回调，不打死整个授权。
+                    val callback = try {
+                        conn.use { handleConnection(it, expectedState, deadline) }
+                    } catch (e: Throwable) {
+                        FileLogger.w(TAG, "处理授权回调连接失败，继续等待", e)
+                        null
+                    }
                     if (callback != null) return@withContext callback
                 }
                 @Suppress("UNREACHABLE_CODE")
@@ -179,6 +189,7 @@ class McpLoopbackServer(
     }
 
     private companion object {
+        const val TAG = "McpLoopbackServer"
         const val READ_TIMEOUT_MS = 5_000
         const val MAX_REQUEST_LINE_CHARS = 8_192
 

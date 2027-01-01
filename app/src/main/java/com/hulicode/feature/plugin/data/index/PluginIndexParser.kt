@@ -15,7 +15,7 @@ internal object PluginIndexParser {
         if (bytes.size > MAX_INDEX_BYTES) throw PluginIndexException("index.json 超过 2 MiB")
         val index = try {
             PluginIndexJson.decodeFromString<PluginIndexDocument>(bytes.toString(Charsets.UTF_8))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             throw PluginIndexException("index.json 解析失败", e)
         }
         if (index.schemaVersion != 1) throw PluginIndexException("不支持的 schema_version=${index.schemaVersion}")

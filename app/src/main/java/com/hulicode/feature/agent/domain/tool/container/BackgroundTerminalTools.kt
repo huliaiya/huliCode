@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.tool.container
 
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.PendingToolPermission
@@ -359,7 +360,7 @@ class TerminalSessionTool @Inject constructor(
     ) {
         if (snapshot == null || sessionId.isNullOrBlank()) return
         repoAutoBinder.registerPending(sessionId, snapshot.first, snapshot.second, tabId)
-        runCatching { repoAutoBinder.checkPending(sessionId, tabId, finished) }
+        runCatchingCancellable { repoAutoBinder.checkPending(sessionId, tabId, finished) }
             .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
     }
 
@@ -639,7 +640,7 @@ class TerminalSessionTool @Inject constructor(
                 visibleTabs(sourceSessionId).firstOrNull { it.id == tabId }?.running ?: false
             }
         }
-        runCatching { repoAutoBinder.checkPending(sourceSessionId, tabId, finished = !running) }
+        runCatchingCancellable { repoAutoBinder.checkPending(sourceSessionId, tabId, finished = !running) }
             .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
         return result
     }
@@ -717,7 +718,7 @@ class TerminalSessionTool @Inject constructor(
         // 关闭前做最后一次克隆自动绑定检测并清除登记，避免 pending 残留误绑日后新仓库。
         val ids = (parseTabIds(args["tab_ids"]) + parseTabIds(args["tab_id"])).distinct()
         for (id in ids) {
-            runCatching { repoAutoBinder.checkPending(sourceSessionId, id, finished = true) }
+            runCatchingCancellable { repoAutoBinder.checkPending(sourceSessionId, id, finished = true) }
                 .onFailure { FileLogger.w(TAG, "terminal 克隆自动绑定检测失败", it) }
         }
         return closeInternal(args, sourceSessionId)

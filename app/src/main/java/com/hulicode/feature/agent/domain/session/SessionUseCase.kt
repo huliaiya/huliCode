@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.AgentMode
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.GoalStatus
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
@@ -89,7 +90,7 @@ class SessionUseCase @Inject constructor(
      * 工具误标「已中断」，假错误结果还会配对进历史上下文。
      */
     suspend fun initColdStartCleanup() {
-        runCatching {
+        runCatchingCancellable {
             val processStartWallMs = System.currentTimeMillis() -
                 (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
             val n = listOf(PENDING_TOOL_MARKER, LEGACY_PENDING_TOOL_MARKER).sumOf { marker ->
@@ -104,7 +105,7 @@ class SessionUseCase @Inject constructor(
         }.onFailure { FileLogger.e(TAG, "回收残留执行中工具行失败", it) }
         // 旧版压缩失败时本地兜底摘要曾落库并标记原文已压缩，历史从回放消失；
         // 冷启动恢复原文（SSH 与本地会话同走 Room，一并恢复），下轮重试模型摘要。
-        runCatching {
+        runCatchingCancellable {
             val restored = messageRepository.restoreLocalFallbackCompactions()
             if (restored > 0) FileLogger.i(TAG, "冷启动恢复 $restored 条被本地兜底压缩覆盖的历史原文")
         }.onFailure { FileLogger.e(TAG, "恢复本地兜底压缩历史失败", it) }
@@ -269,7 +270,7 @@ class SessionUseCase @Inject constructor(
             if (deleteRepo) {
                 for (sessionId in allIds) {
                     val owner = known[sessionId]
-                    val checkpointPaths = runCatching {
+                    val checkpointPaths = runCatchingCancellable {
                         checkpointRepository?.getCreatedFilePathsForSession(sessionId)
                     }.getOrElse {
                         // 读不到检查点产物清单就当没有产物会漏删文件还清登记：

@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.domain
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.feature.execution.domain.PathHomeResolver
 import com.hulicode.feature.execution.domain.WorkspacePathMapper
@@ -299,6 +300,8 @@ class PluginHostPaths(
 
     private fun <T> mapIoError(path: String, block: () -> T): T = try {
         block()
+    } catch (e: PluginHostException) {
+        throw e
     } catch (e: NoSuchFileException) {
         throw PluginHostException("NOT_FOUND", "not found: $path")
     } catch (e: FileAlreadyExistsException) {
@@ -309,6 +312,9 @@ class PluginHostPaths(
         if (e.javaClass.simpleName == "FileAlreadyExistsException") {
             throw PluginHostException("FILE_EXISTS", "target exists: $path")
         }
+        throw PluginHostException("IO_ERROR", e.message ?: "io error: $path")
+    } catch (e: Throwable) {
+        FileLogger.w("PluginHostPaths", "插件文件操作失败: $path", e)
         throw PluginHostException("IO_ERROR", e.message ?: "io error: $path")
     }
 

@@ -7,6 +7,7 @@ import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.domain.model.GoalStatus
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.subagent.AgentDefinition
@@ -210,7 +211,7 @@ class TurnContextFactory @Inject constructor(
     private suspend fun boundRepoPathsFor(session: ChatSession?): List<String> {
         if (session == null) return emptyList()
         val rootSession = session.parentId
-            ?.let { runCatching { sessionUseCase.getSessionById(it) }.getOrNull() }
+            ?.let { runCatchingCancellable { sessionUseCase.getSessionById(it) }.getOrNull() }
             ?: session
         if (rootSession.extraRepoPaths.isEmpty()) return emptyList()
         val workspaceRoot = rootSession.workspacePath.trimEnd('/')
@@ -340,7 +341,7 @@ class TurnContextFactory @Inject constructor(
         val definition = resolveAgentDefinition(session)
         val (providerId, model) = session?.let { effectiveRoomModel(it) }
             ?: (null to null)
-        val history = runCatching {
+        val history = runCatchingCancellable {
             messagePersistenceUseCase.buildHistory(
                 sessionId, SessionUseCase.PENDING_TOOL_MARKER
             )

@@ -1,5 +1,7 @@
 package com.hulicode.feature.editor.domain.lsp
 
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -220,6 +222,7 @@ internal class LspRequestRouter(
             if (removePending(id)) launchCancelRequest(id)
             throw e
         } catch (t: Throwable) {
+            t.rethrowIfFatalOrCancellation()
             removePending(id)
             throw t as? LspException ?: LspException("发送 LSP 请求 $method 失败", t)
         }
@@ -283,7 +286,7 @@ internal class LspRequestRouter(
         if (host.isTransportClosed()) return
         if (outgoing.trySend(message).isSuccess) return
         scope.launch {
-            runCatching {
+            runCatchingNonFatal {
                 withTimeoutOrNull(LSP_CANCEL_ENQUEUE_TIMEOUT_MS) { outgoing.send(message) }
             }
         }

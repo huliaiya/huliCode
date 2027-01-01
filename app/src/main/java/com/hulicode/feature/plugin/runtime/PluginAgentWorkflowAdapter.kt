@@ -97,7 +97,7 @@ class PluginAgentWorkflowAdapter(
             } catch (e: PluginHostException) {
                 send(AgentEvent.Failed(e.message ?: "Attachment transfer failed", e.code))
                 return@channelFlow
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "[${definition.key}] 附件暂存失败", e)
                 send(AgentEvent.Failed(e.message ?: "Attachment transfer failed", "ATTACHMENT_IO_ERROR"))
                 return@channelFlow
@@ -148,7 +148,9 @@ class PluginAgentWorkflowAdapter(
             send(event)
         }
         if (hookSessionId != null) {
-            hookDispatcher.dispatchRunStarted(hookSessionId, hookRunId, context.mode.name, hookScope, hookAgentName)
+            runCatching {
+                hookDispatcher.dispatchRunStarted(hookSessionId, hookRunId, context.mode.name, hookScope, hookAgentName)
+            }.onFailure { FileLogger.w(TAG, "[${definition.key}] dispatchRunStarted 失败", it) }
         }
 
         try {
@@ -204,7 +206,7 @@ class PluginAgentWorkflowAdapter(
                 }
             }
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "[${definition.key}] 工作流执行异常: ${e.message}", e)
             forward(AgentEvent.Failed(e.message ?: "Plugin workflow failed"))
         } finally {
@@ -215,10 +217,12 @@ class PluginAgentWorkflowAdapter(
                 }
             }
             if (hookSessionId != null) {
-                hookDispatcher.dispatchRunFinished(
-                    hookSessionId, hookRunId, context.mode.name, hookScope, hookAgentName, status,
-                    toolCallIds.size, if (status == "error") "PLUGIN_WORKFLOW_FAILED" else null
-                )
+                runCatching {
+                    hookDispatcher.dispatchRunFinished(
+                        hookSessionId, hookRunId, context.mode.name, hookScope, hookAgentName, status,
+                        toolCallIds.size, if (status == "error") "PLUGIN_WORKFLOW_FAILED" else null
+                    )
+                }.onFailure { FileLogger.w(TAG, "[${definition.key}] dispatchRunFinished 失败", it) }
             }
         }
     }
@@ -268,7 +272,7 @@ class PluginAgentWorkflowAdapter(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "[${definition.key}] compact 失败: sessionId=${turn.sessionRef.opaqueId}", e)
             onEvent(AgentEvent.CompactionFailed(e.message ?: "Compaction failed"))
             false
@@ -303,7 +307,7 @@ class PluginAgentWorkflowAdapter(
             rawTitle?.trim()?.takeIf { it.isNotEmpty() }?.take(TITLE_MAX_CHARS)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "[${definition.key}] generateTitle 失败: sessionId=${turn.sessionRef.opaqueId}", e)
             null
         }
@@ -377,8 +381,10 @@ class PluginAgentWorkflowAdapter(
                 }
             }
         } finally {
-            unsubscribe()
-            eventChannel.close()
+            runCatching { unsubscribe() }
+                .onFailure { FileLogger.w(TAG, "[${definition.key}] 取消工作流事件订阅失败", it) }
+            runCatching { eventChannel.close() }
+                .onFailure { FileLogger.w(TAG, "[${definition.key}] 关闭工作流事件通道失败", it) }
         }
     }
 

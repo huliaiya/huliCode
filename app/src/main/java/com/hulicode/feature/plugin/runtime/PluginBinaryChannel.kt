@@ -97,12 +97,15 @@ class LocalSocketBinaryConnector(private val hostSockFile: File) : BinaryConnect
                 override val outputStream: OutputStream = socket.outputStream
                 override fun close() {
                     runCatching { socket.shutdownInput() }
+                        .onFailure { FileLogger.w("PluginBinaryChannel", "关闭 IPC socket 输入失败", it) }
                     runCatching { socket.shutdownOutput() }
+                        .onFailure { FileLogger.w("PluginBinaryChannel", "关闭 IPC socket 输出失败", it) }
                     socket.close()
                 }
             }
         } catch (e: Throwable) {
             runCatching { socket.close() }
+                .onFailure { FileLogger.w("PluginBinaryChannel", "连接失败后关闭 IPC socket 失败", it) }
             throw e
         }
     }
@@ -187,7 +190,8 @@ class PluginBinaryChannel(
             connector.connect()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 连接 IPC socket 失败", e)
             throw PluginProcessException("PLUGIN_IPC_CONNECT_FAILED", "[$pluginId] 连接 IPC socket 失败: ${e.message}")
         }
         try {
@@ -202,7 +206,9 @@ class PluginBinaryChannel(
             }
         } catch (e: Throwable) {
             runCatching { conn.close() }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 握手失败后关闭 IPC 连接失败", it) }
             if (e is CancellationException || e is PluginProcessException) throw e
+            FileLogger.e(TAG, "[$pluginId] IPC 握手失败", e)
             throw PluginProcessException("PLUGIN_IPC_HANDSHAKE_FAILED", "[$pluginId] IPC 握手失败: ${e.message}")
         }
         scope.launch { writeLoop(conn.outputStream) }
@@ -213,7 +219,9 @@ class PluginBinaryChannel(
                     val meta = PluginBinaryCodec.decodeMeta(frame.meta)
                     val method = string(meta, "method") ?: string(meta, "name") ?: string(meta, "event") ?: "plugin.event"
                     onEvent(method, meta, frame.payload)
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "[$pluginId] 处理二进制事件失败", e)
                 } finally {
                     release(frame.meta.size + frame.payload.size)
@@ -310,7 +318,10 @@ class PluginBinaryChannel(
                 release(call.reserved + payloadBytes)
                 notify
             }
-            if (cancel) cancelPeer(id)
+            if (cancel) {
+                runCatching { cancelPeer(id) }
+                    .onFailure { FileLogger.w(TAG, "[$pluginId] 通知对端取消 IPC 请求失败", it) }
+            }
         }
     }
 
@@ -321,7 +332,7 @@ class PluginBinaryChannel(
                 PluginBinaryCodec.writeFrame(conn.outputStream, frame(BinaryFrameType.PING, 0u,
                     buildJsonObject { put("token", ipcToken); put("window", WINDOW) }))
                 reply.complete(PluginBinaryCodec.readFrame(conn.inputStream))
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 reply.completeExceptionally(e)
             }
         }
@@ -427,21 +438,26 @@ class PluginBinaryChannel(
                 }
                 packet = null
             }
-        } catch (e: Exception) {
-            if (!closed.get()) FileLogger.w(TAG, "[$pluginId] IPC 写入失败: ${e.message}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            if (!closed.get()) FileLogger.w(TAG, "[$pluginId] IPC 写入失败", e)
         } finally {
-            packet?.ack?.completeExceptionally(exited())
-            close()
+            runCatching { packet?.ack?.completeExceptionally(exited()) }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 结束 IPC 写入等待失败", it) }
+            runCatching { close() }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 写循环结束关闭通道失败", it) }
         }
     }
 
     private fun readLoop(input: InputStream) {
         try {
             while (!closed.get()) dispatch(PluginBinaryCodec.readFrame(input) ?: break)
-        } catch (e: Exception) {
-            if (!closed.get()) FileLogger.w(TAG, "[$pluginId] IPC 读循环异常: ${e.message}")
+        } catch (e: Throwable) {
+            if (!closed.get()) FileLogger.w(TAG, "[$pluginId] IPC 读循环异常", e)
         } finally {
-            close()
+            runCatching { close() }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 读循环结束关闭通道失败", it) }
         }
     }
 
@@ -511,9 +527,12 @@ class PluginBinaryChannel(
                 }
                 else -> throw protocolError()
             }
-        } catch (e: Exception) {
-            finish(call, e as? PluginProcessException ?: protocolError())
-            cancelPeer(frame.streamId)
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[$pluginId] 处理 IPC 响应帧失败", e)
+            runCatching { finish(call, e as? PluginProcessException ?: protocolError()) }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 结束 IPC 调用失败", it) }
+            runCatching { cancelPeer(frame.streamId) }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 通知对端取消 IPC 请求失败", it) }
         }
     }
 
@@ -576,7 +595,13 @@ class PluginBinaryChannel(
             sendError(id, protocolError())
             return
         }
-        val meta = PluginBinaryCodec.decodeMeta(frame.meta)
+        val meta = try {
+            PluginBinaryCodec.decodeMeta(frame.meta)
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[$pluginId] IPC 入站请求元数据解码失败", e)
+            sendError(id, protocolError())
+            return
+        }
         val method = string(meta, "method")
         if (method.isNullOrBlank() || bool(meta, "upload") == true) {
             sendError(id, PluginProcessException(if (method.isNullOrBlank()) "METHOD_MISSING" else "BINARY_UNSUPPORTED",
@@ -601,10 +626,15 @@ class PluginBinaryChannel(
                 req.accumulator = ByteArrayOutputStream().apply { write(frame.payload) }
                 req.expiry = scope.launch {
                     delay(DEFAULT_REQUEST_TIMEOUT_MS)
-                    synchronized(req) {
-                        if (req.job == null && removeInbound(id, req)) {
-                            sendError(id, PluginProcessException("IPC_TIMEOUT", "[$pluginId] IPC 请求体接收超时"))
+                    runCatching {
+                        synchronized(req) {
+                            if (req.job == null && removeInbound(id, req)) {
+                                sendError(id, PluginProcessException("IPC_TIMEOUT", "[$pluginId] IPC 请求体接收超时"))
+                            }
                         }
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        FileLogger.w(TAG, "[$pluginId] IPC 请求体超时清理失败", it)
                     }
                 }
             } else dispatchRequest(id, req, meta, frame.payload)
@@ -617,11 +647,18 @@ class PluginBinaryChannel(
         synchronized(req) {
             if (inbound[id] !== req) return
             if (frame.type == BinaryFrameType.WINDOW_UPDATE) {
-                val meta = PluginBinaryCodec.decodeMeta(frame.meta)
-                if (!creditNegotiated || frame.payload.isNotEmpty()) throw limited()
-                val bytes = (meta["bytes"] as? JsonPrimitive)?.intOrNull ?: 0
-                if (bytes !in 1..WINDOW || req.sendCredit.addAndGet(bytes) > WINDOW) throw limited()
-                req.creditChanged.trySend(Unit)
+                try {
+                    val meta = PluginBinaryCodec.decodeMeta(frame.meta)
+                    if (!creditNegotiated || frame.payload.isNotEmpty()) throw limited()
+                    val bytes = (meta["bytes"] as? JsonPrimitive)?.intOrNull ?: 0
+                    if (bytes !in 1..WINDOW || req.sendCredit.addAndGet(bytes) > WINDOW) throw limited()
+                    req.creditChanged.trySend(Unit)
+                } catch (e: Throwable) {
+                    FileLogger.w(TAG, "[$pluginId] IPC 窗口更新帧处理失败", e)
+                    req.job?.cancel()
+                    if (req.job == null) removeInbound(id, req)
+                    sendError(id, e as? PluginProcessException ?: protocolError())
+                }
                 return
             }
             try {
@@ -644,7 +681,8 @@ class PluginBinaryChannel(
                     req.accumulator = null
                     dispatchRequest(id, req, JsonObject(req.meta + meta), out.toByteArray())
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "[$pluginId] IPC 入站请求体处理失败", e)
                 req.job?.cancel()
                 if (req.job == null) removeInbound(id, req)
                 sendError(id, e as? PluginProcessException ?: protocolError())
@@ -678,13 +716,15 @@ class PluginBinaryChannel(
                 if (sent == null) sendError(id, PluginProcessException("IPC_TIMEOUT", "[$pluginId] IPC 入站请求超时"))
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "[$pluginId] IPC 入站请求处理失败", e)
                 sendError(id, e as? PluginProcessException ?: PluginProcessException("HOST_ERROR", e.message.orEmpty()))
             }
         }
         req.job = job
         job.invokeOnCompletion {
-            synchronized(req) { removeInbound(id, req) }
+            runCatching { synchronized(req) { removeInbound(id, req) } }
+                .onFailure { FileLogger.w(TAG, "[$pluginId] IPC 入站完成清理失败", it) }
             inboundHandlers.decrementAndGet()
         }
         job.start()
@@ -753,23 +793,38 @@ class PluginBinaryChannel(
             connected = false
         }
         val ex = exited()
-        controlQueue.close()
-        dataQueue.close()
-        events.close()
-        while (true) controlQueue.tryReceive().getOrNull()?.let { it.ack?.completeExceptionally(ex) } ?: break
-        while (true) dataQueue.tryReceive().getOrNull()?.let { it.ack?.completeExceptionally(ex) } ?: break
-        while (true) events.tryReceive().getOrNull()?.let { release(it.meta.size + it.payload.size) } ?: break
-        calls.values.forEach { call -> synchronized(call) { if (!call.done) finish(call, ex) } }
+        // 每步隔离：一步抛错（含 Error）不能阻止其余清理与 onClosed。
+        fun step(label: String, block: () -> Unit) {
+            runCatching(block)
+                .onFailure { FileLogger.w(TAG, "[$pluginId] 关闭 IPC 通道步骤失败: $label", it) }
+        }
+        step("controlQueue") { controlQueue.close() }
+        step("dataQueue") { dataQueue.close() }
+        step("events") { events.close() }
+        step("controlAck") {
+            while (true) controlQueue.tryReceive().getOrNull()?.let { it.ack?.completeExceptionally(ex) } ?: break
+        }
+        step("dataAck") {
+            while (true) dataQueue.tryReceive().getOrNull()?.let { it.ack?.completeExceptionally(ex) } ?: break
+        }
+        step("eventRelease") {
+            while (true) events.tryReceive().getOrNull()?.let { release(it.meta.size + it.payload.size) } ?: break
+        }
+        calls.values.forEach { call ->
+            step("finishCall") { synchronized(call) { if (!call.done) finish(call, ex) } }
+        }
         inbound.forEach { (id, req) ->
-            synchronized(req) {
-                req.job?.cancel()
-                if (req.job == null) removeInbound(id, req)
+            step("cancelInbound") {
+                synchronized(req) {
+                    req.job?.cancel()
+                    if (req.job == null) removeInbound(id, req)
+                }
             }
         }
-        runCatching { connection?.close() }
+        step("connection") { connection?.close() }
         connection = null
-        scope.cancel()
-        runCatching { onClosed() }
+        step("scope") { scope.cancel() }
+        step("onClosed") { onClosed() }
     }
 
     private companion object {

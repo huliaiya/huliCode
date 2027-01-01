@@ -132,7 +132,8 @@ class DingTalkChannel(
                 connectOnce(gen, loopScope, connection)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                imBoundaryLog("DingTalkChannel", "钉钉连接失败，退避重连", e)
                 (e.message ?: "连接失败").take(200)
             }
             if (!running || !isCurrent(gen)) break
@@ -227,6 +228,7 @@ class DingTalkChannel(
             if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
             // 入站处理异常不能打死 OkHttp 读线程，也不能刷状态/日志。
             runCatching { handleFrame(connection, webSocket, text) }
+                .onFailure { imBoundaryLog("DingTalkChannel", "钉钉帧处理失败", it) }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -287,7 +289,7 @@ class DingTalkChannel(
             val next = state to detail
             if (lastStatus == next) return
             lastStatus = next
-            onStatus(state, detail)
+            imIsolateCallback("DingTalkChannel", "钉钉状态回调失败") { onStatus(state, detail) }
         }
     }
 
@@ -364,6 +366,7 @@ class DingTalkChannel(
                     }
                     parseMessage(raw)?.let { message ->
                         runCatching { onMessage(message) }
+                            .onFailure { imBoundaryLog("DingTalkChannel", "钉钉消息回调失败", it) }
                     }
                     webSocket.send(JSONObject()
                         .put("code", 200)

@@ -31,6 +31,7 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -112,6 +113,7 @@ class PluginRuntimeManager @Inject constructor(
                         timeoutMs = OVERLAY_MESSAGE_TIMEOUT_MS
                     )
                 }.onFailure {
+                    if (it is CancellationException) throw it
                     FileLogger.w(TAG, "overlay message failed: $pluginId", it)
                 }
             }
@@ -119,9 +121,36 @@ class PluginRuntimeManager @Inject constructor(
         scope.launch {
             while (isActive) {
                 delay(IDLE_CHECK_MS)
-                pruneIdle()
+                try {
+                    pruneIdle()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e(TAG, "插件空闲进程回收失败", e)
+                }
             }
         }
+    }
+
+    /** 运行时调用总边界：未分类 Exception/Error 转 PLUGIN_RUNTIME_FAILED，取消与已有插件异常原样。 */
+    private suspend fun <T> guardedInvoke(pluginId: String, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PluginProcessException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 插件运行时调用失败", e)
+            throw PluginProcessException(
+                "PLUGIN_RUNTIME_FAILED",
+                "[$pluginId] ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+
+    private fun closeTransportSafely(entry: Entry, label: String) {
+        runCatching { entry.transport.close() }
+            .onFailure { FileLogger.w(TAG, "关闭插件传输失败: ${entry.pluginId}/$label", it) }
     }
 
     suspend fun invoke(
@@ -132,6 +161,18 @@ class PluginRuntimeManager @Inject constructor(
         args: JsonObject,
         method: String = "tool.invoke",
         timeoutMs: Long = TOOL_TIMEOUT_MS
+    ): JsonElement = guardedInvoke(pluginId) {
+        invokeInternal(pluginId, version, runtime, handler, args, method, timeoutMs)
+    }
+
+    private suspend fun invokeInternal(
+        pluginId: String,
+        version: String,
+        runtime: PluginRuntime,
+        handler: String,
+        args: JsonObject,
+        method: String,
+        timeoutMs: Long
     ): JsonElement {
         requireActive(pluginId)
         val entry = getOrCreate(pluginId, version, runtime)
@@ -172,6 +213,19 @@ class PluginRuntimeManager @Inject constructor(
         payload: ByteArray = BinaryFrame.EMPTY_BYTES,
         method: String = BACKEND_INVOKE_METHOD,
         timeoutMs: Long = TOOL_TIMEOUT_MS
+    ): BinaryResult = guardedInvoke(pluginId) {
+        invokeBinaryInternal(pluginId, version, runtime, handler, args, payload, method, timeoutMs)
+    }
+
+    private suspend fun invokeBinaryInternal(
+        pluginId: String,
+        version: String,
+        runtime: PluginRuntime,
+        handler: String,
+        args: JsonObject,
+        payload: ByteArray,
+        method: String,
+        timeoutMs: Long
     ): BinaryResult {
         requireActive(pluginId)
         val entry = getOrCreate(pluginId, version, runtime)
@@ -276,6 +330,19 @@ class PluginRuntimeManager @Inject constructor(
         payload: Flow<ByteArray>,
         method: String = BACKEND_INVOKE_METHOD,
         timeoutMs: Long = TOOL_TIMEOUT_MS
+    ): BinaryResult = guardedInvoke(pluginId) {
+        uploadBinaryInternal(pluginId, version, runtime, handler, args, payload, method, timeoutMs)
+    }
+
+    private suspend fun uploadBinaryInternal(
+        pluginId: String,
+        version: String,
+        runtime: PluginRuntime,
+        handler: String,
+        args: JsonObject,
+        payload: Flow<ByteArray>,
+        method: String,
+        timeoutMs: Long
     ): BinaryResult {
         requireActive(pluginId)
         val entry = getOrCreate(pluginId, version, runtime)
@@ -310,6 +377,33 @@ class PluginRuntimeManager @Inject constructor(
         payload: ByteArray = BinaryFrame.EMPTY_BYTES,
         method: String = BACKEND_INVOKE_METHOD,
         timeoutMs: Long = TOOL_TIMEOUT_MS
+    ): Flow<BinaryStreamChunk> = flow {
+        try {
+            emitAll(
+                openBinaryStreamInternal(pluginId, version, runtime, handler, args, payload, method, timeoutMs)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PluginProcessException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "[$pluginId] 插件流式调用失败", e)
+            throw PluginProcessException(
+                "PLUGIN_RUNTIME_FAILED",
+                "[$pluginId] ${e.message ?: e.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun openBinaryStreamInternal(
+        pluginId: String,
+        version: String,
+        runtime: PluginRuntime,
+        handler: String,
+        args: JsonObject,
+        payload: ByteArray,
+        method: String,
+        timeoutMs: Long
     ): Flow<BinaryStreamChunk> = flow {
         requireActive(pluginId)
         val entry = getOrCreate(pluginId, version, runtime)
@@ -366,7 +460,7 @@ class PluginRuntimeManager @Inject constructor(
                 .filter { (key, entry) -> entry.pluginId == pluginId && key != keepKey }
                 .forEach { (key, entry) ->
                     processes.remove(key, entry)
-                    entry.transport.close()
+                    closeTransportSafely(entry, "closeOtherVersions")
                 }
         }
     }
@@ -378,7 +472,7 @@ class PluginRuntimeManager @Inject constructor(
                 .filter { (_, entry) -> entry.pluginId == pluginId }
                 .forEach { (key, entry) ->
                     processes.remove(key, entry)
-                    entry.transport.close()
+                    closeTransportSafely(entry, "closePlugin")
                 }
         }
     }
@@ -462,7 +556,7 @@ class PluginRuntimeManager @Inject constructor(
         createdEntry = entry
         val existing = synchronized(processes) { processes.putIfAbsent(key, entry) }
         if (existing != null) {
-            transport.close()
+            closeTransportSafely(entry, "duplicate")
             return existing
         }
         return entry
@@ -484,10 +578,11 @@ class PluginRuntimeManager @Inject constructor(
         )
     }
 
-    private fun isActive(pluginId: String): Boolean {
+    private fun isActive(pluginId: String): Boolean = runCatching {
         pluginManager.ensureLoaded()
-        return pluginManager.plugins.value.any { it.id == pluginId && it.isActive }
-    }
+        pluginManager.plugins.value.any { it.id == pluginId && it.isActive }
+    }.onFailure { FileLogger.w(TAG, "读取插件启用状态失败: $pluginId", it) }
+        .getOrDefault(false)
 
     private fun requireActive(pluginId: String) {
         if (!isActive(pluginId)) {
@@ -560,7 +655,7 @@ class PluginRuntimeManager @Inject constructor(
                 .filter { !it.value.resident && !it.value.transport.isBusy && now - it.value.lastUsed > IDLE_TIMEOUT_MS }
                 .forEach { (key, entry) ->
                     processes.remove(key, entry)
-                    entry.transport.close()
+                    closeTransportSafely(entry, "pruneIdle")
                 }
         }
     }

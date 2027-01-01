@@ -13,6 +13,7 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -51,7 +52,13 @@ class PluginToolManager @Inject constructor(
     fun start(scope: CoroutineScope) {
         if (!started.compareAndSet(false, true)) return
         scope.launch {
-            withContext(Dispatchers.IO) { pluginManager.ensureLoaded() }
+            try {
+                withContext(Dispatchers.IO) { pluginManager.ensureLoaded() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "加载插件列表失败，继续监听插件变化", e)
+            }
             pluginManager.plugins.collect { plugins ->
                 runCatching { sync(plugins) }
                     .onFailure { FileLogger.e(TAG, "同步插件 AI 工具失败", it) }
@@ -97,23 +104,28 @@ class PluginToolManager @Inject constructor(
                 installRevision = plugin.record.installRevision
             )
         }
+        // 每插件/每步隔离：一个插件关闭失败不阻止其余插件与工具注册同步。
+        fun step(pluginId: String, label: String, block: () -> Unit) {
+            runCatching(block)
+                .onFailure { FileLogger.w(TAG, "同步插件工具步骤失败: $pluginId/$label", it) }
+        }
         (activePluginRevisions.keys - currentRevisions.keys).forEach { pluginId ->
-            runtime.closePlugin(pluginId)
-            terminalRunner.closePlugin(pluginId)
-            modelService.closePlugin(pluginId)
-            overlayManager.closePlugin(pluginId)
+            step(pluginId, "runtime") { runtime.closePlugin(pluginId) }
+            step(pluginId, "terminal") { terminalRunner.closePlugin(pluginId) }
+            step(pluginId, "model") { modelService.closePlugin(pluginId) }
+            step(pluginId, "overlay") { overlayManager.closePlugin(pluginId) }
         }
         currentRevisions.forEach { (pluginId, revision) ->
             val previous = activePluginRevisions[pluginId]
             if (previous != null && previous != revision) {
                 // 版本号变化时只关旧进程；同版本重装的进程 key 相同，只能整体关闭。
                 if (previous.version != revision.version) {
-                    runtime.closeOtherVersions(pluginId, revision.version)
+                    step(pluginId, "runtime") { runtime.closeOtherVersions(pluginId, revision.version) }
                 } else {
-                    runtime.closePlugin(pluginId)
+                    step(pluginId, "runtime") { runtime.closePlugin(pluginId) }
                 }
-                modelService.closePlugin(pluginId)
-                overlayManager.reloadPlugin(pluginId)
+                step(pluginId, "model") { modelService.closePlugin(pluginId) }
+                step(pluginId, "overlay") { overlayManager.reloadPlugin(pluginId) }
             }
         }
         activePluginRevisions = currentRevisions
@@ -121,10 +133,12 @@ class PluginToolManager @Inject constructor(
         val desiredNames = desired.map { it.name }.toSet()
         synchronized(registeredLock) {
             (registeredNames - desiredNames).forEach { name ->
-                toolRegistry.unregister(name)
+                runCatching { toolRegistry.unregister(name) }
+                    .onFailure { FileLogger.w(TAG, "注销插件 AI 工具失败: $name", it) }
             }
             desired.forEach { tool ->
-                toolRegistry.register(tool.name, tool)
+                runCatching { toolRegistry.register(tool.name, tool) }
+                    .onFailure { FileLogger.w(TAG, "注册插件 AI 工具失败: ${tool.name}", it) }
             }
             registeredNames.clear()
             registeredNames += desiredNames

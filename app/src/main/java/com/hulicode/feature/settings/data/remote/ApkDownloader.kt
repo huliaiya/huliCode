@@ -8,6 +8,7 @@ import com.hulicode.core.net.GitHubMirrorMode
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.net.applyGitHubMirror
 import com.hulicode.core.util.compareVersions
+import com.hulicode.core.util.runCatchingNonFatal
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.IOException
@@ -102,11 +103,11 @@ class ApkDownloader @Inject constructor(
         val mirrors = if (expectedSha256.isNullOrBlank()) {
             emptyList()
         } else {
-            runCatching { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
+            runCatchingNonFatal { mirrorLookup.rankedUpdateMirrors() }.getOrDefault(emptyList())
         }
         // 按用户所选路由：PROXY 只经当前代理、DIRECT 只真直连，均不被自动测速/兜底改道；
         // AUTO/CUSTOM 保持镜像→代理直连→真直连的既有兜底链。
-        val mode = runCatching { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.AUTO)
+        val mode = runCatchingNonFatal { mirrorLookup.mode.first() }.getOrDefault(GitHubMirrorMode.AUTO)
         val candidates = when (mode) {
             GitHubMirrorMode.PROXY -> listOf(url to client)
             GitHubMirrorMode.DIRECT -> listOf(url to directClient)

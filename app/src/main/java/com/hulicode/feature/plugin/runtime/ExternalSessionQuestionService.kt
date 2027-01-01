@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.FileLogger
 
 import com.hulicode.feature.agent.domain.tool.question.QuestionItem
 import com.hulicode.feature.agent.domain.tool.question.QuestionOption
@@ -119,8 +120,29 @@ class ExternalSessionQuestionService @Inject constructor(
 
     init {
         // 会话集合或插件代际变化时主动撤销，不依赖上层每个删除/停用路径都记得回调。
-        scope.launch { store.groups.collect { revokeMissingSessions() } }
-        scope.launch { pluginManager.plugins.collect { revokeStalePlugins(it) } }
+        // 单项隔离：撤销抛错（含 Error）记录后继续收集，不让撤销机制永久失效。
+        scope.launch {
+            store.groups.collect {
+                try {
+                    revokeMissingSessions()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e(TAG, "撤销失效外部会话问题失败", e)
+                }
+            }
+        }
+        scope.launch {
+            pluginManager.plugins.collect { plugins ->
+                try {
+                    revokeStalePlugins(plugins)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.e(TAG, "撤销过期插件外部会话问题失败", e)
+                }
+            }
+        }
     }
 
     /** 当前选中外部会话应展示的待答问题；同一会话最多一个。 */
@@ -574,6 +596,7 @@ class ExternalSessionQuestionService @Inject constructor(
         PluginHostException("PARAM_INVALID", message)
 
     private companion object {
+        const val TAG = "ExternalSessionQuestion"
         const val MAX_QUESTIONS = 4
         const val MIN_OPTIONS = 2
         const val MAX_OPTIONS = 4

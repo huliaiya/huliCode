@@ -125,11 +125,15 @@ class McpOAuthDiscovery @Inject constructor(
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    FileLogger.w(TAG, "受保护资源元数据候选失败: $candidate", e)
                     lastError = e
                 }
             }
-            throw McpOAuthException("无法获取受保护资源元数据（$resource）：${lastError?.message ?: "无可用端点"}")
+            throw McpOAuthException(
+                "无法获取受保护资源元数据（$resource）：${lastError?.message ?: "无可用端点"}",
+                lastError
+            )
         }
 
     suspend fun fetchAuthorizationServerMetadata(issuer: String): AuthorizationServerMetadata =
@@ -146,12 +150,14 @@ class McpOAuthDiscovery @Inject constructor(
                     return@withContext metadata
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    FileLogger.w(TAG, "授权服务器元数据候选失败: $candidate", e)
                     lastError = e
                 }
             }
             throw McpOAuthException(
-                "无法获取授权服务器元数据（$issuer）：${lastError?.message ?: "所有 well-known 端点均不可用"}"
+                "无法获取授权服务器元数据（$issuer）：${lastError?.message ?: "所有 well-known 端点均不可用"}",
+                lastError
             )
         }
 

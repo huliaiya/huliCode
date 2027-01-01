@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.workflow
 
 import com.hulicode.feature.agent.domain.model.AgentContext
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.provider.AIProvider
 import com.hulicode.feature.agent.domain.provider.ModelMetadataSource
 import com.hulicode.feature.agent.domain.provider.PluginProviderIds
@@ -166,7 +167,7 @@ class WorkflowModelResolver @Inject constructor(
 
     /** 本轮实际使用的模型是否支持图片输入；与实际装配同源解析（含失效回退），取不到配置时按不支持处理。 */
     suspend fun supportsVision(context: AgentContext): Boolean {
-        val config = runCatching { providerConfig(context) }.getOrNull() ?: return false
+        val config = runCatchingCancellable { providerConfig(context) }.getOrNull() ?: return false
         val metadata = metadataFor(config)
         return metadata.supportsVision
     }

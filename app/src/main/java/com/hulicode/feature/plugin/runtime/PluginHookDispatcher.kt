@@ -102,48 +102,66 @@ class PluginHookDispatcher @Inject constructor(
     ) {
         appScope.launch {
             appForegroundMonitor.isForeground.drop(1).collect { foreground ->
-                val name = PluginHookEvents.APP_FOREGROUND_CHANGED
-                val payload = buildJsonObject { put("isForeground", foreground) }
-                observations.publishPage(name, payload)
-                engine.dispatchObserve(name, payload)
+                guardedCollect("前台变化") {
+                    val name = PluginHookEvents.APP_FOREGROUND_CHANGED
+                    val payload = buildJsonObject { put("isForeground", foreground) }
+                    observations.publishPage(name, payload)
+                    engine.dispatchObserve(name, payload)
+                }
             }
         }
         appScope.launch {
             var previous = workspaces.committedSelection.value?.ref
             workspaces.committedSelection.collect { workspace ->
-                val current = workspace?.ref
-                if (current == previous) return@collect
-                val name = PluginHookEvents.WORKSPACE_CHANGED
-                val payload = buildJsonObject {
-                    put("previousWorkspaceKey", previous?.stableKey?.let { PluginPackageReader.sha256Hex(it.toByteArray()) })
-                    put("workspaceKey", current?.stableKey?.let { PluginPackageReader.sha256Hex(it.toByteArray()) })
-                    put("backendId", workspace?.backendId)
+                guardedCollect("工作区变化") {
+                    val current = workspace?.ref
+                    if (current == previous) return@guardedCollect
+                    val name = PluginHookEvents.WORKSPACE_CHANGED
+                    val payload = buildJsonObject {
+                        put("previousWorkspaceKey", previous?.stableKey?.let { PluginPackageReader.sha256Hex(it.toByteArray()) })
+                        put("workspaceKey", current?.stableKey?.let { PluginPackageReader.sha256Hex(it.toByteArray()) })
+                        put("backendId", workspace?.backendId)
+                    }
+                    previous = current
+                    observations.publishPage(name, payload, current)
+                    engine.dispatchObserve(name, payload) { workspaces.activeWorkspace()?.ref == current }
                 }
-                previous = current
-                observations.publishPage(name, payload, current)
-                engine.dispatchObserve(name, payload) { workspaces.activeWorkspace()?.ref == current }
             }
         }
         appScope.launch {
             observations.changes.collect { event ->
-                if (!observations.hasPageObservers() &&
-                    engine.hooksFor(event.name, PluginHookModes.OBSERVE).isEmpty()) return@collect
-                val workspace = workspaces.activeWorkspace()?.takeIf { it.ref == event.workspaceRef } ?: return@collect
-                val session = try {
-                    sessions.getSessionById(event.sessionId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    FileLogger.w(TAG, "会话事件归属检查失败: ${e.javaClass.simpleName}")
-                    null
-                } ?: return@collect
-                if (!session.belongsToPluginWorkspace(workspace)) return@collect
-                if (workspaces.activeWorkspace()?.ref != event.workspaceRef) return@collect
-                observations.publishPage(event.name, event.payload, event.workspaceRef)
-                engine.dispatchObserve(event.name, event.payload) {
-                    workspaces.activeWorkspace()?.ref == event.workspaceRef
+                guardedCollect("观察事件") {
+                    if (!observations.hasPageObservers() &&
+                        engine.hooksFor(event.name, PluginHookModes.OBSERVE).isEmpty()) return@guardedCollect
+                    val workspace = workspaces.activeWorkspace()?.takeIf { it.ref == event.workspaceRef }
+                        ?: return@guardedCollect
+                    val session = try {
+                        sessions.getSessionById(event.sessionId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        FileLogger.w(TAG, "会话事件归属检查失败", e)
+                        null
+                    } ?: return@guardedCollect
+                    if (!session.belongsToPluginWorkspace(workspace)) return@guardedCollect
+                    if (workspaces.activeWorkspace()?.ref != event.workspaceRef) return@guardedCollect
+                    observations.publishPage(event.name, event.payload, event.workspaceRef)
+                    engine.dispatchObserve(event.name, event.payload) {
+                        workspaces.activeWorkspace()?.ref == event.workspaceRef
+                    }
                 }
             }
+        }
+    }
+
+    /** 收集器单项隔离：一次分发抛错只记录并继续收集，取消重抛。 */
+    private suspend fun guardedCollect(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件钩子观察分发失败: $label", e)
         }
     }
 

@@ -25,6 +25,7 @@ import java.time.format.DateTimeParseException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -191,6 +192,7 @@ class PluginIndexClient @Inject constructor(
             val bytes = try {
                 getBytes(url, MAX_INDEX_BYTES, noCache = forceRefresh)
             } catch (e: IOException) {
+                FileLogger.w(TAG, "拉取插件索引失败: ${source.id}", e)
                 if (forceRefresh) throw e
                 val fallback = readCache(cached) ?: throw e
                 return@withContext PluginIndexSnapshot(fallback, stale = true, fetchedAt = cached.lastModified())
@@ -199,12 +201,18 @@ class PluginIndexClient @Inject constructor(
                 PluginIndexParser.parse(bytes).also { parsed ->
                     if (official) validateOfficialIndexFreshness(parsed, readCache(cached))
                 }
-            } catch (e: PluginIndexException) {
-                if (forceRefresh) throw e
-                val fallback = readCache(cached) ?: throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "解析插件索引失败: ${source.id}", e)
+                val error = e as? PluginIndexException
+                    ?: PluginIndexException("插件索引解析失败: ${e.message ?: e.javaClass.simpleName}", e)
+                if (forceRefresh) throw error
+                val fallback = readCache(cached) ?: throw error
                 return@withContext PluginIndexSnapshot(fallback, stale = true, fetchedAt = cached.lastModified())
             }
-            writeCache(cached, bytes)
+            runCatching { writeCache(cached, bytes) }
+                .onFailure { FileLogger.w(TAG, "写入插件索引缓存失败: ${source.id}", it) }
             PluginIndexSnapshot(index, stale = false, fetchedAt = System.currentTimeMillis())
         }
 
@@ -243,9 +251,10 @@ class PluginIndexClient @Inject constructor(
                     return@withLock null
                 }
                 null
-            } catch (_: IOException) {
-                null
-            } catch (_: IllegalArgumentException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "拉取插件商店排行失败: ${source.id}", e)
                 null
             }
             val ranking = bytes?.let(::parseStoreRanking)
@@ -257,7 +266,7 @@ class PluginIndexClient @Inject constructor(
             try {
                 writeStoreRankingCache(file, bytes)
                 probe.missing = false
-            } catch (e: IOException) {
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "写入插件商店排行缓存失败: ${source.id}", e)
             }
             ranking
@@ -275,7 +284,10 @@ class PluginIndexClient @Inject constructor(
             logoCacheEntry(file)?.takeIf { it.isFresh } ?: run {
                 try {
                     downloadLogo(url, file)
-                } catch (_: IOException) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.w(TAG, "刷新插件图标失败，使用缓存", e)
                     return@withLock logoCacheEntry(file)
                 }
                 logoCacheEntry(file)
@@ -313,11 +325,13 @@ class PluginIndexClient @Inject constructor(
                     // 缓存写失败不影响本次展示，下次仍会重新拉取。
                     try {
                         writeRepoStatsCache(file, stats)
-                    } catch (e: IOException) {
+                    } catch (e: Throwable) {
                         FileLogger.w(TAG, "写入插件仓库缓存失败: ${plugin.id}", e)
                     }
                     stats.toStats(stale = false)
-                } catch (e: IOException) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "读取插件仓库信息失败: ${plugin.id}", e)
                     cached?.toStats(stale = true)
                 }
@@ -333,7 +347,19 @@ class PluginIndexClient @Inject constructor(
      * 解析插件对应的 Release 资产。
      * version 为空时取 latest Release 中 `{id}_*.zip` 的最高版本；有 version 时精确查找 `{id}_{version}.zip`。
      */
-    suspend fun resolveRelease(plugin: PluginIndexPlugin): PluginReleaseAsset = withContext(Dispatchers.IO) {
+    suspend fun resolveRelease(plugin: PluginIndexPlugin): PluginReleaseAsset = try {
+        resolveReleaseInternal(plugin)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "解析插件 Release 失败: ${plugin.id}", e)
+        throw PluginIndexException("解析插件 Release 失败: ${e.message ?: e.javaClass.simpleName}", e)
+    }
+
+    private suspend fun resolveReleaseInternal(plugin: PluginIndexPlugin): PluginReleaseAsset =
+        withContext(Dispatchers.IO) {
         val (owner, repo) = parseGitHubRepo(plugin.repository)
             ?: throw NoMatchingReleaseException("不是 GitHub 仓库: ${plugin.repository}")
         val expectedName = plugin.version?.let { assetName(plugin.id, it) }
@@ -381,6 +407,20 @@ class PluginIndexClient @Inject constructor(
     suspend fun download(
         asset: PluginReleaseAsset,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ): DownloadedPluginPackage = try {
+        downloadInternal(asset, onProgress)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "下载插件包失败: ${asset.name}", e)
+        throw PluginIndexException("下载插件包失败: ${e.message ?: e.javaClass.simpleName}", e)
+    }
+
+    private suspend fun downloadInternal(
+        asset: PluginReleaseAsset,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadedPluginPackage = withContext(Dispatchers.IO) {
         if (asset.size <= 0 || asset.size > MAX_ARCHIVE_BYTES) {
             throw PluginIndexException("资产大小非法: ${asset.size}")
@@ -485,10 +525,20 @@ class PluginIndexClient @Inject constructor(
 
     /** 经 [GitHubApi] 直连 api.github.com（可选 token、限流感知），解析失败按「没有匹配的 Release」处理。 */
     private suspend inline fun <reified T> apiGet(url: String): T {
-        val body = api.getJson(url)
+        val body = try {
+            api.getJson(url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "GitHub API 请求失败", e)
+            throw IOException("GitHub API 请求失败: ${e.message ?: e.javaClass.simpleName}", e)
+        }
         return try {
             PluginIndexJson.decodeFromString<T>(body)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "GitHub Release 响应解析失败", e)
             throw NoMatchingReleaseException("GitHub Release 响应解析失败")
         }
     }
@@ -500,6 +550,24 @@ class PluginIndexClient @Inject constructor(
         expectedSize: Long? = null,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         client: OkHttpClient = http
+    ): ByteArray = try {
+        getBytesInternal(url, maxBytes, noCache, expectedSize, onProgress, client)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "下载插件索引数据失败", e)
+        throw IOException("下载失败: ${e.message ?: e.javaClass.simpleName}", e)
+    }
+
+    private suspend fun getBytesInternal(
+        url: String,
+        maxBytes: Long,
+        noCache: Boolean,
+        expectedSize: Long?,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        client: OkHttpClient
     ): ByteArray = withContext(Dispatchers.IO) {
         // 商店索引/资产/图标 URL 可由自定义索引源与镜像改写：逐跳做 SSRF 校验并手动
         // 跟随重定向，禁止重定向到内网/本机（此前 OkHttp 自动跟随且无校验）。
@@ -515,8 +583,8 @@ class PluginIndexClient @Inject constructor(
                         ?: throw IOException("重定向缺少 Location: $current")
                     current = try {
                         URI(current).resolve(location).toString()
-                    } catch (e: Exception) {
-                        throw IOException("重定向地址非法: $location")
+                    } catch (e: Throwable) {
+                        throw IOException("重定向地址非法: $location", e)
                     }
                     if (hop == 5) throw IOException("重定向次数过多: $url")
                     return@use
@@ -540,7 +608,8 @@ class PluginIndexClient @Inject constructor(
                         total += read
                         if (total > maxBytes) throw IOException("响应超过大小限制: $current")
                         output.write(buffer, 0, read)
-                        onProgress(total, expectedSize ?: declared)
+                        runCatching { onProgress(total, expectedSize ?: declared) }
+                            .onFailure { FileLogger.w(TAG, "插件下载进度回调失败", it) }
                     }
                 }
                 if (expectedSize != null && total != expectedSize) {
@@ -606,7 +675,9 @@ class PluginIndexClient @Inject constructor(
 
     private fun readCache(file: File): PluginIndexDocument? {
         if (!file.isFile) return null
-        return runCatching { PluginIndexParser.parse(file.readBytes()) }.getOrNull()
+        return runCatching { PluginIndexParser.parse(file.readBytes()) }
+            .onFailure { FileLogger.w(TAG, "读取插件索引缓存失败", it) }
+            .getOrNull()
     }
 
     private fun storeRankingUrl(indexUrl: String): String? {
@@ -635,7 +706,8 @@ class PluginIndexClient @Inject constructor(
             DataInputStream(input).readFully(bytes)
             if (input.read() == -1) parseStoreRanking(bytes) else null
         }
-    } catch (_: IOException) {
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "读取插件商店排行缓存失败", e)
         null
     }
 
@@ -657,9 +729,8 @@ class PluginIndexClient @Inject constructor(
     private fun parseStoreRanking(bytes: ByteArray): PluginStoreRanking? {
         val stats = try {
             PluginIndexJson.decodeFromString<StoreRankingDocument>(bytes.decodeToString(throwOnInvalidSequence = true))
-        } catch (_: IllegalArgumentException) {
-            return null
-        } catch (_: CharacterCodingException) {
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "解析插件商店排行失败", e)
             return null
         }
         if (stats.schemaVersion != STORE_RANKING_SCHEMA_VERSION || stats.plugins.size > MAX_STORE_RANKING_ENTRIES) return null

@@ -2,6 +2,7 @@ package com.hulicode.feature.plugin.presentation.drawer
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.domain.PluginWorkspaceTool
 import com.hulicode.feature.workspace.domain.repository.WorkspaceRepository
@@ -9,6 +10,7 @@ import com.hulicode.feature.workspace.domain.ProjectToolItem
 import com.hulicode.feature.workspace.domain.ProjectToolsRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -36,8 +38,25 @@ class ProjectToolsViewModel @Inject constructor(
     val activePluginTools: StateFlow<List<PluginWorkspaceTool>> = pluginManager.plugins.combine(
         MutableStateFlow(Unit)
     ) { _, _ ->
-        pluginManager.activeWorkspaceTools()
+        try {
+            pluginManager.activeWorkspaceTools()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "读取插件工作区工具失败", e)
+            emptyList()
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "项目工具任务失败: $label", e)
+        }
+    }
 
     /** 当前正在查看的工具 */
     private val _selectedTool = MutableStateFlow<PluginWorkspaceTool?>(null)
@@ -56,8 +75,15 @@ class ProjectToolsViewModel @Inject constructor(
      */
     suspend fun selectToolByKey(key: String) {
         if (_selectedTool.value?.key == key) return
-        val tool = withContext(Dispatchers.IO) {
-            pluginManager.activeWorkspaceTools().firstOrNull { it.key == key }
+        val tool = try {
+            withContext(Dispatchers.IO) {
+                pluginManager.activeWorkspaceTools().firstOrNull { it.key == key }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "按 key 还原项目工具失败: $key", e)
+            null
         }
         _selectedTool.value = tool
     }
@@ -65,14 +91,18 @@ class ProjectToolsViewModel @Inject constructor(
     /** 将工具添加到当前项目 */
     fun addToolToProject(tool: PluginWorkspaceTool, languageTag: String = "zh-CN") {
         viewModelScope.launch {
-            projectToolsRepository.addTool(tool, languageTag)
+            guarded("addTool") { projectToolsRepository.addTool(tool, languageTag) }
         }
     }
 
     /** 从当前项目移除工具 */
     fun removeToolFromProject(toolKey: String) {
         viewModelScope.launch {
-            projectToolsRepository.removeTool(toolKey)
+            guarded("removeTool") { projectToolsRepository.removeTool(toolKey) }
         }
+    }
+
+    private companion object {
+        const val TAG = "ProjectToolsViewModel"
     }
 }

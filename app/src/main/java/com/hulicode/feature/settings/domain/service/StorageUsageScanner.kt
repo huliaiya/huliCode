@@ -4,6 +4,7 @@ import android.content.Context
 import com.hulicode.R
 import com.hulicode.core.util.AILogger
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.util.JankLogger
 import com.hulicode.core.util.compareVersions as compareCoreVersions
 import com.hulicode.core.util.parseVersionTag
@@ -143,7 +144,7 @@ class StorageUsageScanner @Inject constructor(
      * 远程 SSH 的 profile 没有本地 rootfs，天然不会出现在这里。
      */
     private suspend fun containerEntry(cancelled: () -> Boolean): StorageEntry {
-        val nameById = runCatching { containerSettingsRepository.customProfilesFlow.first() }
+        val nameById = runCatchingNonFatal { containerSettingsRepository.customProfilesFlow.first() }
             .getOrDefault(emptyList())
             .associate { it.id to it.name }
         val dirs = context.filesDir.listFiles { f: File ->

@@ -9,6 +9,9 @@ import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.execution.domain.ContainerInstaller
 import java.io.File
 import java.io.FileNotFoundException
@@ -30,6 +33,7 @@ import java.util.LinkedList
 class WorkspaceDocumentsProvider : DocumentsProvider() {
 
     private companion object {
+        const val TAG = "WorkspaceDocuments"
         const val ALL_MIME_TYPES = "*/*"
         const val MAX_SEARCH_RESULTS = 50
 
@@ -74,9 +78,46 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     private fun ctx() =
         context ?: throw IllegalStateException("Provider context unavailable")
 
-    override fun onCreate(): Boolean = true
+    /**
+     * 非协程系统回调隔离（DocumentsProvider 由系统进程经 Binder 调用，
+     * 抛普通 Exception 会崩本进程）：[FileNotFoundException] 是 SAF 契约
+     * 异常（不存在/越界）原样上抛；其余普通 Exception 记日志后走
+     * fail-closed 兜底（空游标/拒绝/false，绝不放行越界访问）；
+     * Error 与取消仍上抛（口径见 FatalErrorPolicy）。
+     */
+    private inline fun <T> isolatedQuery(label: String, fallback: () -> T, block: () -> T): T =
+        try {
+            block()
+        } catch (e: FileNotFoundException) {
+            throw e
+        } catch (t: Throwable) {
+            t.rethrowIfFatalOrCancellation()
+            FileLogger.e(TAG, "$label 回调异常（已隔离）", t)
+            fallback()
+        }
 
-    override fun queryRoots(projection: Array<out String>?): Cursor {
+    /** 同 [isolatedQuery]，但兜底是转成契约异常 [FileNotFoundException] 拒绝本次操作。 */
+    private inline fun <T> isolatedDocument(label: String, block: () -> T): T =
+        try {
+            block()
+        } catch (e: FileNotFoundException) {
+            throw e
+        } catch (t: Throwable) {
+            t.rethrowIfFatalOrCancellation()
+            FileLogger.e(TAG, "$label 回调异常（已隔离，转 FileNotFound 拒绝）", t)
+            throw FileNotFoundException("$label failed").apply { initCause(t) }
+        }
+
+    override fun onCreate(): Boolean =
+        isolatedQuery("DocumentsProvider onCreate", { false }) { true }
+
+    override fun queryRoots(projection: Array<out String>?): Cursor =
+        isolatedQuery(
+            "DocumentsProvider queryRoots",
+            { MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION) }
+        ) { queryRootsInternal(projection) }
+
+    private fun queryRootsInternal(projection: Array<out String>?): Cursor {
         val result = MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION)
         addRoot(result, baseDir(), ctx().getString(R.string.app_name))
         return result
@@ -99,13 +140,28 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
+    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
+        isolatedQuery(
+            "DocumentsProvider queryDocument",
+            { MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION) }
+        ) { queryDocumentInternal(documentId, projection) }
+
+    private fun queryDocumentInternal(documentId: String, projection: Array<out String>?): Cursor {
         val result = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
         includeFile(result, documentId, null)
         return result
     }
 
     override fun queryChildDocuments(
+        parentDocumentId: String,
+        projection: Array<out String>?,
+        sortOrder: String?,
+    ): Cursor = isolatedQuery(
+        "DocumentsProvider queryChildDocuments",
+        { MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION) }
+    ) { queryChildDocumentsInternal(parentDocumentId, projection, sortOrder) }
+
+    private fun queryChildDocumentsInternal(
         parentDocumentId: String,
         projection: Array<out String>?,
         sortOrder: String?,
@@ -127,6 +183,14 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         documentId: String,
         mode: String,
         signal: CancellationSignal?,
+    ): ParcelFileDescriptor = isolatedDocument("DocumentsProvider openDocument") {
+        openDocumentInternal(documentId, mode, signal)
+    }
+
+    private fun openDocumentInternal(
+        documentId: String,
+        mode: String,
+        signal: CancellationSignal?,
     ): ParcelFileDescriptor {
         val file = fileForDocId(documentId)
         val accessMode = ParcelFileDescriptor.parseMode(mode)
@@ -136,6 +200,14 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     override fun createDocument(
+        parentDocumentId: String,
+        mimeType: String,
+        displayName: String,
+    ): String = isolatedDocument("DocumentsProvider createDocument") {
+        createDocumentInternal(parentDocumentId, mimeType, displayName)
+    }
+
+    private fun createDocumentInternal(
         parentDocumentId: String,
         mimeType: String,
         displayName: String,
@@ -169,11 +241,15 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     override fun deleteDocument(documentId: String) {
+        isolatedDocument("DocumentsProvider deleteDocument") { deleteDocumentInternal(documentId) }
+    }
+
+    private fun deleteDocumentInternal(documentId: String) {
         val file = fileForDocId(documentId)
         if (file.canonicalFile == baseDir().canonicalFile) {
             throw FileNotFoundException("Cannot delete the root directory")
         }
-        val ok = runCatching { deleteTreeNoFollow(file) }.getOrDefault(false)
+        val ok = runCatchingNonFatal { deleteTreeNoFollow(file) }.getOrDefault(false)
         if (!ok) {
             throw FileNotFoundException("Failed to delete document: $documentId")
         }
@@ -195,9 +271,20 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     override fun getDocumentType(documentId: String): String =
-        mimeType(fileForDocId(documentId))
+        isolatedDocument("DocumentsProvider getDocumentType") {
+            mimeType(fileForDocId(documentId))
+        }
 
     override fun querySearchDocuments(
+        rootId: String,
+        query: String,
+        projection: Array<out String>?,
+    ): Cursor = isolatedQuery(
+        "DocumentsProvider querySearchDocuments",
+        { MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION) }
+    ) { querySearchDocumentsInternal(rootId, query, projection) }
+
+    private fun querySearchDocumentsInternal(
         rootId: String,
         query: String,
         projection: Array<out String>?,
@@ -213,7 +300,7 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
 
         while (pending.isNotEmpty() && result.count < MAX_SEARCH_RESULTS) {
             val file = pending.removeFirst()
-            val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+            val canonical = runCatchingNonFatal { file.canonicalPath }.getOrNull() ?: continue
             if (!isWithinExposedRoots(file) ||
                 (canonical != rootCanonical && !canonical.startsWith("$rootCanonical/")) ||
                 !visited.add(canonical)
@@ -227,9 +314,14 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
         return result
     }
 
-    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean {
-        val parent = runCatching { fileForDocId(parentDocumentId).canonicalPath }.getOrNull() ?: return false
-        val child = runCatching { fileForDocId(documentId).canonicalPath }.getOrNull() ?: return false
+    override fun isChildDocument(parentDocumentId: String, documentId: String): Boolean =
+        isolatedQuery("DocumentsProvider isChildDocument", { false }) {
+            isChildDocumentInternal(parentDocumentId, documentId)
+        }
+
+    private fun isChildDocumentInternal(parentDocumentId: String, documentId: String): Boolean {
+        val parent = runCatchingNonFatal { fileForDocId(parentDocumentId).canonicalPath }.getOrNull() ?: return false
+        val child = runCatchingNonFatal { fileForDocId(documentId).canonicalPath }.getOrNull() ?: return false
         return child != parent && child.startsWith("$parent/") &&
             isWithinExposedRoots(File(child))
     }
@@ -249,8 +341,8 @@ class WorkspaceDocumentsProvider : DocumentsProvider() {
     }
 
     private fun isWithinExposedRoots(file: File): Boolean {
-        val path = runCatching { file.canonicalPath }.getOrNull() ?: return false
-        val base = runCatching { baseDir().canonicalPath }.getOrNull() ?: return false
+        val path = runCatchingNonFatal { file.canonicalPath }.getOrNull() ?: return false
+        val base = runCatchingNonFatal { baseDir().canonicalPath }.getOrNull() ?: return false
         if (path == base) return true
         val inRoots = listOf("projects", "hulicode").any { name ->
             val root = File(base, name).path

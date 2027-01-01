@@ -7,6 +7,8 @@ import com.hulicode.feature.agent.domain.notification.AgentNotificationKind
 import com.hulicode.feature.agent.domain.notification.NotificationOutcome
 import com.hulicode.feature.agent.domain.notification.PendingNotification
 import com.hulicode.feature.agent.domain.repository.MessageRepository
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
+import com.hulicode.feature.agent.domain.run.runCollectorLoop
 import com.hulicode.feature.agent.domain.session.AgentRunLiveSnapshot
 import com.hulicode.feature.agent.domain.session.AgentRunSnapshot
 import com.hulicode.feature.agent.domain.session.AgentRunStateStore
@@ -21,7 +23,6 @@ import com.hulicode.feature.agent.domain.subagent.SubAgentRunState
 import com.hulicode.feature.agent.domain.subagent.SubAgentRunStateResolver
 import com.hulicode.feature.agent.presentation.SubAgentCardState
 import com.hulicode.feature.agent.presentation.SubAgentCardStatus
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,31 +61,23 @@ internal class SubAgentEventCoordinator(
     private var lastLiveExcerptAt = 0L
 
     init {
+        // 重启环收集：此前 catch 后直接退出，单个异常就让卡片状态/实时
+        // 输出收集永久静默冻结；StateFlow 重收集重放当前值即可自愈。
         scope.launch {
-            try {
+            runCollectorLoop("子代理卡片状态") {
                 agentRunStateStore.states.collect { snapshots -> reconcileCardStates(snapshots) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // 取消经 collect 尾调用补全时会以 KotlinNothingValueException 逃逸成未捕获异常，这里归位；
-                // 其余真实异常同样不外泄到进程级处理器。
-                FileLogger.w(TAG, "子代理卡片状态收集异常退出", e)
             }
         }
         scope.launch {
-            try {
+            runCollectorLoop("子代理实时输出") {
                 agentRunStateStore.liveSnapshots.collect { liveSnapshots -> publishLiveExcerpts(liveSnapshots) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                FileLogger.w(TAG, "子代理实时输出收集异常退出", e)
             }
         }
     }
 
     fun markSubAgentRunning(subSessionId: String) {
         scope.launch {
-            val session = runCatching { sessionUseCase.getSessionById(subSessionId) }.getOrNull()
+            val session = runCatchingCancellable { sessionUseCase.getSessionById(subSessionId) }.getOrNull()
             val card = SubAgentCardState(
                 subSessionId = subSessionId,
                 agentName = session?.subagentType?.takeIf { it.isNotBlank() && it != "subagent" },
@@ -147,7 +140,7 @@ internal class SubAgentEventCoordinator(
             val title = sessionUseCase.getSessionById(event.subSessionId)?.title ?: context.getString(R.string.subagent_card_default_agent)
             val digest = if (event.type == SubAgentEventType.COMPLETED) {
                 withContext(Dispatchers.IO) {
-                    runCatching {
+                    runCatchingCancellable {
                         SubAgentDigester.digest(messageRepository.getMessagesBySessionOnce(event.subSessionId))
                     }
                         .onFailure { FileLogger.w(TAG, "子代理结果摘要提取失败: ${event.subSessionId}", it) }

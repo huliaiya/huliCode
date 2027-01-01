@@ -3,6 +3,8 @@ package com.hulicode.feature.editor.domain.lsp
 import com.hulicode.core.util.AppCoroutineExceptionHandler
 
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.editor.data.lsp.LspRuntimeException
 import com.hulicode.feature.editor.data.lsp.LspRuntimeFailure
@@ -279,7 +281,7 @@ internal class LspDocumentSessionImpl(
                     evaluateLocked()
                     return@withLock
                 }
-                val spec = runCatching {
+                val spec = runCatchingNonFatal {
                     context.plugins.servers.first().firstOrNull {
                         it.id == serverId && it.matches(doc.relativePath) && context.plugins.isCurrent(it)
                     }
@@ -380,7 +382,7 @@ internal class LspDocumentSessionImpl(
                     emitUnavailable()
                     return@withLock
                 }
-                val profile = runCatching { context.containerSettings.activeProfileFlow.first() }.getOrNull()
+                val profile = runCatchingNonFatal { context.containerSettings.activeProfileFlow.first() }.getOrNull()
                     ?: return@withLock
                 activeProfile = profile
                 if (!runCatching { context.runtime.supports(profile) }.getOrDefault(false)) {
@@ -414,7 +416,7 @@ internal class LspDocumentSessionImpl(
                     context.runtime.prepareContainer(profile)
                     if (clearMemoryPause && pauseReason == LspPauseReason.MEMORY) pauseReason = null
                 } catch (t: Throwable) {
-                    if (t is CancellationException) throw t
+                    t.rethrowIfFatalOrCancellation()
                     FileLogger.w(TAG, "准备 LSP 容器失败: ${(t as? LspRuntimeException)?.reason ?: t.javaClass.simpleName}")
                     val failure = (t as? LspRuntimeException)?.reason?.let(::statusForRuntimeFailure)
                         ?: LspStatus.FAILED
@@ -657,7 +659,7 @@ internal class LspDocumentSessionImpl(
 
         val boundWorkspace = requireNotNull(context.workspace)
 
-        val settings = runCatching { context.editorSettings.settingsFlow.first() }.getOrNull()
+        val settings = runCatchingNonFatal { context.editorSettings.settingsFlow.first() }.getOrNull()
         if (settings == null) {
             // 读不到设置时按关闭处理，避免未经用户确认启动进程。
             stopClientLocked(immediate = true)
@@ -683,8 +685,8 @@ internal class LspDocumentSessionImpl(
             return
         }
 
-        val profile = runCatching { context.containerSettings.activeProfileFlow.first() }.getOrNull()
-        if (profile == null || !runCatching { context.runtime.supports(profile) }.getOrDefault(false)) {
+        val profile = runCatchingNonFatal { context.containerSettings.activeProfileFlow.first() }.getOrNull()
+        if (profile == null || !runCatchingNonFatal { context.runtime.supports(profile) }.getOrDefault(false)) {
             stopClientLocked(immediate = true)
             emitUnavailable()
             return
@@ -802,7 +804,7 @@ internal class LspDocumentSessionImpl(
                 )
                 if (snapshotFullySynced()) scheduleDiagnostics()
             } catch (t: Throwable) {
-                if (t is CancellationException) throw t
+                t.rethrowIfFatalOrCancellation()
                 FileLogger.w(TAG, "复用 LSP server 时同步文档失败: ${t.javaClass.simpleName}")
                 stopClientLocked(immediate = true)
                 emit(
@@ -1063,7 +1065,7 @@ internal class LspDocumentSessionImpl(
             }
             if (snapshotFullySynced()) scheduleDiagnostics()
         } catch (t: Throwable) {
-            if (t is CancellationException) throw t
+            t.rethrowIfFatalOrCancellation()
             FileLogger.w(TAG, "打开 LSP 文档失败: ${spec.id} (${t.javaClass.simpleName})")
             stopClientLocked(immediate = true)
             emit(
@@ -1229,7 +1231,7 @@ internal class LspDocumentSessionImpl(
     }
 
     private fun onClientOperationFailure(client: LspClient, t: Throwable) {
-        if (t is CancellationException) throw t
+        t.rethrowIfFatalOrCancellation()
         if (closed) return
         if (client.terminated.isCompleted || context.processHost.isExpectedStop(client)) {
             // terminated 监听负责状态迁移，这里只避免把主动停止误报成失败。

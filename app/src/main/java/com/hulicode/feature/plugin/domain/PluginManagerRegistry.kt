@@ -16,6 +16,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.withLock
@@ -102,7 +103,9 @@ internal suspend fun PluginManager.applyPluginTheme(theme: PluginTheme, slots: S
             try {
                 repository.apply(pack, slots)
                 true
-            } catch (e: IOException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 FileLogger.w(PluginManager.TAG, "应用主题包失败: ${theme.key}", e)
                 false
             }
@@ -134,7 +137,9 @@ internal suspend fun PluginManager.mutateRecords(block: suspend (List<InstalledP
                 val next = block(_plugins.value) ?: return@withLock false
                 if (next != _plugins.value) publish(next)
                 true
-            } catch (e: IOException) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 FileLogger.e(PluginManager.TAG, "更新插件记录失败", e)
                 false
             }
@@ -316,6 +321,10 @@ internal fun PluginManager.entryExists(file: File): Boolean = try {
     true
 } catch (_: NoSuchFileException) {
     false
+} catch (e: Throwable) {
+    // 存在性不明时不能当不存在（会误判事务/备份），转 IO 错误走回滚与失败路径。
+    FileLogger.e(PluginManager.TAG, "检查插件目录存在性失败: ${file.name}", e)
+    throw IOException("无法检查插件目录: ${file.name}", e)
 }
 
 internal fun PluginManager.checkCleanupParents(file: File) {
@@ -355,7 +364,7 @@ internal fun PluginManager.deleteTree(file: File) {
 internal inline fun PluginManager.cleanup(block: () -> Unit): Boolean = try {
     block()
     true
-} catch (e: IOException) {
+} catch (e: Throwable) {
     FileLogger.w(PluginManager.TAG, "插件存储操作失败", e)
     false
 }

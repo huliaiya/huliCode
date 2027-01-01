@@ -5,6 +5,7 @@ import com.hulicode.core.util.AppCoroutineExceptionHandler
 import android.content.Context
 import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.workspace.watch.FileChangeHub
 import com.hulicode.feature.execution.domain.LinuxContainerEngine
 import com.hulicode.feature.credentials.domain.model.GitCredential
@@ -232,7 +233,7 @@ class CredentialRequestBridge @Inject constructor(
         FileLogger.i(TAG, "收到凭据请求 host=$host id=$requestId")
 
         // 已保存凭据自动回填：git 操作前先刷新过期 OAuth token。
-        val saved = runCatching {
+        val saved = runCatchingNonFatal {
             val candidates = credentialRepository.getAll().first()
                 .filter {
                     it.host == host && it.token.isNotBlank() &&
@@ -417,7 +418,7 @@ class CredentialRequestBridge @Inject constructor(
             timeoutJobs.remove(requestId)?.cancel()
             val host = entry.savedHost
             val username = entry.savedUsername
-            val saved = if (host == null || username == null) null else runCatching {
+            val saved = if (host == null || username == null) null else runCatchingNonFatal {
                 credentialRepository.getAll().first()
                     .firstOrNull {
                         it.host == host && it.username == username && it.token.isNotBlank() &&

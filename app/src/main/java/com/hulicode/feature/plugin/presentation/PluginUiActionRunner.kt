@@ -91,11 +91,12 @@ class PluginUiActionRunner @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "插件槽位动作失败: ${entry.pluginId}/${entry.localId}", e)
                 PluginUiActionResult(message = e.message ?: context.getString(R.string.plugin_runtime_failed))
             }
-            onResult(result)
+            runCatching { onResult(result) }
+                .onFailure { FileLogger.w(TAG, "插件槽位动作结果回调失败: ${entry.pluginId}/${entry.localId}", it) }
         }
     }
 

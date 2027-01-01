@@ -114,7 +114,7 @@ class PluginTipManager @Inject constructor(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "插件 tip 动作失败: ${tip.pluginId}/$handler", e)
         }
     }

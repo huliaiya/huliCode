@@ -1,7 +1,9 @@
 package com.hulicode.feature.plugin.presentation
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.data.index.PluginIndexSourceRepository
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,33 +28,52 @@ class PluginIndexSettingsState @Inject constructor(
 
     private var indexSourceSaveJob: Job? = null
 
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件索引设置任务失败: $label", e)
+        }
+    }
+
     /** 从持久化读取初始值；输入框已有内容时不覆盖。 */
     fun observe(scope: CoroutineScope) {
         scope.launch {
-            val urls = indexSourceRepository.customIndexUrls.first()
-            if (_indexSourceText.value.isEmpty()) _indexSourceText.value = urls.joinToString("\n")
+            guarded("observe") {
+                val urls = indexSourceRepository.customIndexUrls.first()
+                if (_indexSourceText.value.isEmpty()) _indexSourceText.value = urls.joinToString("\n")
+            }
         }
     }
 
     /** 索引仓库按输入行保存；停顿后再落盘，避免每个按键都写一次 DataStore。 */
     fun setIndexSourceText(text: String, scope: CoroutineScope) {
         _indexSourceText.value = text
-        indexSourceSaveJob?.cancel()
+        runCatching { indexSourceSaveJob?.cancel() }
+            .onFailure { FileLogger.w(TAG, "取消插件索引设置保存失败", it) }
         indexSourceSaveJob = scope.launch(Dispatchers.IO) {
-            delay(SETTINGS_SAVE_DEBOUNCE_MS)
-            indexSourceRepository.setCustomSources(text.lines())
+            guarded("setIndexSourceText") {
+                delay(SETTINGS_SAVE_DEBOUNCE_MS)
+                indexSourceRepository.setCustomSources(text.lines())
+            }
         }
     }
 
     /** 关闭插件设置弹层时立即落盘，避免刚改完就切走而丢掉暂停写入。 */
     fun save(scope: CoroutineScope) {
-        indexSourceSaveJob?.cancel()
+        runCatching { indexSourceSaveJob?.cancel() }
+            .onFailure { FileLogger.w(TAG, "取消插件索引设置保存失败", it) }
         scope.launch(Dispatchers.IO) {
-            indexSourceRepository.setCustomSources(_indexSourceText.value.lines())
+            guarded("save") {
+                indexSourceRepository.setCustomSources(_indexSourceText.value.lines())
+            }
         }
     }
 
     private companion object {
+        const val TAG = "PluginIndexSettings"
         const val SETTINGS_SAVE_DEBOUNCE_MS = 500L
     }
 }

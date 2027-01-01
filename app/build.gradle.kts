@@ -269,6 +269,11 @@ android {
             )
         }
         resources {
+            // 全局协程异常处理器靠 ServiceLoader 注册：本应用与
+            // kotlinx-coroutines-android 都带同名 services 文件，必须合并
+            // 而非二选一，否则 AppCoroutineExceptionHandler 注册会被覆盖丢弃
+            // （启动自检 GlobalCoroutineHandlerGuard 会落日志并启用缺失兜底）。
+            merges += "META-INF/services/kotlinx.coroutines.CoroutineExceptionHandler"
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/DEPENDENCIES"
             excludes += "META-INF/LICENSE"

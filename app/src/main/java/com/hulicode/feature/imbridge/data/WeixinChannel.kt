@@ -89,7 +89,8 @@ suspend fun loginWeixinWithQrcode(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Throwable) {
+            imBoundaryLog("WeixinChannel", "微信扫码状态轮询失败，继续等待", e)
             null
         }
         if (resp == null) {
@@ -189,13 +190,13 @@ class WeixinChannel(
         scope?.cancel()
         scope = null
         if (wasRunning && !tokenStale) {
-            CoroutineScope(Dispatchers.IO).launch {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + AppCoroutineExceptionHandler()).launch {
                 runCatching {
                     postJson("ilink/bot/msg/notifystop", JSONObject().put("base_info", baseInfo()))
-                }
+                }.imRethrowCancellation("WeixinChannel", "微信停止通知发送失败")
             }
         }
-        onStatus("stopped", null)
+        imIsolateCallback("WeixinChannel", "微信状态回调失败") { onStatus("stopped", null) }
     }
 
     private suspend fun runLoop() {
@@ -207,9 +208,12 @@ class WeixinChannel(
                 getUpdates()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (!running) break
-                onStatus("error", (e.message ?: "连接失败").take(200))
+                imBoundaryLog("WeixinChannel", "微信长轮询失败，退避重试", e)
+                imIsolateCallback("WeixinChannel", "微信状态回调失败") {
+                    onStatus("error", (e.message ?: "连接失败").take(200))
+                }
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
                 continue
@@ -223,6 +227,7 @@ class WeixinChannel(
                 onStatus("idle", "登录凭证已失效，请重新扫码")
                 running = false
                 runCatching { onCredentialExpired() }
+                    .onFailure { imBoundaryLog("WeixinChannel", "微信凭证失效回调失败", it) }
                 break
             }
             if (code != 0) {
@@ -240,8 +245,11 @@ class WeixinChannel(
                 val raw = msgs.optJSONObject(i) ?: continue
                 val key = raw.optString("message_id").ifBlank { raw.opt("seq")?.toString().orEmpty() }
                 if (!firstTime(key)) continue
-                val inbound = runCatching { toInbound(raw) }.getOrNull() ?: continue
+                val inbound = runCatching { toInbound(raw) }
+                    .imRethrowCancellation("WeixinChannel", "微信入站消息转换失败")
+                    .getOrNull() ?: continue
                 runCatching { onMessage(inbound) }
+                    .onFailure { imBoundaryLog("WeixinChannel", "微信消息回调失败", it) }
             }
             // 成功轮次最小间隔 1s：服务端若立即返回空结果，防忙等打满网络。
             val elapsedMs = (System.nanoTime() - roundStartedAtNs) / 1_000_000L
@@ -289,7 +297,9 @@ class WeixinChannel(
                             )
                         }
                     }
-                    val bytes = runCatching { downloadMedia(mediaCopy, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }.getOrNull() ?: continue
+                    val bytes = runCatching { downloadMedia(mediaCopy, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }
+                        .imRethrowCancellation("WeixinChannel", "微信图片下载失败")
+                        .getOrNull() ?: continue
                     attachmentBytesTotal += bytes.size
                     attachments += InboundAttachment(
                         kind = AttachmentKind.IMAGE,
@@ -301,7 +311,9 @@ class WeixinChannel(
                 4 -> {
                     val file = item.optJSONObject("file_item") ?: continue
                     val media = file.optJSONObject("media") ?: continue
-                    val bytes = runCatching { downloadMedia(media, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }.getOrNull() ?: continue
+                    val bytes = runCatching { downloadMedia(media, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }
+                        .imRethrowCancellation("WeixinChannel", "微信文件下载失败")
+                        .getOrNull() ?: continue
                     attachmentBytesTotal += bytes.size
                     attachments += InboundAttachment(
                         kind = AttachmentKind.FILE,
@@ -312,7 +324,9 @@ class WeixinChannel(
                 }
                 5 -> {
                     val media = item.optJSONObject("video_item")?.optJSONObject("media") ?: continue
-                    val bytes = runCatching { downloadMedia(media, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }.getOrNull() ?: continue
+                    val bytes = runCatching { downloadMedia(media, MAX_INBOUND_TOTAL_BYTES - attachmentBytesTotal) }
+                        .imRethrowCancellation("WeixinChannel", "微信视频下载失败")
+                        .getOrNull() ?: continue
                     attachmentBytesTotal += bytes.size
                     attachments += InboundAttachment(
                         kind = AttachmentKind.VIDEO,
@@ -496,10 +510,16 @@ class WeixinChannel(
                         ?: throw IOException("CDN 响应缺少 x-encrypted-param")
                     return UploadedMedia(downloadParam, bytesToHex(aesKey), plainSize, cipherSize)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 if (e.message?.contains("CDN 拒绝上传") == true) throw e
                 if (attempt < 3) delay(1_000L * attempt)
+            } catch (e: Throwable) {
+                // Error 不重试，记录后交发送边界降级。
+                imBoundaryLog("WeixinChannel", "微信 CDN 上传失败", e)
+                throw e
             }
         }
         throw lastError ?: IOException("CDN 上传失败")

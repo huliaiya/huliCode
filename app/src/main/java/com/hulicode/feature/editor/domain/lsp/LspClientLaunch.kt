@@ -1,10 +1,10 @@
 package com.hulicode.feature.editor.domain.lsp
 
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.feature.execution.domain.ContainerProfile
 import com.hulicode.feature.editor.data.lsp.LspRuntimeException
 import com.hulicode.feature.editor.data.lsp.LspRuntimeFailure
-import kotlinx.coroutines.CancellationException
 
 /**
  * evaluateLocked 的「启动/复用 server」阶段：进程 key、复用判定、启动与启动后的前置条件复核。
@@ -111,7 +111,7 @@ internal class LspClientLaunch(private val context: LspSessionContext) {
             }
         )
     } catch (t: Throwable) {
-        if (t is CancellationException) throw t
+        t.rethrowIfFatalOrCancellation()
         val failure = classifyStartFailure(t, spec)
         StartResult.Failed(
             status = failure,

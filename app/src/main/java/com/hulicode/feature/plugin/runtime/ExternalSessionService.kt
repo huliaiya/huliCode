@@ -142,7 +142,7 @@ class ExternalSessionService @Inject constructor(
                         }
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         FileLogger.w(TAG, "[${source.key}] refresh failed", e)
                         store.setError(source.pluginId, sourceId, e.message ?: "Refresh failed")
                     } finally {
@@ -182,7 +182,9 @@ class ExternalSessionService @Inject constructor(
 
     /** 该来源是否提供历史附件读取；未声明时 UI 保持文本降级。 */
     fun supportsAttachmentRead(sourceKey: String): Boolean {
-        val source = store.findSource(sourceKey) ?: runCatching { syncDeclaredSources() }.getOrNull()
+        val source = store.findSource(sourceKey) ?: runCatching { syncDeclaredSources() }
+            .onFailure { FileLogger.w(TAG, "同步外部会话来源失败: $sourceKey", it) }
+            .getOrNull()
             ?.firstOrNull { it.key == sourceKey }
         return !source?.handlers?.readAttachment.isNullOrBlank()
     }

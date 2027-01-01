@@ -1,5 +1,6 @@
 package com.hulicode.feature.editor.domain.lsp
 
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.workspace.model.Workspace
 import com.hulicode.feature.execution.domain.ContainerProfile
 import kotlinx.coroutines.flow.first
@@ -43,7 +44,7 @@ internal class LspServerSelection(private val context: LspSessionContext) {
         fallbackServers: List<LspServerSpec>,
         textTooLarge: Boolean
     ): Result {
-        val candidates = runCatching { context.plugins.servers.first() }.getOrDefault(fallbackServers)
+        val candidates = runCatchingNonFatal { context.plugins.servers.first() }.getOrDefault(fallbackServers)
             .filter { candidate ->
                 candidate.matches(doc.relativePath) &&
                     runCatching { context.plugins.isCurrent(candidate) }.getOrDefault(false)

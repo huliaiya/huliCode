@@ -25,6 +25,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
+import com.hulicode.core.util.runIsolatedCallback
 import com.hulicode.feature.editor.presentation.MarkdownPreviewViewModel
 import java.io.ByteArrayInputStream
 import kotlin.coroutines.CoroutineContext
@@ -54,6 +56,10 @@ internal fun MarkdownPreviewWebView(
     var webViewEpoch by remember { mutableIntStateOf(0) }
 
     val webView = remember(webViewEpoch, execution) {
+        // WebView provider 缺失/损坏（MissingWebViewPackageException 等）时
+        // 构造抛 Exception：隔离为 null 并退出预览，不让打开 Markdown 崩进程；
+        // Error 仍上抛。
+        runCatchingNonFatal {
         val assetLoader = viewModel.assetLoader(execution)
         val themedContext = ContextThemeWrapper(context, webViewThemeRes(dark))
         WebView(themedContext).apply {
@@ -76,8 +82,11 @@ internal fun MarkdownPreviewWebView(
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
+                    // 非协程回调隔离，兜底必须 fail-closed 返回 403：
+                    // 返回 null 会放行远程子资源读工作区文件。Error 上抛。
+                    return runIsolatedCallback("Markdown 预览 shouldInterceptRequest", forbiddenResponse()) {
                     val response = assetLoader.shouldInterceptRequest(request.url)
-                    if (response != null) return response
+                    if (response != null) return@runIsolatedCallback response
                     // 未被 assetLoader 应答的请求：预览页在 appassets 同源下运行，
                     // 远程脚本/样式/iframe/fetch 一旦放行就能读 /local/ 工作区文件。
                     // 只放行 https 图片/媒体（README 徽章图），其余一律 403；
@@ -86,44 +95,56 @@ internal fun MarkdownPreviewWebView(
                         .firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }?.value
                     val allowed = request.url.scheme.equals("https", ignoreCase = true) &&
                         dest?.lowercase() in setOf("image", "video", "audio")
-                    if (allowed) return null
+                    if (allowed) return@runIsolatedCallback null
                     FileLogger.v(TAG, "预览远程子资源已拦截: ${request.url} dest=$dest")
-                    return WebResourceResponse(
-                        "text/plain", "utf-8", 403, "Forbidden",
-                        mapOf("Cache-Control" to "no-store"),
-                        ByteArrayInputStream(ByteArray(0))
-                    )
+                    forbiddenResponse()
+                    }
                 }
 
                 override fun shouldOverrideUrlLoading(
                     view: WebView,
                     request: WebResourceRequest
                 ): Boolean {
+                    // 隔离兜底 true = 拦下导航（fail-closed），Error 上抛。
+                    return runIsolatedCallback("Markdown 预览 shouldOverrideUrlLoading", true) {
                     val url = request.url
                     // 页内锚点（#xxx）：仅 fragment 变化、path 与当前页面一致，放行交给 WebView 滚动
-                    if (url.fragment != null && url.path == view.url?.let { Uri.parse(it).path }) return false
+                    if (url.fragment != null && url.path == view.url?.let { Uri.parse(it).path }) {
+                        return@runIsolatedCallback false
+                    }
                     // 指向工作区的文件链接放行，让 WebView 就地导航（Markdown 由 assetLoader 渲染成预览页）
-                    if (viewModel.containerPathForUrl(url) != null) return false
+                    if (viewModel.containerPathForUrl(url) != null) return@runIsolatedCallback false
                     // 其余（外链等）一律拦下
-                    return true
+                    true
+                    }
                 }
 
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
+                    // 隔离兜底 true = 已处理渲染进程退出（返回 false 系统会杀进程）。
+                    return runIsolatedCallback("Markdown 预览 onRenderProcessGone", true) {
                     FileLogger.e(TAG, "Markdown 预览渲染进程退出: didCrash=${detail?.didCrash()}")
                     (view?.parent as? ViewGroup)?.removeView(view)
-                    runCatching { view?.destroy() }
+                    runCatchingNonFatal { view?.destroy() }
                     if (webViewEpoch < 1) {
                         webViewEpoch += 1
                     } else {
                         exitPreview()
                     }
-                    return true
+                    true
+                    }
                 }
             }
         }
+        }.onFailure { FileLogger.e(TAG, "Markdown 预览 WebView 创建失败，退出预览", it) }
+            .getOrNull()
+    }
+
+    if (webView == null) {
+        LaunchedEffect(Unit) { exitPreview() }
+        return
     }
 
     // WebView 的 isLightTheme 由上下文主题决定，深色切换时同步更新，避免滚动条等控件配色不匹配。
@@ -133,22 +154,35 @@ internal fun MarkdownPreviewWebView(
     }
 
     DisposableEffect(webView) {
-        onDispose { runCatching { webView.destroy() } }
+        onDispose { runCatchingNonFatal { webView.destroy() } }
     }
 
     LaunchedEffect(webView, text, path, dark) {
-        val html = viewModel.buildHtml(text, dark)
-        webView.loadDataWithBaseURL(viewModel.baseUrl(path, execution), html, "text/html", "utf-8", null)
+        // loadDataWithBaseURL 在渲染进程已退出时可抛 Exception：隔离只记日志，
+        // onRenderProcessGone 会负责重建/退出。取消与 Error 仍上抛。
+        runCatchingNonFatal {
+            val html = viewModel.buildHtml(text, dark)
+            webView.loadDataWithBaseURL(viewModel.baseUrl(path, execution), html, "text/html", "utf-8", null)
+        }.onFailure { FileLogger.e(TAG, "Markdown 预览加载失败", it) }
     }
 
     BackHandler(enabled = backHandlerEnabled) {
-        if (webView.canGoBack()) webView.goBack() else exitPreview()
+        runIsolatedCallback("Markdown 预览返回键", Unit) {
+            if (webView.canGoBack()) webView.goBack() else exitPreview()
+        }
     }
 
     androidx.compose.runtime.key(webView) {
         AndroidView(factory = { webView }, modifier = modifier)
     }
 }
+
+/** 预览子资源拦截的统一 403 响应（隔离兜底与正常拦截共用，fail-closed）。 */
+private fun forbiddenResponse(): WebResourceResponse = WebResourceResponse(
+    "text/plain", "utf-8", 403, "Forbidden",
+    mapOf("Cache-Control" to "no-store"),
+    ByteArrayInputStream(ByteArray(0))
+)
 
 private fun webViewThemeRes(dark: Boolean): Int =
     if (dark) R.style.Theme_HuliCode_WebView_Dark else R.style.Theme_HuliCode_WebView

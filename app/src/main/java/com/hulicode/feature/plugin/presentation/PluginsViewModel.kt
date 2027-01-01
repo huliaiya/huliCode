@@ -14,9 +14,11 @@ import com.hulicode.feature.plugin.domain.PluginManager
 import com.hulicode.feature.plugin.domain.PluginPreview
 import com.hulicode.feature.plugin.runtime.PluginDependencyUiState
 import com.hulicode.feature.plugin.runtime.PluginRuntimeStatus
+import com.hulicode.core.util.FileLogger
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -71,12 +73,27 @@ class PluginsViewModel @Inject constructor(
 
     val runtimeStatus: StateFlow<PluginRuntimeStatus?> = runtimeState.runtimeStatus
 
+    private suspend fun guarded(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件页任务失败: $label", e)
+        }
+    }
+
+    private fun step(label: String, block: () -> Unit) {
+        runCatching(block)
+            .onFailure { FileLogger.w(TAG, "插件页初始化步骤失败: $label", it) }
+    }
+
     init {
-        viewModelScope.launch(Dispatchers.IO) { manager.ensureLoaded() }
-        grants.observe(viewModelScope)
-        devProjectsCoordinator.observe(viewModelScope)
-        indexSettings.observe(viewModelScope)
-        runtimeState.refreshRuntimeStatus(viewModelScope)
+        viewModelScope.launch(Dispatchers.IO) { guarded("ensureLoaded") { manager.ensureLoaded() } }
+        step("grants") { grants.observe(viewModelScope) }
+        step("devProjects") { devProjectsCoordinator.observe(viewModelScope) }
+        step("indexSettings") { indexSettings.observe(viewModelScope) }
+        step("runtimeStatus") { runtimeState.refreshRuntimeStatus(viewModelScope) }
     }
 
     fun import(uri: Uri) {
@@ -167,7 +184,9 @@ class PluginsViewModel @Inject constructor(
         granted: Boolean
     ) {
         viewModelScope.launch(Dispatchers.IO) {
-            manager.setCapabilityGranted(plugin.id, capability, granted)
+            guarded("setCapabilityGranted") {
+                manager.setCapabilityGranted(plugin.id, capability, granted)
+            }
         }
     }
 
@@ -239,5 +258,9 @@ class PluginsViewModel @Inject constructor(
             post = post,
             pageContext = pageContext
         )
+    }
+
+    private companion object {
+        const val TAG = "PluginsViewModel"
     }
 }

@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.domain.session
 import com.hulicode.core.security.GitCommandGuard
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.ChatSession
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.MessageRole
 import com.hulicode.feature.agent.domain.model.REPO_BOUND_TOOL_NAME
 import com.hulicode.feature.execution.domain.CommandEngine
@@ -190,7 +191,7 @@ class SessionRepoAutoBinder @Inject constructor(
             pendingChecks.filter { it.sessionId == sessionId && (tabId == null || it.tabId == tabId) }
         }
         for (pending in due) {
-            val outcome = runCatching {
+            val outcome = runCatchingCancellable {
                 afterCommand(pending.sessionId, pending.root, pending.before)
             }.getOrElse {
                 FileLogger.w(TAG, "terminal 克隆自动绑定检测失败: ${it.message}", it)
@@ -330,11 +331,11 @@ class SessionRepoAutoBinder @Inject constructor(
 
     /** 沿 parentId 找到根会话（子代理克隆归根会话）；找不到/成环时回退原会话。 */
     private suspend fun resolveRootSession(sessionId: String): ChatSession? {
-        var session = runCatching { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return null
+        var session = runCatchingCancellable { sessionUseCase.getSessionById(sessionId) }.getOrNull() ?: return null
         val seen = mutableSetOf(session.id)
         repeat(8) {
             val parentId = session.parentId?.takeIf { it.isNotBlank() && it !in seen } ?: return session
-            val parent = runCatching { sessionUseCase.getSessionById(parentId) }.getOrNull() ?: return session
+            val parent = runCatchingCancellable { sessionUseCase.getSessionById(parentId) }.getOrNull() ?: return session
             seen += parent.id
             session = parent
         }
@@ -342,7 +343,7 @@ class SessionRepoAutoBinder @Inject constructor(
     }
 
     private suspend fun persistNote(sessionId: String, content: String) {
-        runCatching {
+        runCatchingCancellable {
             messagePersistenceUseCase.persist(
                 sessionId = sessionId,
                 role = MessageRole.TOOL,

@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.PortForwardException
 import com.hulicode.feature.execution.domain.PortForwardInfo
 import com.hulicode.feature.execution.domain.PortForwardManager
@@ -50,6 +51,11 @@ class PluginPortService @Inject constructor(
         throw e
     } catch (e: PortForwardException) {
         throw PluginHostException(e.code, e.message.orEmpty())
+    } catch (e: PluginHostException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w("PluginPortService", "插件端口转发调用失败", e)
+        throw PluginHostException("PORT_FORWARD_FAILED", e.message ?: e.javaClass.simpleName)
     }
 
     private fun readPort(element: JsonElement?): Int? {

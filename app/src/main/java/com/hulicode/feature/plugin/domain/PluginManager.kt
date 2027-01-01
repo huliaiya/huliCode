@@ -2,6 +2,7 @@ package com.hulicode.feature.plugin.domain
 
 import android.content.Context
 import com.hulicode.core.theme.ThemePackSlot
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ContainerInstaller
 import com.hulicode.feature.agent.domain.command.PluginSlashCommandContributions
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
@@ -22,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -168,29 +170,56 @@ class PluginManager internal constructor(
 
     internal val staged = ConcurrentHashMap<String, StagedPackage>()
 
+    /** 门面降级：取消重抛，其余 Throwable 记录后返回 [fallback]，不整进程死。 */
+    private suspend fun <T> guarded(label: String, fallback: () -> T, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "插件管理操作失败: $label", e)
+            fallback()
+        }
+
+    private fun <T> guardedSync(label: String, fallback: () -> T, block: () -> T): T =
+        runCatching(block)
+            .onFailure { FileLogger.e(TAG, "插件管理读取失败: $label", it) }
+            .getOrElse { fallback() }
+
     /** 首次调用时从磁盘读取安装记录；会做文件 IO，调用方不要放在主线程。 */
-    fun activeMcpServers(): List<PluginMcpServer> = collectActiveMcpServers()
+    fun activeMcpServers(): List<PluginMcpServer> =
+        guardedSync("activeMcpServers", { emptyList() }) { collectActiveMcpServers() }
 
-    override fun activeServerConfigs(): List<McpServerConfig> = activeMcpServers().map { it.config }
+    override fun activeServerConfigs(): List<McpServerConfig> =
+        guardedSync("activeServerConfigs", { emptyList() }) { activeMcpServers().map { it.config } }
 
-    fun activeHooks(): List<PluginHook> = collectActiveHooks()
+    fun activeHooks(): List<PluginHook> =
+        guardedSync("activeHooks", { emptyList() }) { collectActiveHooks() }
 
     fun ensureLoaded() {
         if (loaded) return
         synchronized(loadLock) {
             if (loaded) return
-            migrateLegacyRoot()
-            // 进程重启后不可能存在进行中的安装，暂存目录里的都是残留
-            cleanup { deleteTree(stagingDir) }
-            val legacyStaging = File(rootDir, "staging")
-            if (legacyStaging != stagingDir) cleanup { deleteTree(legacyStaging) }
-            dependencyStore.cleanupStaging()
-            val registry = loadRecords()
-            val recovered = !registry.failed && recoverInterruptedInstall(registry.records)
-            publish(registry.records.map { loadInstalled(it) })
-            migrateLegacyDependencies()
-            // registry 或事务恢复失败时保留目录，避免把待恢复的备份当成孤儿。
-            if (recovered) sweepOrphans(registry.records)
+            try {
+                migrateLegacyRoot()
+                // 进程重启后不可能存在进行中的安装，暂存目录里的都是残留
+                cleanup { deleteTree(stagingDir) }
+                val legacyStaging = File(rootDir, "staging")
+                if (legacyStaging != stagingDir) cleanup { deleteTree(legacyStaging) }
+                dependencyStore.cleanupStaging()
+                val registry = loadRecords()
+                val recovered = !registry.failed && recoverInterruptedInstall(registry.records)
+                publish(registry.records.map { loadInstalled(it) })
+                migrateLegacyDependencies()
+                // registry 或事务恢复失败时保留目录，避免把待恢复的备份当成孤儿。
+                if (recovered) sweepOrphans(registry.records)
+            } catch (e: Throwable) {
+                // 加载失败降级为空快照并标记已加载，避免每次调用重复抛错卡死界面；
+                // 不扫孤儿，refresh() 仍可重新读取恢复。
+                FileLogger.e(TAG, "加载插件安装记录失败，降级为空列表", e)
+                runCatching { publish(emptyList()) }
+                    .onFailure { FileLogger.w(TAG, "发布空插件列表失败", it) }
+            }
             loaded = true
             _isLoaded.value = true
         }
@@ -198,42 +227,52 @@ class PluginManager internal constructor(
 
     /** 重新读取安装记录与清单；只更新界面快照，不重启已启用的插件运行时。 */
     suspend fun refresh() = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            ensureLoaded()
-            val loaded = loadRecords()
-            val recovered = !loaded.failed && recoverInterruptedInstall(loaded.records)
-            publish(loaded.records.map { loadInstalled(it) })
-            migrateLegacyDependencies()
-            if (recovered) sweepOrphans(loaded.records)
+        guarded("refresh", { Unit }) {
+            mutex.withLock {
+                ensureLoaded()
+                val loaded = loadRecords()
+                val recovered = !loaded.failed && recoverInterruptedInstall(loaded.records)
+                publish(loaded.records.map { loadInstalled(it) })
+                migrateLegacyDependencies()
+                if (recovered) sweepOrphans(loaded.records)
+            }
         }
     }
 
     /** 当前生效的插件技能：插件启用即可用。 */
-    fun activeSkills(): List<Skill> = collectActiveSkills()
+    fun activeSkills(): List<Skill> =
+        guardedSync("activeSkills", { emptyList() }) { collectActiveSkills() }
 
     /** 全部已读出的插件技能，不论插件是否启用。供设置页全量展示使用。 */
-    fun allSkills(): List<Skill> = collectAllSkills()
+    fun allSkills(): List<Skill> =
+        guardedSync("allSkills", { emptyList() }) { collectAllSkills() }
 
     /** 当前生效的插件子代理定义，条件同 [activeSkills]。 */
-    fun activeAgents(): List<AgentDefinition> = collectActiveAgents()
+    fun activeAgents(): List<AgentDefinition> =
+        guardedSync("activeAgents", { emptyList() }) { collectActiveAgents() }
 
     /**
      * 全部已读出的插件子代理定义，不论插件是否启用。已经派出去的子会话要靠它还原自己的提示词与工具集，
      * 停用只该拦住新的派发。
      */
-    fun allAgents(): List<AgentDefinition> = collectAllAgents()
+    fun allAgents(): List<AgentDefinition> =
+        guardedSync("allAgents", { emptyList() }) { collectAllAgents() }
 
     /** 当前生效的插件语言包；编辑器注册 TextMate 语法时使用。 */
-    fun activeLanguages(): List<PluginLanguage> = collectActiveLanguages()
+    fun activeLanguages(): List<PluginLanguage> =
+        guardedSync("activeLanguages", { emptyList() }) { collectActiveLanguages() }
 
     /** 当前生效的插件补全词表；编辑器打开文件时按扩展名 / 文件名筛选。 */
-    fun activeCompletions(): List<PluginCompletion> = collectActiveCompletions()
+    fun activeCompletions(): List<PluginCompletion> =
+        guardedSync("activeCompletions", { emptyList() }) { collectActiveCompletions() }
 
     /** 当前生效的插件工作区工具：插件启用即可用。 */
-    fun activeWorkspaceTools(): List<PluginWorkspaceTool> = collectActiveWorkspaceTools()
+    fun activeWorkspaceTools(): List<PluginWorkspaceTool> =
+        guardedSync("activeWorkspaceTools", { emptyList() }) { collectActiveWorkspaceTools() }
 
     /** 全部插件声明的工作区工具，供全部工具库展示添加。 */
-    fun allWorkspaceTools(): List<PluginWorkspaceTool> = collectAllWorkspaceTools()
+    fun allWorkspaceTools(): List<PluginWorkspaceTool> =
+        guardedSync("allWorkspaceTools", { emptyList() }) { collectAllWorkspaceTools() }
 
     /** 插件专属数据目录，对应桥里的 `data://` 根。 */
     fun dataDirFor(pluginId: String): File = File(dataRoot, pluginId)
@@ -246,14 +285,21 @@ class PluginManager internal constructor(
      * 在本地容器、插件安装目录里准备依赖；长操作不持锁，失败时保留未准备状态。
      * 没有运行时的纯声明式插件与没有依赖声明的运行时直接视为无需准备。
      */
-    suspend fun prepareDependencies(id: String): PluginDependencyResult = preparePluginDependencies(id)
+    suspend fun prepareDependencies(id: String): PluginDependencyResult =
+        guarded("prepareDependencies", { PluginDependencyResult.Failed("dependency preparation failed") }) {
+            preparePluginDependencies(id)
+        }
 
     /** 读取并校验 [input] 中的插件包，通过后暂存等待 [install]。同一时刻只保留一个待确认的暂存包。 */
     suspend fun preview(input: InputStream, development: Boolean = false): PluginPreviewResult =
-        stagePreview(input, development)
+        guarded(
+            "preview",
+            { PluginPreviewResult.Failed(listOf(PluginError(PluginErrorCode.STORAGE_FAILED, "preview failed"))) }
+        ) { stagePreview(input, development) }
 
     /** 放弃一个待确认的暂存包。 */
-    suspend fun discard(token: String): Boolean = discardStaged(token)
+    suspend fun discard(token: String): Boolean =
+        guarded("discard", { false }) { discardStaged(token) }
 
     /**
      * 安装暂存包。插件清单里的贡献随启用生效，安装不再逐项授权。
@@ -262,11 +308,16 @@ class PluginManager internal constructor(
     suspend fun install(
         token: String,
         origin: PluginInstallOrigin = PluginInstallOrigin()
-    ): PluginInstallResult = commitStagedInstall(token, origin)
+    ): PluginInstallResult = guarded(
+        "install",
+        { PluginInstallResult.Failed(PluginError(PluginErrorCode.STORAGE_FAILED, "install failed")) }
+    ) { commitStagedInstall(token, origin) }
 
-    suspend fun uninstall(id: String): Boolean = removeInstalled(id)
+    suspend fun uninstall(id: String): Boolean =
+        guarded("uninstall", { false }) { removeInstalled(id) }
 
-    suspend fun setEnabled(id: String, enabled: Boolean): Boolean = setPluginEnabled(id, enabled)
+    suspend fun setEnabled(id: String, enabled: Boolean): Boolean =
+        guarded("setEnabled", { false }) { setPluginEnabled(id, enabled) }
 
     /**
      * 启用并写入逐能力授权（启用确认清单的结果，与 enabled 同一次 registry 落盘）。
@@ -275,23 +326,29 @@ class PluginManager internal constructor(
     suspend fun setEnabledWithCapabilities(
         id: String,
         capabilities: Set<PluginCapability>?
-    ): Boolean = setPluginEnabled(id, true, capabilities)
+    ): Boolean = guarded("setEnabledWithCapabilities", { false }) {
+        setPluginEnabled(id, true, capabilities)
+    }
 
     /** 单独开关一项已声明能力（插件详情）；授权绑定当前包摘要与安装代际。 */
     suspend fun setCapabilityGranted(
         id: String,
         capability: PluginCapability,
         granted: Boolean
-    ): Boolean = setPluginCapabilityGranted(id, capability, granted)
+    ): Boolean = guarded("setCapabilityGranted", { false }) {
+        setPluginCapabilityGranted(id, capability, granted)
+    }
 
     suspend fun applyTheme(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean =
-        applyPluginTheme(theme, slots)
+        guarded("applyTheme", { false }) { applyPluginTheme(theme, slots) }
 
     /** 把已安装的同 ID 插件绑定到开发目录；代码修改后由 [reloadDevelopment] 直接重读该目录。 */
-    suspend fun bindDevelopment(id: String, dirName: String): Boolean = bindDevDirectory(id, dirName)
+    suspend fun bindDevelopment(id: String, dirName: String): Boolean =
+        guarded("bindDevelopment", { false }) { bindDevDirectory(id, dirName) }
 
     /** 开发目录保存后直接重读清单与贡献，不重新打包或触碰正式安装目录。 */
-    suspend fun reloadDevelopment(dirName: String): Boolean = reloadDevDirectory(dirName)
+    suspend fun reloadDevelopment(dirName: String): Boolean =
+        guarded("reloadDevelopment", { false }) { reloadDevDirectory(dirName) }
 
     internal fun publish(next: List<InstalledPlugin>) {
         _plugins.value = next.sortedBy { it.id }

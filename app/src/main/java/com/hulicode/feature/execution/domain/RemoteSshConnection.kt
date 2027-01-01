@@ -3,6 +3,7 @@ package com.hulicode.feature.execution.domain
 import com.hulicode.core.util.AppCoroutineExceptionHandler
 import com.hulicode.core.net.applyTcpKeepAlive
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.core.util.shellQuote
 import com.hulicode.feature.execution.domain.RemoteAuth
 import kotlinx.coroutines.CancellationException
@@ -942,7 +943,7 @@ class RemoteSshConnection @Inject constructor(
                                 !stillQueued && decision.deferred.isCompleted
                             }
                             if (reclaimed) {
-                                runCatching { decision.deferred.await() }.getOrNull()
+                                runCatchingNonFatal { decision.deferred.await() }.getOrNull()
                             } else {
                                 null
                             }

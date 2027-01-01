@@ -74,6 +74,12 @@ class McpClient(
     @Volatile
     var onConnectionChanged: ((Boolean, String?, Boolean) -> Unit)? = null
 
+    /** 回调隔离：上层状态回调抛任何 Throwable 只记录，不能反过来打断连接/调用本身。 */
+    private fun notifyConnectionChanged(connected: Boolean, error: String?, needsAuth: Boolean) {
+        runCatching { onConnectionChanged?.invoke(connected, error, needsAuth) }
+            .onFailure { FileLogger.w(TAG, "[$serverName] 连接状态回调失败", it) }
+    }
+
     /**
      * 连接已死（stdio 进程退出 / SSE 断流 / 半开失效）时在下一次调用前重新握手。
      * 当前失败的那次调用不自动重发——tools/call 可能已在服务端执行，重发不安全；
@@ -90,11 +96,12 @@ class McpClient(
             FileLogger.i(TAG, "[$serverName] 连接未就绪（握手完成=$handshakeComplete），重新握手")
             try {
                 connectLocked()
-                onConnectionChanged?.invoke(true, null, false)
+                notifyConnectionChanged(true, null, false)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                onConnectionChanged?.invoke(false, e.message, e is McpAuthRequiredException)
+            } catch (e: Throwable) {
+                // Error 也要同步连接状态再上抛，由 McpManager/McpTool 边界转错误降级。
+                notifyConnectionChanged(false, e.message, e is McpAuthRequiredException)
                 throw e
             }
         }
@@ -215,12 +222,12 @@ class McpClient(
             transport.request("tools/call", params)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // 调用失败且连接已失效/需授权：状态显示同步，不再假报已连接。
             // 401 刷新重试后仍失败说明令牌已失效，状态须落 NEEDS_AUTH 而非 CONNECTED。
             if (transport.needsReconnect() || e is McpAuthRequiredException) {
                 if (transport.needsReconnect()) handshakeComplete = false
-                onConnectionChanged?.invoke(false, e.message, e is McpAuthRequiredException)
+                notifyConnectionChanged(false, e.message, e is McpAuthRequiredException)
             }
             throw e
         }

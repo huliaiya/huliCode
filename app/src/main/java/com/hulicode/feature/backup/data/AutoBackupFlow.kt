@@ -12,6 +12,7 @@ import androidx.work.Constraints
 import androidx.work.BackoffPolicy
 import androidx.work.NetworkType
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.backup.domain.AutoBackupFrequency
 import com.hulicode.feature.backup.domain.AutoBackupRecord
 import com.hulicode.feature.backup.domain.AutoBackupSettings
@@ -56,7 +57,7 @@ internal suspend fun BackupManagerImpl.runAutoBackupToDirectory(
     val uri = settings.directoryUri?.let { android.net.Uri.parse(it) }
         ?: return Result.failure(IllegalStateException("未选择自动备份目录"))
     return withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingNonFatal {
             val tree = DocumentFile.fromTreeUri(context, uri)
                 ?: error("无法访问备份目录")
             val now = System.currentTimeMillis()
@@ -165,7 +166,7 @@ class AutoBackupWorker @AssistedInject constructor(
     override suspend fun doWork(): Result {
         val settings = settingsRepository.settings.first()
         if (!settings.enabled || settings.directoryUri == null) return Result.success()
-        val password = runCatching { settingsRepository.loadPassword() }.getOrElse { e ->
+        val password = runCatchingNonFatal { settingsRepository.loadPassword() }.getOrElse { e ->
             FileLogger.e(TAG, "自动备份口令解密失败", e)
             return Result.failure()
         }

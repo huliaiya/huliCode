@@ -98,10 +98,12 @@ internal object PluginWebViewFactory {
             setBackgroundColor(backgroundColor)
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(message: ConsoleMessage): Boolean {
-                    FileLogger.d(
-                        "PluginWebView",
-                        "[${page.pluginId}] ${message.message()} (${message.sourceId()}:${message.lineNumber()})"
-                    )
+                    runCatching {
+                        FileLogger.d(
+                            "PluginWebView",
+                            "[${page.pluginId}] ${message.message()} (${message.sourceId()}:${message.lineNumber()})"
+                        )
+                    }.onFailure { FileLogger.w("PluginWebView", "记录插件页控制台消息失败", it) }
                     return true
                 }
             }
@@ -110,6 +112,16 @@ internal object PluginWebViewFactory {
                     view: WebView,
                     request: WebResourceRequest
                 ): WebResourceResponse? {
+                    // 拦截判定失败必须 fail-closed 返回 403，绝不放行到真实网络。
+                    return try {
+                        interceptRequest(request)
+                    } catch (e: Throwable) {
+                        FileLogger.w("PluginWebView", "[${page.pluginId}] 资源拦截判定失败，拒绝请求", e)
+                        forbidden()
+                    }
+                }
+
+                private fun interceptRequest(request: WebResourceRequest): WebResourceResponse? {
                     assetLoader.shouldInterceptRequest(request.url)?.let { return it }
                     // 本插件虚拟域未被 assetLoader 应答（路径不存在/越界）或其它插件的
                     // 虚拟域：一律 403，不让请求落到真实 DNS，也不跨插件读资源。
@@ -138,7 +150,8 @@ internal object PluginWebViewFactory {
                 ): Boolean = true
 
                 override fun onPageFinished(view: WebView, url: String?) {
-                    onPageFinished(view)
+                    runCatching { onPageFinished(view) }
+                        .onFailure { FileLogger.w("PluginWebView", "[${page.pluginId}] 页面完成回调失败", it) }
                 }
 
                 override fun onReceivedError(
@@ -146,7 +159,10 @@ internal object PluginWebViewFactory {
                     request: WebResourceRequest,
                     error: android.webkit.WebResourceError
                 ) {
-                    if (request.isForMainFrame) onMainFrameError()
+                    if (request.isForMainFrame) {
+                        runCatching { onMainFrameError() }
+                            .onFailure { FileLogger.w("PluginWebView", "[${page.pluginId}] 主框架错误回调失败", it) }
+                    }
                 }
 
                 override fun onRenderProcessGone(
@@ -158,14 +174,17 @@ internal object PluginWebViewFactory {
                         "[${page.pluginId}] 渲染进程退出: didCrash=${detail?.didCrash()}"
                     )
                     if (view != null) {
-                        (view.parent as? android.view.ViewGroup)?.removeView(view)
+                        runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view) }
+                            .onFailure { FileLogger.w("PluginWebView", "移除已崩溃插件页失败", it) }
                         runCatching {
                             view.stopLoading()
                             view.destroy()
-                        }
-                        onRenderProcessGone(view)
+                        }.onFailure { FileLogger.w("PluginWebView", "销毁已崩溃插件页失败", it) }
+                        runCatching { onRenderProcessGone(view) }
+                            .onFailure { FileLogger.w("PluginWebView", "渲染进程退出回调失败", it) }
                     }
-                    onMainFrameError()
+                    runCatching { onMainFrameError() }
+                        .onFailure { FileLogger.w("PluginWebView", "主框架错误回调失败", it) }
                     return true
                 }
             }

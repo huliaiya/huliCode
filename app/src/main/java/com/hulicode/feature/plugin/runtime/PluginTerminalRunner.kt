@@ -1,6 +1,7 @@
 package com.hulicode.feature.plugin.runtime
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.FileLogger
 
 import com.hulicode.feature.plugin.domain.PluginHostPaths
 import com.hulicode.feature.plugin.domain.PluginManager
@@ -13,6 +14,7 @@ import java.nio.charset.CodingErrorAction
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -180,21 +182,36 @@ class PluginTerminalRunner @Inject constructor(
         }
         val tabId = try {
             provider.startPluginCommand(command, title, pluginId)
+        } catch (e: CancellationException) {
+            releasePending(pluginId)
+            throw e
         } catch (e: ContainerNotInitializedException) {
             releasePending(pluginId)
             throw PluginTerminalException("CONTAINER_NOT_INITIALIZED", e.message.orEmpty())
-        } catch (e: Exception) {
+        } catch (e: PluginTerminalException) {
             releasePending(pluginId)
             throw e
+        } catch (e: Throwable) {
+            releasePending(pluginId)
+            FileLogger.w(TAG, "启动插件终端失败: $pluginId", e)
+            throw PluginTerminalException("TERMINAL_FAILED", e.message ?: e.javaClass.simpleName)
         }
         val run = Run(pluginId, provider, tabId, title ?: tabId, command)
         synchronized(startLock) { runs[tabId] = run }
         releasePending(pluginId)
         run.collector = scope.launch {
             try {
-                run.provider.tabOutput(run.tabId)?.collect { bytes -> run.append(bytes) }
+                run.provider.tabOutput(run.tabId)?.collect { bytes ->
+                    runCatching { run.append(bytes) }
+                        .onFailure { FileLogger.w(TAG, "追加插件终端输出失败: ${run.tabId}", it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "收集插件终端输出失败: ${run.tabId}", e)
             } finally {
-                run.flush()
+                runCatching { run.flush() }
+                    .onFailure { FileLogger.w(TAG, "刷新插件终端输出失败: ${run.tabId}", it) }
             }
         }
         return tabId
@@ -287,7 +304,8 @@ class PluginTerminalRunner @Inject constructor(
     suspend fun close(pluginId: String, tabId: String): Boolean {
         val run = owned(pluginId, tabId)
         runs.remove(tabId)
-        run.collector?.cancel()
+        runCatching { run.collector?.cancel() }
+            .onFailure { FileLogger.w(TAG, "取消插件终端收集失败: $tabId", it) }
         closeBoundTab(run)
         return true
     }
@@ -299,9 +317,16 @@ class PluginTerminalRunner @Inject constructor(
             .map { it.tabId }
             .forEach { tabId ->
                 val run = runs.remove(tabId) ?: return@forEach
-                run.collector?.cancel()
+                runCatching { run.collector?.cancel() }
+                    .onFailure { FileLogger.w(TAG, "取消插件终端收集失败: $tabId", it) }
                 scope.launch {
-                    closeBoundTab(run)
+                    try {
+                        closeBoundTab(run)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        FileLogger.w(TAG, "关闭插件终端标签失败: $tabId", e)
+                    }
                 }
             }
     }
@@ -339,6 +364,7 @@ class PluginTerminalRunner @Inject constructor(
     }
 
     private companion object {
+        const val TAG = "PluginTerminalRunner"
         /** 每个插件标签保留的输出上限；超出部分丢弃最旧内容并标记 truncated。 */
         const val MAX_BUFFER_CHARS = 128 * 1024
         const val STOP_TIMEOUT_MS = 2_000L

@@ -157,7 +157,7 @@ class PluginSecretStore internal constructor(
         if (file.length() > MAX_FILE_BYTES) return null
         val parsed = try {
             JSON.decodeFromString<SecretFile>(file.readText(Charsets.UTF_8))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.e(TAG, "插件密钥文件无法读取或解析，拒绝写入: ${file.name}", e)
             return null
         }
@@ -187,8 +187,9 @@ class PluginSecretStore internal constructor(
             } catch (e: AtomicMoveNotSupportedException) {
                 Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
-        } catch (e: IOException) {
-            tmp?.delete()
+        } catch (e: Throwable) {
+            runCatching { tmp?.delete() }
+                .onFailure { FileLogger.w(TAG, "清理插件密钥临时文件失败: ${file.name}", it) }
             FileLogger.e(TAG, "写入插件密钥失败: ${file.name}", e)
             throw PluginHostException("STORAGE_FAILED", "无法写入密钥存储")
         }

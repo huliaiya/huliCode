@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.preferences.AppLanguageSettings
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.workflow.AgentEvent
 import com.hulicode.feature.agent.domain.workflow.AgentWorkflowRegistry
@@ -137,7 +138,7 @@ class ExternalSessionController(
 
     fun refreshSessions() {
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 externalSessionPort.syncDeclaredSources()
                 externalSessionPort.requestRefresh()
             }.onFailure {
@@ -198,7 +199,7 @@ class ExternalSessionController(
 
     fun delete(session: ExternalSessionSummary) {
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 agentRunManager.stopAgentSession(session.id)
                 externalSessionPort.deleteSession(session.sourceKey, session.sessionId)
             }.onFailure {
@@ -214,7 +215,7 @@ class ExternalSessionController(
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 externalSessionPort.renameSession(session.sourceKey, session.sessionId, trimmed)
             }.onSuccess { updated ->
                 if (updated != null && _activeExternalSession.value?.id == session.id) {
@@ -228,7 +229,7 @@ class ExternalSessionController(
 
     fun togglePin(session: ExternalSessionSummary) {
         scope.launch(Dispatchers.IO) {
-            runCatching {
+            runCatchingCancellable {
                 externalSessionPort.pinSession(session.sourceKey, session.sessionId, !session.isPinned)
             }.onSuccess { updated ->
                 if (updated != null && _activeExternalSession.value?.id == session.id) {

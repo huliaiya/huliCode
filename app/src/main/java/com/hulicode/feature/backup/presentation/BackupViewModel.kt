@@ -30,6 +30,7 @@ import com.hulicode.feature.backup.domain.WorkspaceBackupMeta
 import com.hulicode.feature.backup.domain.remote.BackupTarget
 import com.hulicode.feature.backup.domain.remote.RemoteBackup
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.hulicode.R
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -463,7 +464,7 @@ class BackupViewModel @Inject constructor(
         viewModelScope.launch {
             // 保存校验/加密/落盘异常必须捕获展示，未捕获会直接崩溃且
             // 用户以为已保存（地址不合法、Keystore 不可用等）。
-            runCatching { withContext(Dispatchers.IO) { targetRepository.save(target) } }
+            runCatchingNonFatal { withContext(Dispatchers.IO) { targetRepository.save(target) } }
                 .onFailure { e ->
                     if (e is CancellationException) throw e
                     FileLogger.e(TAG, "保存网络备份目标失败", e)
@@ -483,7 +484,7 @@ class BackupViewModel @Inject constructor(
 
     fun deleteTarget(id: String) {
         viewModelScope.launch {
-            runCatching { withContext(Dispatchers.IO) { targetRepository.delete(id) } }
+            runCatchingNonFatal { withContext(Dispatchers.IO) { targetRepository.delete(id) } }
                 .onFailure { e ->
                     if (e is CancellationException) throw e
                     FileLogger.e(TAG, "删除网络备份目标失败", e)
@@ -1059,7 +1060,7 @@ class BackupViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val chars = password.toCharArray()
-            runCatching {
+            runCatchingNonFatal {
                 withContext(Dispatchers.IO) {
                     autoBackupSettingsRepository.savePassword(chars)
                 }
@@ -1074,7 +1075,7 @@ class BackupViewModel @Inject constructor(
     /** 清除自动备份口令；之后自动备份暂停，直到重新设置口令或确认明文。 */
     fun clearAutoBackupPassword() {
         viewModelScope.launch {
-            runCatching {
+            runCatchingNonFatal {
                 withContext(Dispatchers.IO) { autoBackupSettingsRepository.clearPassword() }
             }.onFailure { e ->
                 if (e is CancellationException) throw e

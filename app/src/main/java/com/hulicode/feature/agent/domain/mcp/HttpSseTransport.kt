@@ -103,7 +103,7 @@ class HttpSseTransport(
             requestOnce(method, params)
         } catch (e: McpAuthRequiredException) {
             // POST/建流 401 = 处理前拒绝鉴权，原请求未执行，刷新后重试安全。
-            if (closed || hasExplicitAuth() || onUnauthorized?.invoke() != true) throw e
+            if (closed || hasExplicitAuth() || !refreshAfter401()) throw e
             FileLogger.i(TAG, "[$method] 401 后已刷新令牌，重试一次")
             requestOnce(method, params)
         }
@@ -111,6 +111,14 @@ class HttpSseTransport(
 
     private fun hasExplicitAuth(): Boolean =
         extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
+
+    /** 401 刷新回调隔离：回调抛 Error/Exception 只记录并按刷新失败处理，取消重抛。 */
+    private suspend fun refreshAfter401(): Boolean = runCatching { onUnauthorized?.invoke() == true }
+        .getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            FileLogger.w(TAG, "401 令牌刷新回调失败", it)
+            false
+        }
 
     private suspend fun requestOnce(method: String, params: JsonObject?): JsonRpcResponse {
         val (gen, endpointUrl) = ensureEndpoint()
@@ -132,7 +140,7 @@ class HttpSseTransport(
         } catch (e: kotlinx.coroutines.CancellationException) {
             pending.remove(id)
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             pending.remove(id)
             // POST 失败说明 endpoint 已失效（会话过期/流已死）：失效后下次重连，
             // 不再对着死 endpoint 反复 POST。鉴权失败除外，重连也解决不了。
@@ -167,7 +175,7 @@ class HttpSseTransport(
         try {
             post(json.encodeToString(JsonRpcNotification.serializer(), payload), ensureEndpoint().second, method)
         } catch (e: McpAuthRequiredException) {
-            if (!closed && !hasExplicitAuth() && onUnauthorized?.invoke() == true) {
+            if (!closed && !hasExplicitAuth() && refreshAfter401()) {
                 runCatching {
                     post(
                         json.encodeToString(JsonRpcNotification.serializer(), payload),
@@ -182,8 +190,8 @@ class HttpSseTransport(
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
-        } catch (e: Exception) {
-            FileLogger.w(TAG, "发送通知 $method 失败: ${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "发送通知 $method 失败", e)
         }
     }
 
@@ -306,14 +314,14 @@ class HttpSseTransport(
                     } else false
                 }
                 if (wasCurrent) failAllPending("server 关闭了 SSE 事件流", gen)
-            } catch (e: Exception) {
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 if (closed) return@launch
                 // 建流 401：强制刷新一次后同代次重开，不把整次握手打成 NEEDS_AUTH
                 // （令牌撤销/时钟偏差时到期刷新不会触发）。只重试一次防死循环。
                 if (e is McpAuthRequiredException && !authRetried && !hasExplicitAuth() &&
-                    generation.get() == gen &&
-                    runCatching { onUnauthorized?.invoke() == true }
-                        .getOrElse { if (it is kotlinx.coroutines.CancellationException) throw it else false }
+                    generation.get() == gen && refreshAfter401()
                 ) {
                     synchronized(stateLock) {
                         if (eventStreamCall === myCall) eventStreamCall = null
@@ -331,7 +339,7 @@ class HttpSseTransport(
                     } else false
                 }
                 if (wasCurrent) {
-                    FileLogger.w(TAG, "SSE 事件流异常结束: ${e.message}")
+                    FileLogger.w(TAG, "SSE 事件流异常结束", e)
                     deferred.completeExceptionally(e)
                     failAllPending("SSE 事件流中断: ${e.message}", gen)
                 }
@@ -436,7 +444,11 @@ class HttpSseTransport(
         add("Accept", accept)
         // 用户显式配了 Authorization 时优先，不覆盖。
         if (!hasExplicitAuth()) {
-            authorizationProvider?.invoke()?.takeIf { it.isNotBlank() }?.let { add("Authorization", "Bearer $it") }
+            // 凭据回调隔离：抛错只记录并按无令牌发请求（401 后走刷新/需授权），不打断传输。
+            runCatching { authorizationProvider?.invoke() }
+                .onFailure { FileLogger.w(TAG, "读取 MCP 授权令牌失败", it) }
+                .getOrNull()?.takeIf { it.isNotBlank() }
+                ?.let { add("Authorization", "Bearer $it") }
         }
         extraHeaders.forEach { (k, v) -> add(k, v) }
     }.build()

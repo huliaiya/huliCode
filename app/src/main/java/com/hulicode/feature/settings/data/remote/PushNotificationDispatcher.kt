@@ -5,6 +5,7 @@ import com.hulicode.R
 import com.hulicode.core.net.AppProxy
 import com.hulicode.core.net.addSensitiveRedirectProtection
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.agent.domain.notification.AgentPushNotifier
 import com.hulicode.feature.settings.data.repository.PushNotificationConfig
 import com.hulicode.feature.settings.data.repository.PushNotificationSettingsRepository
@@ -130,7 +131,7 @@ class PushNotificationDispatcher @Inject constructor(
                 to = config.smtpTo,
                 security = config.smtpSecurity.name
             )
-            runCatching {
+            runCatchingNonFatal {
                 withContext(Dispatchers.IO) {
                     SmtpMailClient.send(emailConfig, title, content)
                 }

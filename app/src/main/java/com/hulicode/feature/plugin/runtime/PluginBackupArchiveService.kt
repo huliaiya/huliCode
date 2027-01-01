@@ -77,7 +77,7 @@ class PluginBackupArchiveService @Inject constructor(
                 } catch (e: CancellationException) {
                     cleanupDirectory(directory)
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "插件导出暂存失败: ${plugin.id}", e)
                     cleanupDirectory(directory)
                 }
@@ -85,14 +85,16 @@ class PluginBackupArchiveService @Inject constructor(
             sections
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "准备插件导出区段失败", e)
             emptyList()
         }
     }
 
     fun listExportFiles(section: Section): List<String> =
-        runCatching { fileAccess.listFilesRecursive(section.directory, MAX_DEPTH) }.getOrDefault(emptyList())
+        runCatching { fileAccess.listFilesRecursive(section.directory, MAX_DEPTH) }
+            .onFailure { FileLogger.w(TAG, "列出插件导出区段文件失败: ${section.pluginId}", it) }
+            .getOrDefault(emptyList())
 
     fun readExportFile(section: Section, relativePath: String, maxBytes: Long): ByteArray =
         fileAccess.readBytes(section.directory + "/" + relativePath, maxBytes)
@@ -115,7 +117,7 @@ class PluginBackupArchiveService @Inject constructor(
             directory
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "准备插件导入暂存目录失败: $pluginId", e)
             null
         }
@@ -124,7 +126,7 @@ class PluginBackupArchiveService @Inject constructor(
     fun writeImportFile(directory: String, relativePath: String, bytes: ByteArray): Boolean = try {
         fileAccess.writeBytes(directory + "/" + relativePath, bytes, overwrite = true)
         true
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         FileLogger.w(TAG, "写入插件导入区段失败: $relativePath", e)
         false
     }
@@ -141,7 +143,8 @@ class PluginBackupArchiveService @Inject constructor(
                 try {
                     val files = runCatching {
                         fileAccess.listFilesRecursive(directory, MAX_DEPTH)
-                    }.getOrDefault(emptyList())
+                    }.onFailure { FileLogger.w(TAG, "列出插件导入区段文件失败: ${plugin.id}", it) }
+                        .getOrDefault(emptyList())
                     val hooks = plugin.content.hooks.filter {
                         it.event == PluginHookEvents.BACKUP_IMPORT_FINISHED && it.mode == PluginHookModes.OBSERVE
                     }
@@ -157,7 +160,7 @@ class PluginBackupArchiveService @Inject constructor(
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     FileLogger.w(TAG, "插件导入恢复失败: ${plugin.id}", e)
                 } finally {
                     cleanupDirectory(directory)
@@ -165,17 +168,23 @@ class PluginBackupArchiveService @Inject constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             FileLogger.w(TAG, "通知插件导入区段失败", e)
         }
     }
 
     fun cleanupExport(sections: List<Section>) {
-        sections.forEach { cleanupDirectory(it.directory) }
+        sections.forEach { section ->
+            runCatching { cleanupDirectory(section.directory) }
+                .onFailure { FileLogger.w(TAG, "清理插件导出区段失败: ${section.pluginId}", it) }
+        }
     }
 
     fun cleanupImport(pluginIds: Set<String>) {
-        pluginIds.forEach { cleanupDirectory(stagingDir(it, IMPORT_DIR)) }
+        pluginIds.forEach { pluginId ->
+            runCatching { cleanupDirectory(stagingDir(pluginId, IMPORT_DIR)) }
+                .onFailure { FileLogger.w(TAG, "清理插件导入区段失败: $pluginId", it) }
+        }
     }
 
     private suspend fun invoke(plugin: InstalledPlugin, hook: PluginHook, payload: JsonObject) {
@@ -204,6 +213,7 @@ class PluginBackupArchiveService @Inject constructor(
 
     private fun cleanupDirectory(directory: String) {
         runCatching { fileAccess.deleteRecursively(directory) }
+            .onFailure { FileLogger.w(TAG, "清理插件备份暂存目录失败", it) }
     }
 
     /** 归档区段路径安全：相对路径、无空段或 `..`、深度有限。 */

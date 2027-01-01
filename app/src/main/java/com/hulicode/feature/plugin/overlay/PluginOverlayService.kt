@@ -35,11 +35,19 @@ class PluginOverlayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    /** 服务回调隔离：一步抛错（含 Error）不阻止 stopSelf/super 等后续清理。 */
+    private fun isolate(label: String, block: () -> Unit) {
+        runCatching(block)
+            .onFailure { FileLogger.w(TAG, "插件悬浮窗服务步骤失败: $label", it) }
+    }
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> overlayManager.onScreenStateChanged(false)
-                Intent.ACTION_SCREEN_ON -> overlayManager.onScreenStateChanged(true)
+            isolate("screenState") {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> overlayManager.onScreenStateChanged(false)
+                    Intent.ACTION_SCREEN_ON -> overlayManager.onScreenStateChanged(true)
+                }
             }
         }
     }
@@ -49,39 +57,44 @@ class PluginOverlayService : Service() {
         createChannel()
         registerScreenStateReceiver()
         // 服务重建时锁屏状态可能已经变过，先把当前状态同步给 manager。
-        getSystemService(PowerManager::class.java)?.let { power ->
-            overlayManager.onScreenStateChanged(power.isInteractive)
+        isolate("syncScreenState") {
+            getSystemService(PowerManager::class.java)?.let { power ->
+                overlayManager.onScreenStateChanged(power.isInteractive)
+            }
         }
         if (!startForegroundSafely()) return
-        overlayManager.onServiceStarted()
+        isolate("onServiceStarted") { overlayManager.onServiceStarted() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CLOSE_ALL) {
-            overlayManager.closeAll()
-            stopSelf()
+            isolate("closeAll") { overlayManager.closeAll() }
+            isolate("stopSelf") { stopSelf() }
             return START_NOT_STICKY
         }
         if (!startForegroundSafely()) return START_NOT_STICKY
         // 服务被系统拉起时可能已经没有窗口，延迟停止，避免空转通知。
         handler.removeCallbacksAndMessages(null)
         handler.postDelayed({
-            if (!overlayManager.hasOverlays()) stopSelf()
+            isolate("emptyStop") {
+                if (!overlayManager.hasOverlays()) stopSelf()
+            }
         }, EMPTY_STOP_DELAY_MS)
         // 进程被回收后没有窗口却重建服务只会留下一条空的前台通知，交给下次 create 重新拉起。
         return START_NOT_STICKY
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        overlayManager.closeAll()
-        stopSelf()
+        isolate("closeAll") { overlayManager.closeAll() }
+        isolate("stopSelf") { stopSelf() }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        isolate("removeCallbacks") { handler.removeCallbacksAndMessages(null) }
         runCatching { unregisterReceiver(screenStateReceiver) }
-        overlayManager.onServiceStopped()
+            .onFailure { FileLogger.w(TAG, "注销锁屏广播失败", it) }
+        isolate("onServiceStopped") { overlayManager.onServiceStopped() }
         super.onDestroy()
     }
 
@@ -140,9 +153,9 @@ class PluginOverlayService : Service() {
         // 任一抛错都立即 stopSelf，不崩进程、也不留计时器到点杀进程。
         startForeground(NOTIFICATION_ID, notification)
         true
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         FileLogger.e(TAG, "startForeground failed", e)
-        stopSelf()
+        isolate("stopSelf") { stopSelf() }
         false
     }
 

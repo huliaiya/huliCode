@@ -8,6 +8,7 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.model.AgentContext
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.provider.AIProvider
@@ -243,7 +244,7 @@ class ViewImageTool @Inject constructor(
                     )
                 }
             )
-            runCatching {
+            runCatchingCancellable {
                 llmCallRecordRepository.record(
                     sessionId,
                     LlmCallStats(

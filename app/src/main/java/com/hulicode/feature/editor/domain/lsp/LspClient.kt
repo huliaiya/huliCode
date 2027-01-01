@@ -1,6 +1,7 @@
 package com.hulicode.feature.editor.domain.lsp
 
 import com.hulicode.core.util.AppCoroutineExceptionHandler
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
 
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -446,6 +447,7 @@ class LspClient private constructor(
             }
             throw e
         } catch (t: Throwable) {
+            t.rethrowIfFatalOrCancellation()
             finishTransport(t, destroyProcess = true)
         }
     }
@@ -458,6 +460,7 @@ class LspClient private constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            t.rethrowIfFatalOrCancellation()
             if (!transportClosed.get()) {
                 finishTransport(LspException("写入 LSP 消息失败", t), destroyProcess = true)
             }

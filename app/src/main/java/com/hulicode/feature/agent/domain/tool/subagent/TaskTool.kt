@@ -5,6 +5,7 @@ import com.hulicode.R
 import com.hulicode.core.util.FileLogger
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.hulicode.feature.agent.domain.model.AgentContext
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentMode
 import com.hulicode.feature.agent.domain.model.ReasoningEffort
 import com.hulicode.feature.agent.domain.session.AgentRunSnapshot
@@ -305,9 +306,9 @@ class TaskTool @Inject constructor(
         }
 
         // 批量创建共用的快照：提供商与三档配置只冷读一次，不随任务数放大
-        val allProviders = runCatching { aiProviderRepository.getAllProviders().first() }.getOrDefault(emptyList())
+        val allProviders = runCatchingCancellable { aiProviderRepository.getAllProviders().first() }.getOrDefault(emptyList())
         val enabledProviderIds = allProviders.filter { it.isEnabled }.map { it.id }.toSet()
-        val tierSelections = runCatching { subagentTierSettings.snapshot() }.getOrDefault(emptyMap())
+        val tierSelections = runCatchingCancellable { subagentTierSettings.snapshot() }.getOrDefault(emptyMap())
         val matchProviderId: (String?) -> String? = { raw ->
             if (raw.isNullOrBlank()) null
             else allProviders.firstOrNull { it.id == raw }?.id
@@ -691,7 +692,7 @@ class TaskTool @Inject constructor(
 
     /** 最近一条助手正文的尾部片段；只读最近若干条，避免为列表把长会话整段读出来。 */
     private suspend fun lastAssistantPreview(subSessionId: String): String? {
-        val recent = runCatching {
+        val recent = runCatchingCancellable {
             messageRepository.getMessagesPageDescending(
                 subSessionId, null, null, LIST_RECENT_MESSAGE_LIMIT
             )

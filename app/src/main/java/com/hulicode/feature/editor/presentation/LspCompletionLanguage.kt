@@ -3,6 +3,7 @@ package com.hulicode.feature.editor.presentation
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.hulicode.core.util.isFatalError
 import com.hulicode.feature.editor.domain.lsp.LspCompletion
 import com.hulicode.feature.editor.domain.lsp.LspDocumentState
 import com.hulicode.feature.editor.domain.lsp.LspPosition
@@ -352,7 +353,9 @@ private class LspSoraCompletionItem(
             for (replacement in plan.replacements) {
                 content.replace(replacement.start, replacement.end, replacement.newText)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            // 编辑器回调隔离：普通 Exception 放弃本次补全，Error 上抛。
+            if (t.isFatalError()) throw t
             return
         }
         val cursor = runCatching {

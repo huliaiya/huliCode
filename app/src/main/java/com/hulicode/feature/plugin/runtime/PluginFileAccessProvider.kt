@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.core.workspace.FileAccessProvider
 import com.hulicode.core.workspace.FileEntry
 import com.hulicode.core.workspace.FileReadTooLargeException
@@ -62,6 +63,11 @@ internal class PluginFileAccessProvider(
             support.callBinary(handler = handler, args = args, payload = payload)
         } catch (e: PluginProcessException) {
             throw mapFsError(path, e, maxBytesForError)
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w("PluginFileAccess", "插件文件调用失败: $op", e)
+            throw IOException("插件文件调用失败: ${e.message ?: e.javaClass.simpleName}", e)
         }
     }
 
@@ -116,6 +122,7 @@ internal class PluginFileAccessProvider(
             }
         } finally {
             runCatching { temporary.delete() }
+                .onFailure { FileLogger.w("PluginFileAccess", "删除插件文件临时副本失败", it) }
         }
     }
 
@@ -171,8 +178,11 @@ internal class PluginFileAccessProvider(
             }
         } catch (_: NoSuchFileException) {
             null
-        } catch (e: IOException) {
-            computeFingerprintFallback(path)
+        } catch (e: Throwable) {
+            FileLogger.w("PluginFileAccess", "读取插件文件指纹失败，回退本地计算", e)
+            runCatching { computeFingerprintFallback(path) }
+                .onFailure { FileLogger.w("PluginFileAccess", "插件文件指纹回退计算失败", it) }
+                .getOrNull()
         }
     }
 
@@ -211,7 +221,8 @@ internal class PluginFileAccessProvider(
                     extra = buildJsonObject { put("maxDepth", maxDepth) }
                 )
             )
-        }.getOrNull()
+        }.onFailure { FileLogger.w("PluginFileAccess", "递归列出插件文件失败，回退逐层遍历", it) }
+            .getOrNull()
         val array = (result?.get("paths") ?: result?.get("files")) as? JsonArray
         if (array != null && result?.get("unsupported")?.booleanVal() != true) {
             return array.mapNotNull { it.stringVal() }
@@ -220,7 +231,9 @@ internal class PluginFileAccessProvider(
         val collected = mutableListOf<String>()
         fun walk(dir: String, rel: String, depth: Int) {
             if (depth > maxDepth) return
-            val entries = runCatching { listFiles(dir) }.getOrDefault(emptyList())
+            val entries = runCatching { listFiles(dir) }
+                .onFailure { FileLogger.w("PluginFileAccess", "列出插件目录失败，跳过该目录", it) }
+                .getOrDefault(emptyList())
             for (entry in entries) {
                 val childRel = if (rel.isEmpty()) entry.name else "$rel/${entry.name}"
                 val childPath = dir.trimEnd('/') + "/" + entry.name
@@ -364,9 +377,12 @@ internal class PluginFileAccessProvider(
                     }
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             runCatching { temporary.delete() }
-            throw e
+                .onFailure { FileLogger.w("PluginFileAccess", "删除插件文件临时副本失败", it) }
+            if (e is IOException) throw e
+            FileLogger.w("PluginFileAccess", "复制插件文件到本地失败", e)
+            throw IOException("复制插件文件失败: ${e.message ?: e.javaClass.simpleName}", e)
         }
         return temporary
     }

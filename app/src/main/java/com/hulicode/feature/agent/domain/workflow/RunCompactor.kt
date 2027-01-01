@@ -1,6 +1,7 @@
 package com.hulicode.feature.agent.domain.workflow
 
 import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMessage
 import com.hulicode.feature.agent.domain.model.GoalStatus
@@ -88,7 +89,7 @@ class RunCompactor @Inject constructor(
         // 与自动压缩一致——否则小窗口的压缩模型会让手动压缩保留的最近上下文偏少。
         // 手动压缩不受可压缩量门槛与失败退避限制：用户明确要求就压，成功后退避清零。
         val systemPrompt = context?.let {
-            runCatching { systemPromptProvider.buildForRequest(it).text }.getOrDefault("")
+            runCatchingCancellable { systemPromptProvider.buildForRequest(it).text }.getOrDefault("")
         }.orEmpty()
         val tools = if (context == null) {
             emptyList()

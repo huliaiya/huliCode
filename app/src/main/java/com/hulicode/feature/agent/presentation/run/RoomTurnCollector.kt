@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.presentation.run
 import android.content.Context
 import com.hulicode.R
 import com.hulicode.feature.agent.domain.repository.ChatSessionRepository
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.session.MessagePersistenceUseCase
 import com.hulicode.feature.agent.domain.session.SessionUseCase
 import com.hulicode.feature.agent.domain.subagent.SubAgentEventType
@@ -141,7 +142,7 @@ internal class RoomTurnCollector(
             com.hulicode.core.util.FileLogger.w(
                 "RoomTurnCollector", "助手消息落库失败，重试一次: ${e.message}"
             )
-            runCatching { onAssistantTextPersist(event) }
+            runCatchingCancellable { onAssistantTextPersist(event) }
                 .onFailure {
                     com.hulicode.core.util.FileLogger.e(
                         "RoomTurnCollector", "助手消息落库重试仍失败", it
@@ -173,7 +174,7 @@ internal class RoomTurnCollector(
         stream.markAssistantPersisted(sessionId, settled.messageId, settled.content, settled.reasoning.orEmpty())
         if (event.inputTokens > 0 || event.outputTokens > 0) {
             stream.emitLlmCall(sessionId, event.inputTokens, event.outputTokens, event.cachedInputTokens)
-            runCatching {
+            runCatchingCancellable {
                 chatSessionRepository.addTokenUsage(sessionId, event.inputTokens, event.outputTokens)
                 if (event.inputTokens > 0) {
                     chatSessionRepository.updateLastInputTokens(sessionId, event.inputTokens)

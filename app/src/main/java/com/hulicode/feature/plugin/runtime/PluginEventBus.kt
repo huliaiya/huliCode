@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import javax.inject.Inject
@@ -26,6 +27,10 @@ class PluginEventBus @Inject constructor() {
     }
 
     fun publish(pluginId: String, event: JsonObject) {
-        listeners[pluginId]?.forEach { listener -> runCatching { listener(event) } }
+        // 逐监听者隔离：一个页面回调抛 Error 只记录，不影响其余监听者。
+        listeners[pluginId]?.forEach { listener ->
+            runCatching { listener(event) }
+                .onFailure { FileLogger.w("PluginEventBus", "插件事件监听者失败: $pluginId", it) }
+        }
     }
 }

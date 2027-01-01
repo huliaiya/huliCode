@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hulicode.R
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.agent.domain.provider.model.AIProviderConfig
 import com.hulicode.feature.agent.domain.repository.AIProviderRepository
 import com.hulicode.feature.agent.domain.skill.SkillRepository
@@ -144,7 +145,7 @@ class GroupChatViewModel @Inject constructor(
 
     private suspend fun loadProviders() {
         _providers.value = withContext(Dispatchers.IO) {
-            runCatching { aiProviderRepository.getAllProviders().first() }.getOrDefault(emptyList())
+            runCatchingNonFatal { aiProviderRepository.getAllProviders().first() }.getOrDefault(emptyList())
         }
     }
 

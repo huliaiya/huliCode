@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.presentation.AIAgentViewModel
 import java.io.File
 import kotlinx.coroutines.launch
@@ -67,7 +68,7 @@ internal fun rememberAttachmentUploadState(
             uploadingCount.value = selected.size
             try {
                 selected.forEach { uri ->
-                    runCatching {
+                    runCatchingCancellable {
                         if (useDraftCache) {
                             copyUriToDraftAttachment(context, uri, includeImageData = images)
                         } else {

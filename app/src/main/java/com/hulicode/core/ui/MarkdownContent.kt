@@ -1,5 +1,7 @@
 package com.hulicode.core.ui
 
+import com.hulicode.core.util.runCatchingNonFatal
+
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -186,7 +188,7 @@ internal fun MarkdownContent(
     val colorArgb = color.toArgb()
     LaunchedEffect(processed, textSizePx, colorArgb) {
         if (!processed.contains("hulicode-math-")) return@LaunchedEffect
-        runCatching {
+        runCatchingNonFatal {
             withContext(Dispatchers.Default) {
                 MathImageTransformer.prewarm(processed, textSizePx, colorArgb)
             }
@@ -414,12 +416,18 @@ private fun SafeMarkdownHighlightedCode(
                 return@produceState
             }
         }
-        // produceState 协程无异常处理器：高亮构建抛错（含 OOM）逃逸即闪退，失败退纯文本。
-        value = runCatching {
-            withContext(Dispatchers.Default) {
-                buildHighlightedText(code, language, isDark, dangerRanges, dangerColor)
-            }
-        }.getOrDefault(AnnotatedString(code))
+        // produceState 协程无异常处理器：高亮构建抛错逃逸即闪退，失败退纯文本。
+        // 取消必须上抛（runCatchingNonFatal）；OOM 是可降级场景，显式捕获退纯文本，
+        // 其余 Error 按统一策略上抛，不再用裸 runCatching 一并吞掉。
+        value = try {
+            runCatchingNonFatal {
+                withContext(Dispatchers.Default) {
+                    buildHighlightedText(code, language, isDark, dangerRanges, dangerColor)
+                }
+            }.getOrDefault(AnnotatedString(code))
+        } catch (e: OutOfMemoryError) {
+            AnnotatedString(code)
+        }
             .also { if (useCache) CodeHighlightCache.put(code, language, isDark, it) }
     }
 

@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.domain.workflow
 import android.os.SystemClock
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.model.AgentMessage
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.model.AgentMessageRecord
 import com.hulicode.feature.agent.domain.model.CONTEXT_COMPACTION_MARKER
 import com.hulicode.feature.agent.domain.model.CONTEXT_SUMMARY_LEGACY_PREFIX
@@ -340,7 +341,7 @@ class ContextCompactor @Inject constructor(
                                 "不重复本地兜底"
                         )
                         if (persistence != null) {
-                            runCatching {
+                            runCatchingCancellable {
                                 persistence.publishTransientInstruction(cached.summaryId, cached.summary)
                             }.onFailure { FileLogger.w(TAG, "发布复用摘要失败: ${it.message}") }
                         }
@@ -837,7 +838,7 @@ class ContextCompactor @Inject constructor(
                 }
             }
             if (!committed && persistence != null) {
-                runCatching { persistence.publishTransientInstruction(summaryId, storedSummary) }
+                runCatchingCancellable { persistence.publishTransientInstruction(summaryId, storedSummary) }
                     .onFailure { FileLogger.w(TAG, "发布内存态摘要失败: ${it.message}") }
             }
             FileLogger.i(
@@ -968,7 +969,7 @@ class ContextCompactor @Inject constructor(
             return null
         }
         if (persistence != null) {
-            runCatching { persistence.publishTransientInstruction(summaryId, summary) }
+            runCatchingCancellable { persistence.publishTransientInstruction(summaryId, summary) }
                 .onFailure { FileLogger.w(TAG, "发布内存态摘要失败: ${it.message}") }
         }
         FileLogger.i(TAG, "本地兜底压缩完成：$estimatedTotal → $compactedTokens tokens")
@@ -1555,7 +1556,7 @@ class ContextCompactor @Inject constructor(
                     tokensEstimated = resolution.estimated
                 )
                 if (persistence != null) {
-                    runCatching { persistence.recordLlmCall(stats) }
+                    runCatchingCancellable { persistence.recordLlmCall(stats) }
                         .onFailure { FileLogger.e(TAG, "记录压缩调用统计失败", it) }
                 } else try {
                     llmCallRecordRepository.record(sessionId, stats)

@@ -4,6 +4,7 @@ import com.hulicode.core.util.AppCoroutineExceptionHandler
 
 import android.content.Context
 import com.hulicode.R
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.plugin.domain.PluginManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -61,7 +62,8 @@ class PluginDependencyCoordinator @Inject constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.w("PluginDependencyCoordinator", "插件依赖准备失败: $pluginId", e)
                 PluginDependencyUiState(
                     ready = false,
                     message = e.message ?: context.getString(R.string.plugin_deps_prepare_failed)

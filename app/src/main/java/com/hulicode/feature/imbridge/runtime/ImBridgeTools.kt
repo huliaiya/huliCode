@@ -1,5 +1,6 @@
 package com.hulicode.feature.imbridge.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.tool.AgentTool
 import com.hulicode.feature.agent.domain.tool.ParameterType
 import com.hulicode.feature.agent.domain.tool.ToolCapability
@@ -27,8 +28,9 @@ class ImBridgeStatusTool @Inject constructor(
             ToolResult.Success(JsonPrimitive(manager.statusSummary()))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            ToolResult.Error("读取桥接状态失败：${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.e("ImBridgeTools", "读取桥接状态失败", e)
+            ToolResult.Error("读取桥接状态失败：${e.message ?: e.javaClass.simpleName}")
         }
 }
 
@@ -65,8 +67,9 @@ class ImBridgeSendTool @Inject constructor(
             if (ok) ToolResult.Success(JsonPrimitive("已发送到 $message")) else ToolResult.Error(message)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            ToolResult.Error("发送失败：${e.message}")
+        } catch (e: Throwable) {
+            FileLogger.e("ImBridgeTools", "桥接发送失败", e)
+            ToolResult.Error("发送失败：${e.message ?: e.javaClass.simpleName}")
         }
     }
 }

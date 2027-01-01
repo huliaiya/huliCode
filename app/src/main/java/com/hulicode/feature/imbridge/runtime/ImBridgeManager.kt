@@ -58,6 +58,7 @@ import com.hulicode.feature.imbridge.data.ImBridgeStore
 import com.hulicode.feature.imbridge.data.attachmentKindFor
 import com.hulicode.feature.imbridge.data.buildAttachmentPrompt
 import com.hulicode.feature.imbridge.data.buildImBridgeClient
+import com.hulicode.feature.imbridge.data.imBoundaryLog
 import com.hulicode.feature.imbridge.data.cutAtBoundary
 import com.hulicode.feature.imbridge.data.await
 import com.hulicode.feature.imbridge.data.createFeishuAppWithQrcode
@@ -212,38 +213,68 @@ class ImBridgeManager @Inject constructor(
     }
 
     suspend fun initialize() {
-        val first = initMutex.withLock {
-            if (initialized) false else {
-                initialized = true
-                true
+        try {
+            val first = initMutex.withLock {
+                if (initialized) false else {
+                    initialized = true
+                    true
+                }
             }
+            if (!first) {
+                reload()
+                return
+            }
+            config = store.loadConfig()
+            config.accounts.forEach { refreshRuntimeFlags(it.id) }
+            publish()
+            startObservers()
+            startEnabledAccounts()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 初始化失败只降级桥接本身，不打死整进程；账号启动已逐个隔离。
+            FileLogger.e(TAG, "桥接初始化失败，已降级", e)
         }
-        if (!first) {
-            reload()
-            return
-        }
-        config = store.loadConfig()
-        config.accounts.forEach { refreshRuntimeFlags(it.id) }
-        publish()
-        startObservers()
-        startEnabledAccounts()
     }
 
     suspend fun reload() {
-        config = store.loadConfig()
-        config.accounts.forEach { refreshRuntimeFlags(it.id) }
-        publish()
+        try {
+            config = store.loadConfig()
+            config.accounts.forEach { refreshRuntimeFlags(it.id) }
+            publish()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "桥接配置重载失败，保留现有状态", e)
+        }
+    }
+
+    /** 观察者单项隔离：一次处理抛错只记录并继续收集，不让审批转发永久死亡。 */
+    private suspend fun guardedObserver(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "桥接观察者处理失败: $label", e)
+        }
     }
 
     private fun startObservers() {
         scope.launch {
-            toolPermissionManager.pendingRequest.collect { handleToolPending(it) }
+            toolPermissionManager.pendingRequest.collect {
+                guardedObserver("工具审批") { handleToolPending(it) }
+            }
         }
         scope.launch {
-            askUserQuestionManager.pendingQuestion.collect { handleQuestionPending(it) }
+            askUserQuestionManager.pendingQuestion.collect {
+                guardedObserver("提问") { handleQuestionPending(it) }
+            }
         }
         scope.launch {
-            planApprovalManager.pendingApproval.collect { handlePlanPending(it) }
+            planApprovalManager.pendingApproval.collect {
+                guardedObserver("计划审批") { handlePlanPending(it) }
+            }
         }
     }
 
@@ -711,6 +742,28 @@ class ImBridgeManager @Inject constructor(
         }
 
     private suspend fun startAccountLocked(account: ChannelAccount): StartResult {
+        return try {
+            startAccountByKind(account)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 单账号启动抛 Error/Exception 只降级该账号，其余账号继续启动。
+            FileLogger.e(TAG, "启动桥接账号失败: ${account.label}", e)
+            runCatching {
+                updateRuntime(account.id) {
+                    it.copy(
+                        status = AccountStatus.ERROR,
+                        error = (e.message ?: e.javaClass.simpleName).take(300),
+                        connected = false,
+                        running = false
+                    )
+                }
+            }.onFailure { FileLogger.w(TAG, "记录桥接账号启动失败状态失败", it) }
+            StartResult(false, "启动「${account.label}」失败：${e.message ?: e.javaClass.simpleName}")
+        }
+    }
+
+    private suspend fun startAccountByKind(account: ChannelAccount): StartResult {
         return when (account.kind) {
             ChannelKind.QQ -> startQqAccount(account)
             ChannelKind.WEIXIN -> startWeixinAccount(account)
@@ -1084,7 +1137,13 @@ class ImBridgeManager @Inject constructor(
         return StartResult(true, "正在连接「${account.label}」")
     }
 
+    /** 状态回调总隔离：通道线程调用，抛错只记录，不能反杀通道循环或整进程。 */
     private fun onChannelStatus(accountId: String, state: String, detail: String?) {
+        runCatching { onChannelStatusInternal(accountId, state, detail) }
+            .onFailure { FileLogger.w(TAG, "处理桥接通道状态回调失败: $accountId/$state", it) }
+    }
+
+    private fun onChannelStatusInternal(accountId: String, state: String, detail: String?) {
         val channel = qqChannels[accountId] ?: weixinChannels[accountId] ?: wecomChannels[accountId] ?: telegramChannels[accountId] ?: discordChannels[accountId] ?: slackChannels[accountId] ?: dingTalkChannels[accountId] ?: wecomBotChannels[accountId] ?: matrixChannels[accountId] ?: feishuChannels[accountId] ?: whatsappChannels[accountId]
         val qq = qqChannels[accountId]
         val status = when (state) {
@@ -1120,17 +1179,33 @@ class ImBridgeManager @Inject constructor(
         if (state == "connected" && qq != null && qq.botName.isNotBlank()) {
             val name = qq.botName
             scope.launch {
-                config = store.updateConfig { current ->
-                    current.copy(accounts = current.accounts.map {
-                        if (it.id == accountId) it.copy(botName = name) else it
-                    })
+                try {
+                    config = store.updateConfig { current ->
+                        current.copy(accounts = current.accounts.map {
+                            if (it.id == accountId) it.copy(botName = name) else it
+                        })
+                    }
+                    publish()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    FileLogger.w(TAG, "保存 QQ 机器人名称失败", e)
                 }
-                publish()
             }
         }
     }
 
     private suspend fun onWeixinCredentialExpired(accountId: String) {
+        try {
+            onWeixinCredentialExpiredInternal(accountId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "处理微信登录失效失败: $accountId", e)
+        }
+    }
+
+    private suspend fun onWeixinCredentialExpiredInternal(accountId: String) {
         store.clearWeixinCredential(accountId)
         pendingQrCredentials.remove(accountId)
         config = store.updateConfig { current ->
@@ -1147,17 +1222,24 @@ class ImBridgeManager @Inject constructor(
     }
 
     private fun stopAccount(accountId: String) {
-        qqChannels.remove(accountId)?.stop()
-        weixinChannels.remove(accountId)?.stop()
-        wecomChannels.remove(accountId)?.stop()
-        telegramChannels.remove(accountId)?.stop()
-        discordChannels.remove(accountId)?.stop()
-        slackChannels.remove(accountId)?.stop()
-        dingTalkChannels.remove(accountId)?.stop()
-        wecomBotChannels.remove(accountId)?.stop()
-        matrixChannels.remove(accountId)?.stop()
-        feishuChannels.remove(accountId)?.stop()
-        whatsappChannels.remove(accountId)?.stop()
+        // 逐通道隔离：一个通道 stop 抛错不能阻止其余通道停止。
+        val stops: List<Pair<String, () -> Unit>> = listOfNotNull(
+            qqChannels.remove(accountId)?.let { "QQ" to { it.stop() } },
+            weixinChannels.remove(accountId)?.let { "微信" to { it.stop() } },
+            wecomChannels.remove(accountId)?.let { "企业微信" to { it.stop() } },
+            telegramChannels.remove(accountId)?.let { "Telegram" to { it.stop() } },
+            discordChannels.remove(accountId)?.let { "Discord" to { it.stop() } },
+            slackChannels.remove(accountId)?.let { "Slack" to { it.stop() } },
+            dingTalkChannels.remove(accountId)?.let { "钉钉" to { it.stop() } },
+            wecomBotChannels.remove(accountId)?.let { "企业微信机器人" to { it.stop() } },
+            matrixChannels.remove(accountId)?.let { "Matrix" to { it.stop() } },
+            feishuChannels.remove(accountId)?.let { "飞书" to { it.stop() } },
+            whatsappChannels.remove(accountId)?.let { "WhatsApp" to { it.stop() } }
+        )
+        stops.forEach { (label, stop) ->
+            runCatching(stop)
+                .onFailure { FileLogger.w(TAG, "停止桥接通道失败: $label/$accountId", it) }
+        }
     }
 
     // ── 扫码登录 ──────────────────────────────────────────────────────────
@@ -1262,7 +1344,8 @@ class ImBridgeManager @Inject constructor(
             } catch (e: CancellationException) {
                 updateFlow(flowStore, accountId, QrFlowState())
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                FileLogger.e(TAG, "桥接扫码登录失败: $accountId", e)
                 updateFlow(flowStore, accountId, QrFlowState(active = false, phase = "error", message = (e.message ?: "登录失败").take(200)))
                 updateRuntime(accountId) { it.copy(error = (e.message ?: "登录失败").take(300)) }
             } finally {
@@ -1510,7 +1593,7 @@ class ImBridgeManager @Inject constructor(
                 handleInboundMessage(accountId, message)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 FileLogger.w(TAG, "桥接入站消息处理失败", e)
                 runCatching {
                     updateRuntime(accountId) {
@@ -1585,11 +1668,17 @@ class ImBridgeManager @Inject constructor(
         }
         if (config.typingHint) {
             runCatching { sendPlain(account, message, "正在处理…") }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "发送桥接处理中提示失败", it)
+                }
         }
         val text = promptText.trim()
         if (text.isBlank()) return
         if (text.startsWith("/") && handleCommand(account, message, peerId, text)) return
         val binding = runCatching { ensureBinding(account, peerId, message) }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            FileLogger.e(TAG, "桥接创建会话绑定失败", e)
             sendPlain(account, message, "创建会话失败：${(e.message ?: "未知原因").take(300)}")
             return
         }
@@ -1659,7 +1748,10 @@ class ImBridgeManager @Inject constructor(
             val relPath = ".hulicode/inbox/$name"
             fileAccessProvider.writeBytes("~/workspace/$relPath", bytes, overwrite = false)
             Triple(relPath, attachment.kind, attachment.name) to bytes.size.toLong()
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "保存桥接入站附件失败: ${attachment.name}", e)
             null
         }
     }
@@ -1694,7 +1786,10 @@ class ImBridgeManager @Inject constructor(
                 uploadedBy = uploader,
                 uploadedAt = System.currentTimeMillis()
             )
-        } catch (_: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "保存桥接群聊附件失败: ${attachment.name}", e)
             null
         }
     }
@@ -1739,6 +1834,10 @@ class ImBridgeManager @Inject constructor(
         val outgoing = groupMessageOutgoing(groupMessage)
         if (outgoing.isNotBlank()) {
             runCatching { sendGroupReply(account, message, outgoing) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "桥接群聊回复发送失败", it)
+                }
         }
     }
 
@@ -1773,8 +1872,9 @@ class ImBridgeManager @Inject constructor(
                     val location = it.header("Location") ?: throw IOException("重定向缺少 Location")
                     current = try {
                         java.net.URI(current).resolve(location).toString()
-                    } catch (e: Exception) {
-                        throw IOException("重定向地址非法")
+                    } catch (e: Throwable) {
+                        imBoundaryLog(TAG, "入站附件重定向地址非法", e)
+                        throw IOException("重定向地址非法", e)
                     }
                     return@use
                 }
@@ -1820,8 +1920,9 @@ class ImBridgeManager @Inject constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            sendPlain(account, message, "回传失败：${(e.message ?: "").take(300)}")
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "桥接回传失败", e)
+            sendPlain(account, message, "回传失败：${(e.message ?: e.javaClass.simpleName).take(300)}")
         } finally {
             runStateStore.clearLive(binding.sessionId)
         }
@@ -1864,8 +1965,9 @@ class ImBridgeManager @Inject constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            sendPlain(account, message, "群聊处理失败：${(e.message ?: "").take(300)}")
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "桥接群聊处理失败", e)
+            sendPlain(account, message, "群聊处理失败：${(e.message ?: e.javaClass.simpleName).take(300)}")
         }
     }
 
@@ -2236,7 +2338,10 @@ class ImBridgeManager @Inject constructor(
             }
         }
         return runCatching { channel.sendText(message.userId, text) }
-            .onFailure { FileLogger.w(TAG, "桥接流式主动发送失败", it) }
+            .onFailure {
+                if (it is CancellationException) throw it
+                FileLogger.w(TAG, "桥接流式主动发送失败", it)
+            }
             .isSuccess
     }
 
@@ -2836,6 +2941,9 @@ class ImBridgeManager @Inject constructor(
             } else {
                 runCatching {
                     sendPlain(account, message, "文件「$name」发送失败：${result.second.take(200)}")
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "发送桥接文件失败提示失败", it)
                 }
             }
         }
@@ -2989,7 +3097,10 @@ class ImBridgeManager @Inject constructor(
                 channel.sendMedia(message.userId, name, bytes, kind, null)
             }
             true to ""
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "桥接附件发送失败", e)
             false to (e.message ?: "发送失败")
         }
     }
@@ -3179,6 +3290,9 @@ class ImBridgeManager @Inject constructor(
         return runCatching {
             sendChannelPlain(peer.first, peer.second, text)
             true
+        }.onFailure {
+            if (it is CancellationException) throw it
+            FileLogger.w(TAG, "桥接会话对端发送失败", it)
         }.getOrDefault(false)
     }
 
@@ -3287,7 +3401,10 @@ class ImBridgeManager @Inject constructor(
         return try {
             sendChannelPlain(target.first, target.second, clean)
             true to makePeerId(target.first.kind, target.first.id, target.second)
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "桥接对端发送失败", e)
             false to (e.message ?: "发送失败")
         }
     }

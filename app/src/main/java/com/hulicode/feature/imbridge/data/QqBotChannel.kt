@@ -152,7 +152,7 @@ class QqBotChannel(
     private fun emitStatus(generation: Long, state: String, detail: String?) {
         synchronized(statusLock) {
             if (generations.generation() != generation) return
-            onStatus(state, detail)
+            imIsolateCallback("QqBotChannel", "QQ 状态回调失败") { onStatus(state, detail) }
         }
     }
 
@@ -188,7 +188,9 @@ class QqBotChannel(
         runCatching { connection?.socket?.cancel() }
         connection?.finish()
         oldScope?.cancel()
-        synchronized(statusLock) { onStatus("stopped", null) }
+        synchronized(statusLock) {
+            imIsolateCallback("QqBotChannel", "QQ 状态回调失败") { onStatus("stopped", null) }
+        }
     }
 
     private suspend fun connectLoop(gen: Long, loopScope: CoroutineScope) {
@@ -219,7 +221,8 @@ class QqBotChannel(
                 if (conn.everReady) backoffMs = 2_000L
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                imBoundaryLog("QqBotChannel", "QQ 连接失败，退避重连", e)
                 if (running && generations.generation() == gen) {
                     emitStatus(gen, "error", (e.message ?: "连接失败").take(200))
                 }
@@ -248,15 +251,19 @@ class QqBotChannel(
                 if (!isLive(connection)) return
                 if (text.length > IM_BRIDGE_MAX_RESPONSE_BYTES) return
                 runCatching { handlePayload(connection, webSocket, text) }
+                    .onFailure { imBoundaryLog("QqBotChannel", "QQ 载荷处理失败", it) }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 runCatching { onTerminal(connection, null) }
+                    .onFailure { imBoundaryLog("QqBotChannel", "QQ 连接终局处理失败", it) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                imBoundaryLog("QqBotChannel", "QQ WebSocket 失败", t)
                 runCatching { response?.close() }
                 runCatching { onTerminal(connection, (t.message ?: "连接断开").take(200)) }
+                    .onFailure { imBoundaryLog("QqBotChannel", "QQ 连接终局处理失败", it) }
             }
         }
 
@@ -619,6 +626,11 @@ class QqBotChannel(
             if (e.message != "UNAUTHORIZED") throw e
             invalidateToken(tokenValue)
             attempt(ensureToken())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            imBoundaryLog("QqBotChannel", "QQ 媒体上传失败", e)
+            throw e
         }
     }
 

@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.TabFinishedEvent
 import com.hulicode.feature.execution.domain.TabInfo
 import com.hulicode.feature.execution.domain.TerminalSessionProvider
@@ -85,7 +86,8 @@ internal class PluginTerminalSessionProvider(
             val running = meta["running"]?.booleanVal() ?: return@runCatching null
             val exitCode = meta["exitCode"]?.intVal()
             TerminalTabStatus(running = running, exitCode = exitCode)
-        }.getOrNull()
+        }.onFailure { FileLogger.w(TAG, "读取插件终端状态失败: $id", it) }
+            .getOrNull()
     }
 
     override fun sendInput(id: String, input: String, appendNewline: Boolean): Boolean =
@@ -102,7 +104,8 @@ internal class PluginTerminalSessionProvider(
                     }
                 )
                 meta["ok"]?.booleanVal() ?: true
-            }.getOrDefault(false)
+            }.onFailure { FileLogger.w(TAG, "发送插件终端输入失败: $id", it) }
+                .getOrDefault(false)
         }
 
     override fun writeToTab(id: String, text: String): Boolean =
@@ -118,7 +121,8 @@ internal class PluginTerminalSessionProvider(
                     }
                 )
                 meta["ok"]?.booleanVal() ?: true
-            }.getOrDefault(false)
+            }.onFailure { FileLogger.w(TAG, "写入插件终端失败: $id", it) }
+                .getOrDefault(false)
         }
 
     override fun writeBytesToTab(id: String, vararg bytes: Int): Boolean =
@@ -135,7 +139,8 @@ internal class PluginTerminalSessionProvider(
                     payload = raw
                 )
                 meta["ok"]?.booleanVal() ?: true
-            }.getOrDefault(false)
+            }.onFailure { FileLogger.w(TAG, "写入插件终端字节失败: $id", it) }
+                .getOrDefault(false)
         }
 
     override fun getTabOutput(id: String): String? = runBlocking(Dispatchers.IO) {
@@ -155,7 +160,8 @@ internal class PluginTerminalSessionProvider(
             } else {
                 meta["output"]?.stringVal()
             }
-        }.getOrNull()
+        }.onFailure { FileLogger.w(TAG, "读取插件终端输出失败: $id", it) }
+            .getOrNull()
     }
 
     override fun tabOutput(id: String): Flow<ByteArray>? {
@@ -188,11 +194,22 @@ internal class PluginTerminalSessionProvider(
                 throw e
             } catch (e: PluginProcessException) {
                 if (e.code in BINARY_FALLBACK_CODES) {
+                    FileLogger.w(TAG, "插件终端二进制流不可用，回退读取存量输出: $id", e)
                     getTabOutput(id)?.takeIf { it.isNotEmpty() }?.let {
                         emit(it.toByteArray(Charsets.UTF_8))
                     }
                 } else {
                     throw e
+                }
+            } catch (e: Throwable) {
+                FileLogger.w(TAG, "插件终端输出流失败，回退读取存量输出: $id", e)
+                runCatching {
+                    getTabOutput(id)?.takeIf { it.isNotEmpty() }?.let {
+                        emit(it.toByteArray(Charsets.UTF_8))
+                    }
+                }.onFailure {
+                    if (it is CancellationException) throw it
+                    FileLogger.w(TAG, "插件终端存量输出回退失败: $id", it)
                 }
             }
         }
@@ -222,7 +239,8 @@ internal class PluginTerminalSessionProvider(
                     ownerPluginId = null
                 )
             }
-        }.getOrDefault(emptyList())
+        }.onFailure { FileLogger.w(TAG, "列出插件终端标签失败", it) }
+            .getOrDefault(emptyList())
     }
 
     override fun closeTab(id: String): Boolean = runBlocking(Dispatchers.IO) {
@@ -236,6 +254,11 @@ internal class PluginTerminalSessionProvider(
                 }
             )
             meta["ok"]?.booleanVal() ?: true
-        }.getOrDefault(false)
+        }.onFailure { FileLogger.w(TAG, "关闭插件终端标签失败: $id", it) }
+            .getOrDefault(false)
+    }
+
+    private companion object {
+        const val TAG = "PluginTerminalProvider"
     }
 }

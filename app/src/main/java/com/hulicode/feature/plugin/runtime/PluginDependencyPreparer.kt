@@ -23,6 +23,7 @@ import java.util.UUID
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -58,7 +59,16 @@ class PluginDependencyPreparer @Inject constructor(
     @param:ApplicationContext private val appContext: Context
 ) {
 
-    suspend fun prepare(runtime: PluginRuntime): PluginDependencyResult {
+    suspend fun prepare(runtime: PluginRuntime): PluginDependencyResult = try {
+        prepareInternal(runtime)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        FileLogger.w(TAG, "[${runtime.pluginId}] 依赖准备失败", e)
+        PluginDependencyResult.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    private suspend fun prepareInternal(runtime: PluginRuntime): PluginDependencyResult {
         val dependency = runtime.dependencies
             ?: return PluginDependencyResult.Ready("")
         val profile = containerSettingsRepository.resolveRuntimeProfile(
@@ -121,9 +131,9 @@ class PluginDependencyPreparer @Inject constructor(
             if (!installed.isDirectory) return PluginDependencyResult.Failed(appContext.getString(R.string.plugin_deps_npm_no_node_modules))
             replaceNodeModules(runtime.installDir, installed)
             PluginDependencyResult.Ready(sha256(dependencyFile))
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             // 取消必须向上传播，不能当普通失败吞掉
-            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (e is CancellationException) throw e
             FileLogger.w(TAG, "[${runtime.pluginId}] 依赖准备失败", e)
             PluginDependencyResult.Failed(
                     appContext.getString(
@@ -157,7 +167,9 @@ class PluginDependencyPreparer @Inject constructor(
     // 可编辑安装等）、直链与 VCS/本地路径。返回是否带 hash 钉扎，非法返回 null。
     private fun validateRequirements(file: File): Boolean? {
         var hasHash = false
-        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        val text = runCatching { file.readText() }
+            .onFailure { FileLogger.w(TAG, "读取 pip requirements 失败", it) }
+            .getOrNull() ?: return null
         if (text.length > MAX_REQUIREMENTS_CHARS) return null
         for (rawLine in text.lines()) {
             val line = rawLine.substringBefore('#').trim().removeSuffix("\\").trim()
@@ -204,9 +216,10 @@ class PluginDependencyPreparer @Inject constructor(
             terminalProvider.startPluginCommand(command, title, pluginId)
         } catch (e: ContainerNotInitializedException) {
             return CommandResult(1, e.message.orEmpty())
-        } catch (e: kotlinx.coroutines.CancellationException) {
+        } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "[$pluginId] 启动依赖安装终端失败", e)
             return CommandResult(1, e.message ?: e.javaClass.simpleName)
         }
         var output = ""
@@ -229,6 +242,7 @@ class PluginDependencyPreparer @Inject constructor(
             }
         } finally {
             runCatching { terminalProvider.closeTab(tabId) }
+                .onFailure { FileLogger.w(TAG, "关闭依赖安装终端失败: $tabId", it) }
         }
     }
 
@@ -243,6 +257,9 @@ class PluginDependencyPreparer @Inject constructor(
                     projectPath = null,
                     timeoutMs = CHECK_TIMEOUT_MS
                 )
+            }.onFailure {
+                if (it is CancellationException) throw it
+                FileLogger.w(TAG, "检查依赖命令失败: $name", it)
             }.getOrNull()
             if (result == null || result.exitCode != 0) missing += name
         }
@@ -258,14 +275,24 @@ class PluginDependencyPreparer @Inject constructor(
         try {
             source.copyRecursively(target, overwrite = true)
             if (backupCreated) deleteTree(backup)
-        } catch (e: Exception) {
-            deleteTree(target)
-            if (backupCreated) backup.renameTo(target)
+        } catch (e: Throwable) {
+            runCatching { deleteTree(target) }
+                .onFailure { FileLogger.w(TAG, "回滚清理 node_modules 失败", it) }
+            if (backupCreated) {
+                runCatching { backup.renameTo(target) }
+                    .onFailure { FileLogger.w(TAG, "回滚恢复 node_modules 失败", it) }
+            }
             throw e
         }
     }
 
     private fun deleteTree(file: File) {
+        // 清理失败只记录，不能掩盖依赖准备的原始结果或取消。
+        runCatching { deleteTreeInternal(file) }
+            .onFailure { FileLogger.w(TAG, "清理依赖临时目录失败: ${file.name}", it) }
+    }
+
+    private fun deleteTreeInternal(file: File) {
         if (!Files.exists(file.toPath(), NOFOLLOW_LINKS)) return
         Files.walkFileTree(file.toPath(), object : SimpleFileVisitor<Path>() {
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {

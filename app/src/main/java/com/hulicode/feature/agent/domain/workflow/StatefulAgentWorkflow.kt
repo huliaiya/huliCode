@@ -3,6 +3,7 @@ package com.hulicode.feature.agent.domain.workflow
 import android.os.SystemClock
 import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.agent.domain.hook.AgentHookDispatcher
+import com.hulicode.feature.agent.domain.run.runCatchingCancellable
 import com.hulicode.feature.agent.domain.hook.ToolDelegation
 import com.hulicode.feature.agent.domain.model.AgentContext
 import com.hulicode.feature.agent.domain.model.AgentMessage
@@ -859,7 +860,7 @@ class StatefulAgentWorkflow @Inject constructor(
      * 提示词来自 [SystemPromptProvider] 的 `agent/title-generator.md`。
      * 生成失败或取不到标题时返回 null（调用方保留临时标题）。
      */
-    override suspend fun generateTitle(sessionId: String, request: String): String? = runCatching {
+    override suspend fun generateTitle(sessionId: String, request: String): String? = runCatchingCancellable {
         val provider = modelResolver.titleProvider(sessionId) ?: modelResolver.effectiveProvider(sessionId)
         val prompt = promptProvider.resolvePrompt(TITLE_GENERATOR_FILE)
             .replace(LEADING_COMMENT, "")
@@ -914,7 +915,7 @@ class StatefulAgentWorkflow @Inject constructor(
                     )
                 }
             )
-            runCatching {
+            runCatchingCancellable {
                 callRecorder.recordLocally(
                     LlmCallStats(
                         providerId = provider.providerId.ifBlank { null },
@@ -940,8 +941,8 @@ class StatefulAgentWorkflow @Inject constructor(
         FileLogger.w(TAG, "生成会话标题失败", e)
     }.getOrNull()
 
-    override suspend fun generateCommitMessage(diff: String): String? = runCatching {
-        if (diff.isBlank()) return@runCatching null
+    override suspend fun generateCommitMessage(diff: String): String? = runCatchingCancellable {
+        if (diff.isBlank()) return@runCatchingCancellable null
         val provider = modelResolver.effectiveProvider(sessionId = null)
         val prompt = promptProvider.resolvePrompt(COMMIT_GENERATOR_FILE)
             .replace(LEADING_COMMENT, "")

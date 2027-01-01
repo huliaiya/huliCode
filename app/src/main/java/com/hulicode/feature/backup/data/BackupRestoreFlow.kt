@@ -3,6 +3,8 @@ package com.hulicode.feature.backup.data
 import com.hulicode.R
 import com.hulicode.core.security.SecureFileIo
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.permission.PermissionRule
@@ -141,7 +143,11 @@ internal suspend fun BackupManagerImpl.importFromStream(
             } catch (e: Throwable) {
                 val captured = snapshot
                 if (captured != null) {
-                    val rolled = rollbackRestore(captured, journal)
+                    // 取消/Error 时回滚也必须跑完（部分还原比取消更糟），
+                    // 故 NonCancellable 执行回滚，随后仍原样上抛 e。
+                    val rolled = withContext(kotlinx.coroutines.NonCancellable) {
+                        rollbackRestore(captured, journal)
+                    }
                     FileLogger.e(TAG, "导入失败，回滚结果：$rolled", e)
                     // 部分/失败回滚必须让用户看见，不能只写日志静默残留。
                     if ("部分回滚" in rolled || "回滚失败" in rolled) {
@@ -273,7 +279,7 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
     }.getOrNull(),
     disabledSkills = skillConfigRepository.disabledNames(),
     pluginEnabled = pluginManager.plugins.value.associate { it.id to it.record.enabled },
-    containerProfileIds = runCatching {
+    containerProfileIds = runCatchingNonFatal {
         containerSettings.customProfilesFlow.first().map { it.id }.toSet()
     }.getOrDefault(emptySet()),
     // extra 段（群聊/外观/SSH/IM/备份目标/自动备份）此前不在回滚
@@ -289,10 +295,10 @@ internal suspend fun BackupManagerImpl.captureRollbackSnapshot(journalDir: File)
         }.getOrDefault(emptyMap())
     },
     backupTargets = backupTargetDao?.let { dao ->
-        runCatching { dao.getAll().first() }.getOrNull()
+        runCatchingNonFatal { dao.getAll().first() }.getOrNull()
     },
     autoBackupSettings = autoBackupSettingsRepository?.let { repo ->
-        runCatching { repo.settings.first() }.getOrNull()
+        runCatchingNonFatal { repo.settings.first() }.getOrNull()
     },
     autoBackupPassword = autoBackupSettingsRepository?.let { repo ->
         runCatching { repo.loadPassword() }.getOrNull()
@@ -395,6 +401,7 @@ internal suspend fun BackupManagerImpl.rollbackRestore(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            e.rethrowIfFatalOrCancellation()
             sectionFailures++
             FileLogger.e(TAG, "回滚段失败：$name", e)
         }
@@ -972,6 +979,7 @@ internal fun countJsonlLines(tar: TarArchiveInputStream): Int {
 
 /** 把导入异常映射为带明确中文提示的 [BackupImportException]。 */
 internal fun BackupManagerImpl.mapImportError(e: Throwable, pw: CharArray?): Nothing {
+    e.rethrowIfFatalOrCancellation()
     when (e) {
         is BackupImportException -> throw e
         is com.hulicode.feature.backup.domain.BackupPasswordRequiredException ->
@@ -1992,6 +2000,7 @@ internal suspend fun BackupManagerImpl.restoreMeta(
     } catch (e: BackupImportException) {
         throw e
     } catch (e: Throwable) {
+        e.rethrowIfFatalOrCancellation()
         FileLogger.e(TAG, "还原元数据段失败：阶段=$restoreStage", e)
         throw BackupImportException(
             context.getString(

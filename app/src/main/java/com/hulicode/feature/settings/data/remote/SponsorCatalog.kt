@@ -4,6 +4,8 @@ import android.content.Context
 import com.hulicode.core.net.GitHubMirrorLookup
 import com.hulicode.core.net.RepoDataFetcher
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.rethrowIfFatalOrCancellation
+import com.hulicode.core.util.runCatchingNonFatal
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
@@ -72,7 +74,7 @@ class SponsorCatalog @Inject constructor(
     }
 
     private suspend fun fetchRepoCatalog(): Pair<SponsorCatalogData?, Throwable?> {
-        val mirror = runCatching { mirrorLookup.mirror.first() }.getOrDefault("")
+        val mirror = runCatchingNonFatal { mirrorLookup.mirror.first() }.getOrDefault("")
         val urls = RepoDataFetcher(context).buildCandidateUrls(REMOTE_PATH, mirror)
         var lastError: Throwable? = null
         val deadlineMs = System.currentTimeMillis() + TOTAL_TIMEOUT_MS
@@ -115,6 +117,7 @@ class SponsorCatalog @Inject constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                e.rethrowIfFatalOrCancellation()
                 lastError = e
                 FileLogger.d(TAG, "赞助配置连接异常 url=$url: ${e.message}")
             }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hulicode.R
 import com.hulicode.core.util.FileLogger
+import com.hulicode.core.util.runCatchingNonFatal
 import com.hulicode.feature.execution.domain.RemoteSshConnection
 import com.hulicode.feature.agent.domain.session.ActiveSessionStore
 import com.hulicode.feature.agent.domain.session.SessionUseCase
@@ -424,7 +425,7 @@ class CredentialViewModel @Inject constructor(
     /** 生成 SSH 密钥对（IO 线程），回调私钥 PEM 与 OpenSSH 公钥。 */
     fun generateSshKey(onResult: (privateKey: String, publicKey: String) -> Unit) {
         viewModelScope.launch {
-            val pair = runCatching { withContext(Dispatchers.IO) { SshKeyGenerator.generate() } }.getOrNull()
+            val pair = runCatchingNonFatal { withContext(Dispatchers.IO) { SshKeyGenerator.generate() } }.getOrNull()
             if (pair == null) {
                 toast(context.getString(R.string.credential_toast_save_failed, "SSH key generation failed"))
                 return@launch
@@ -1072,7 +1073,7 @@ class CredentialViewModel @Inject constructor(
 
     /** 同 host+username 已有手动保存的 PAT/令牌（非 OAuth）时，授权覆盖前需提示用户。 */
     private suspend fun hasExistingManualToken(host: String, username: String): Boolean =
-        runCatching {
+        runCatchingNonFatal {
             credentialRepository.getAll().first().any {
                 it.host == host && it.username == username &&
                     it.authType == GitCredentialAuthType.TOKEN && it.token.isNotBlank()

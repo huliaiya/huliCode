@@ -44,7 +44,8 @@ class QqBindClient(private val client: OkHttpClient) {
         while (isActive() && System.currentTimeMillis() < deadline) {
             val resp = runCatching {
                 postJson("/lite/poll_bind_result", JSONObject().put("task_id", task.taskId))
-            }.getOrNull()
+            }.imRethrowCancellation("QqBindClient", "QQ 扫码绑定轮询失败，继续等待")
+                .getOrNull()
             if (resp == null) {
                 delay(2_000)
                 continue

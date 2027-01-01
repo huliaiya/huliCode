@@ -108,7 +108,7 @@ class StreamableHttpTransport(
             // 401 = 服务端在处理前拒绝鉴权，原请求未执行，重试安全。
             // 强制刷新一次（令牌撤销/时钟偏差时到期刷新不会触发）；
             // 用户显式配的 Authorization 不归 OAuth 管，不刷新不重试。
-            if (closed || hasExplicitAuth() || onUnauthorized?.invoke() != true) throw e
+            if (closed || hasExplicitAuth() || !refreshAfter401()) throw e
             FileLogger.i(TAG, "[$method] 401 后已刷新令牌，重试一次")
             requestOnce(method, params)
         }
@@ -116,6 +116,14 @@ class StreamableHttpTransport(
 
     private fun hasExplicitAuth(): Boolean =
         extraHeaders.keys.any { it.equals("Authorization", ignoreCase = true) }
+
+    /** 401 刷新回调隔离：回调抛 Error/Exception 只记录并按刷新失败处理，取消重抛。 */
+    private suspend fun refreshAfter401(): Boolean = runCatching { onUnauthorized?.invoke() == true }
+        .getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            FileLogger.w(TAG, "401 令牌刷新回调失败", it)
+            false
+        }
 
     private suspend fun requestOnce(method: String, params: JsonObject?): JsonRpcResponse =
         withContext(Dispatchers.IO) {
@@ -206,9 +214,16 @@ class StreamableHttpTransport(
         }
 
     override suspend fun notify(method: String, params: JsonObject?) {
-        val first = notifyOnce(method, params)
-        if (first == 401 && !closed && !hasExplicitAuth() && onUnauthorized?.invoke() == true) {
-            notifyOnce(method, params)
+        // 通知失败不阻断握手/调用流程：Exception/Error 都只记录降级，取消重抛。
+        try {
+            val first = notifyOnce(method, params)
+            if (first == 401 && !closed && !hasExplicitAuth() && refreshAfter401()) {
+                notifyOnce(method, params)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "发送通知 $method 失败", e)
         }
     }
 
@@ -286,7 +301,10 @@ class StreamableHttpTransport(
                 ?.let { add("MCP-Protocol-Version", it) }
             // 用户显式配了 Authorization 时优先，不覆盖。
             if (!hasExplicitAuth()) {
-                authorizationProvider?.invoke()?.takeIf { it.isNotBlank() }?.let { add("Authorization", "Bearer $it") }
+                runCatching { authorizationProvider?.invoke() }
+                    .onFailure { FileLogger.w(TAG, "读取 MCP 授权令牌失败", it) }
+                    .getOrNull()?.takeIf { it.isNotBlank() }
+                    ?.let { add("Authorization", "Bearer $it") }
             }
             extraHeaders.forEach { (k, v) -> add(k, v) }
         }.build()

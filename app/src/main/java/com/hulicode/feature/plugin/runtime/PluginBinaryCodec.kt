@@ -177,7 +177,7 @@ object PluginBinaryCodec {
         val text = bytes.toString(Charsets.UTF_8)
         val parsed = try {
             JSON.parseToJsonElement(text)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             throw IOException("二进制帧 meta 不是合法 JSON: ${e.message}", e)
         }
         return parsed as? JsonObject

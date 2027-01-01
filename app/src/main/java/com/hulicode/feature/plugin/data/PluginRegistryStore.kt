@@ -97,11 +97,12 @@ class PluginRegistryStore(private val file: File) {
                     if (!valid) FileLogger.w(TAG, "忽略 ID 非法的插件记录")
                 }
             }.distinctBy { it.id }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             lastLoadFailed = true
             val backup = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
             FileLogger.e(TAG, "插件安装记录无法读取，已备份为 ${backup.name}", e)
-            file.renameTo(backup)
+            runCatching { file.renameTo(backup) }
+                .onFailure { FileLogger.e(TAG, "备份损坏的插件安装记录失败", it) }
             emptyList()
         }
     }
@@ -128,7 +129,8 @@ class PluginRegistryStore(private val file: File) {
             }
         } catch (_: NoSuchFileException) {
             null
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            FileLogger.e(TAG, "无法读取插件安装事务", e)
             throw IOException("无法读取安装事务", e)
         }
     }
@@ -141,14 +143,20 @@ class PluginRegistryStore(private val file: File) {
         val dir = target.parentFile ?: throw IOException("registry 路径没有父目录")
         dir.mkdirs()
         val tmp = File(dir, "${target.name}.tmp-${java.util.UUID.randomUUID()}")
-        tmp.outputStream().use { out ->
-            out.write(text.toByteArray(Charsets.UTF_8))
-            out.fd.sync()
-        }
         try {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-        } catch (e: AtomicMoveNotSupportedException) {
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            tmp.outputStream().use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            try {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }
+                .onFailure { FileLogger.w(TAG, "清理插件记录临时文件失败", it) }
+            throw e
         }
     }
 

@@ -1,5 +1,6 @@
 package com.hulicode.feature.plugin.runtime
 
+import com.hulicode.core.util.FileLogger
 import com.hulicode.feature.execution.domain.ExecutionBackendRegistry
 import com.hulicode.feature.agent.domain.model.AgentImage
 import com.hulicode.feature.agent.domain.model.AgentMessage
@@ -213,7 +214,10 @@ internal class PluginModelStreamEngine(
 
     /** 页面关闭时取消该页面发起的流，不影响同插件的 runtime 请求。 */
     fun closeOrigin(origin: String) {
-        registry.streamsByOrigin(origin).forEach { cancelStream(it) }
+        registry.streamsByOrigin(origin).forEach { stream ->
+            runCatching { cancelStream(stream) }
+                .onFailure { FileLogger.w("PluginModelStreamEngine", "取消插件模型流失败: ${stream.id}", it) }
+        }
     }
 
     private suspend fun runStream(
@@ -265,7 +269,13 @@ internal class PluginModelStreamEngine(
                 val ticker = launch {
                     while (isActive && !stream.done) {
                         delay(DELTA_FLUSH_INTERVAL_MS)
-                        flushDelta()
+                        try {
+                            flushDelta()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            FileLogger.w("PluginModelStreamEngine", "刷新插件模型增量失败: ${stream.id}", e)
+                        }
                     }
                 }
                 try {
@@ -329,14 +339,19 @@ internal class PluginModelStreamEngine(
                 }
             }
         } catch (e: CancellationException) {
-            flushDelta()
-            finishCancelled(stream)
+            runCatching { flushDelta() }
+                .onFailure { FileLogger.w("PluginModelStreamEngine", "取消时刷新插件模型增量失败: ${stream.id}", it) }
+            runCatching { finishCancelled(stream) }
+                .onFailure { FileLogger.w("PluginModelStreamEngine", "标记插件模型流取消失败: ${stream.id}", it) }
             throw e
-        } catch (e: Exception) {
-            flushDelta()
+        } catch (e: Throwable) {
+            FileLogger.w("PluginModelStreamEngine", "插件模型流失败: ${stream.id}", e)
+            runCatching { flushDelta() }
+                .onFailure { FileLogger.w("PluginModelStreamEngine", "失败时刷新插件模型增量失败: ${stream.id}", it) }
             finishError(stream, e, accumulated.toString(), secretValues)
         } finally {
             runCatching { provider.close() }
+                .onFailure { FileLogger.w("PluginModelStreamEngine", "关闭插件模型 provider 失败: ${stream.id}", it) }
         }
     }
 
