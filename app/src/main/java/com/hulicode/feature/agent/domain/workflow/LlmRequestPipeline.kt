@@ -425,9 +425,7 @@ class LlmRequestPipeline @Inject constructor(
                         "model=${provider.model}, sessionId=${hook.sessionId}, runId=${hook.runId}"
                 )
             }
-            var attemptEffort = if (preSlim > 0 ||
-                gatewayOriginalPredicted >= GatewayTimeoutRecovery.HUGE_CONTEXT_TOKENS
-            ) {
+            var attemptEffort = if (preSlim > 0) {
                 GatewayTimeoutRecovery.lowerEffort(effectiveReasoningEffort)
             } else {
                 effectiveReasoningEffort
@@ -1450,12 +1448,11 @@ class LlmRequestPipeline @Inject constructor(
             // 本轮原始预测体量（压缩前）：504 恢复锁定口径，压后/瘦身后跌破
             // 阈值也继续升级、不回落原样重发。
             val gatewayOriginalPredicted = predictedInput
-            // 首发前强制压缩：预测 >=150k 不看窗口占比直接压（295k 在大窗口
-            // 下占比 <85% 曾漏过请求前压缩、又够不到旧 300k 线，首发即撞
-            // 网关窗口）。目标 <=60k：压后复估验收，不达标换更紧 hint 复压，
-            // 最多三轮；压缩结果落库（transient=false），后续轮次不再重复撞。
-            // 插话快速通道同样适用：锚点已 >=150k 时不能绕过压缩直接重发大包。
-            if (predictedInput >= GatewayTimeoutRecovery.HUGE_CONTEXT_TOKENS) {
+            // 首发前强制压缩：预测 >=150k 且占比 >=85% 接近预算才压；
+            // 大窗口下没满不压（1M 窗口 150k 仅约 15%），504 真发生后
+            // 仍走瘦身恢复。目标 <=60k：压后复估验收，不达标换更紧
+            // hint 复压，最多三轮；压缩结果落库，后续轮次不再重复撞。
+            if (GatewayTimeoutRecovery.shouldPreCompact(predictedInput, inputBudget)) {
                 for (hint in GatewayTimeoutRecovery.COMPACT_HINTS) {
                     if (predictedInput <= GatewayTimeoutRecovery.COMPACT_TARGET_TOKENS) break
                     val beforeCompact = predictedInput

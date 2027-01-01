@@ -16,9 +16,9 @@ import kotlinx.serialization.json.JsonPrimitive
 // 模型测试是极短请求能过、别人小上下文能用，唯独本会话几十万 token 时 504：
 // 网关在首字节前等上游处理完整大请求超时。原样重发同一大包只会反复撞同一
 // 窗口，必须逐级「瘦身」再发，且体量越大越不能先原样试：
-// - 首发前：预测 >=150k 不看窗口占比（295k 在大窗口下占比 <85% 曾漏压、
-//   又差一点够不到旧 300k 线）直接强制压缩并落库，目标 <=60k、复估验收、
-//   不达标复压；
+// - 首发前：仅当预测量接近输入预算（占比 >=85%）才强制压缩并落库，
+//   目标 <=60k、复估验收、不达标复压；大窗口下 150k 只占一成多，
+//   不再因绝对量没满就压缩（504 发生后仍走下方瘦身恢复）；
 // - 504 后零原样重发：每一级都换更小的包（裁工具输出 -> 激进裁剪 ->
 //   强制压缩落库 -> 深压缩 -> 全量最小包），思考档强制 low 落到请求；
 // - 每级发送前复估：仍 >60k 且削减不足两成时不发送、直接跳下一级；
@@ -35,8 +35,12 @@ internal object GatewayTimeoutRecovery {
     // （预测 token 还低估 JSON/代码密度）。提前到 40k。
     const val LARGE_CONTEXT_TOKENS = 40_000
 
-    // 达到此量级首发前强制压缩落库（不看预算占比，大窗口同样压）。
+    // 达到此量级且占比接近预算时首发前强制压缩落库；单看绝对量不触发，
+    // 1M 窗口下 150k 仅约 15%，没满就压会丢上下文。
     const val HUGE_CONTEXT_TOKENS = 150_000
+
+    // 首发前强制压缩/预瘦身的占比门槛：接近预算才动手，与构成显示一致。
+    const val PRE_COMPACT_RATIO = 0.85
 
     // 强制压缩的验收目标：压后复估须 <= 此值，不达标换更紧的 hint 复压。
     // 旧口径按预测三成半给 hint，295k 压到约 103k 仍吃紧且从不验收。
@@ -81,18 +85,25 @@ internal object GatewayTimeoutRecovery {
             (beforeTokens - afterTokens).coerceAtLeast(0) * 5 < beforeTokens
 
     // 首发前预瘦身级别：0 不动，1 裁旧工具输出，2 激进裁剪 + 降思考，
-    // 3 在 2 的基础上先强制压缩。绝对量与预算占比任一命中即升级，
-    // 小窗口模型在 80k 时占比已经很高，同样吃网关窗口。
+    // 3 在 2 的基础上先强制压缩。只看预算占比、不看绝对量：此前 >=40k
+    // 就裁工具输出、>=150k 就强制压缩，1M 窗口用到一成多就开始压，
+    // 用户看到上下文没满却压缩。占比接近预算才动手；504 真发生后
+    // shouldRecover 的绝对量瘦身恢复不变。
     fun preSlimLevel(predictedInputTokens: Int, inputBudget: Int): Int {
         val ratio = if (inputBudget > 0) predictedInputTokens.toDouble() / inputBudget else 0.0
         return when {
-            // >=150k 无条件强制压缩：不要求占比达标，大窗口下 295k 也压。
-            predictedInputTokens >= HUGE_CONTEXT_TOKENS -> 3
-            ratio >= 0.75 -> 2
-            predictedInputTokens >= LARGE_CONTEXT_TOKENS || ratio >= 0.50 -> 1
+            predictedInputTokens >= HUGE_CONTEXT_TOKENS && ratio >= PRE_COMPACT_RATIO -> 3
+            ratio >= PRE_COMPACT_RATIO -> 2
+            ratio >= 0.75 -> 1
             else -> 0
         }
     }
+
+    /** 首发前强制压缩门槛：绝对量与占比同时达标才压，没满不压。 */
+    fun shouldPreCompact(predictedInputTokens: Int, inputBudget: Int): Boolean =
+        predictedInputTokens >= HUGE_CONTEXT_TOKENS &&
+            inputBudget > 0 &&
+            predictedInputTokens.toDouble() / inputBudget >= PRE_COMPACT_RATIO
 
     /**
      * 上下文超限恢复的压缩目标（contextLimitHint）。

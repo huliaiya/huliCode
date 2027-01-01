@@ -140,4 +140,4 @@ Tap the fox floating window to expand context breakdown and remote load; the inf
 - Repetition penalties (frequency/presence) are no longer sent by default, so repeated identifiers and paths in code are not suppressed; they are only applied temporarily on loop retries. Existing default values are migrated off, manual values are kept.
 - New sessions default to high reasoning effort; the medium thinking budget for budget-based models is raised to 8192.
 - Per-request output is capped at 32768 tokens (256 for titles, 1024 for commit messages) instead of sending the model's full output capacity.
-- Inline tool results are capped at 12k characters with the full text saved to disk for on-demand reading; auto-compaction defaults to 75%, previous summaries are kept in full, and the first user goal is preserved verbatim.
+- Inline tool results are capped at 12k characters with the full text saved to disk for on-demand reading; auto-compaction defaults to 85%, and pre-send slimming/forced compaction is ratio-based only, so it does not compact before the context is near full, previous summaries are kept in full, and the first user goal is preserved verbatim.

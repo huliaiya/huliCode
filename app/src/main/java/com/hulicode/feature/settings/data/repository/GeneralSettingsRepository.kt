@@ -119,8 +119,8 @@ class GeneralSettingsRepository @Inject constructor(
         /** 网络重试次数默认 6，与原硬编码值一致。 */
         private const val DEFAULT_MAX_NETWORK_RETRIES = 6
 
-        /** 自动压缩阈值默认 75%：提前压缩，给摘要调用与后续工具轮次留出余量。 */
-        private const val DEFAULT_COMPACTION_THRESHOLD_PERCENT = 75
+        /** 自动压缩阈值默认 85%：接近窗口才压缩，没满不压；已存用户值不覆盖。 */
+        private const val DEFAULT_COMPACTION_THRESHOLD_PERCENT = 85
 
         /** sendFile 单个文件大小上限默认 100MB，与原硬编码值一致。 */
         private const val DEFAULT_SENDFILE_MAX_SIZE_MB = 100
@@ -500,7 +500,7 @@ class GeneralSettingsRepository @Inject constructor(
         }
     }
 
-    /** 自动压缩触发阈值（上下文窗口的百分比）；默认 75，限定 1..100。已存过的用户值不被覆盖。 */
+    /** 自动压缩触发阈值（上下文窗口的百分比）；默认 85，限定 1..100。已存过的用户值不被覆盖。 */
     val compactionThresholdPercentFlow: Flow<Int> = context.generalDataStore.data.map {
         (it[COMPACTION_THRESHOLD_PERCENT_KEY] ?: DEFAULT_COMPACTION_THRESHOLD_PERCENT).coerceIn(1, 100)
     }
