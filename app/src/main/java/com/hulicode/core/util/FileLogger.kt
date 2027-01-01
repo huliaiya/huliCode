@@ -95,24 +95,33 @@ object FileLogger {
     // 脱敏只做一次：logcat 与落盘共用同一份结果，此前每条日志在
     // 调用方线程跑两遍约 30 条正则。
     fun v(tag: String, message: String) {
-        if (!shouldLog(LogLevel.VERBOSE)) return
-        val redacted = LogRedactor.redact(truncate(message))
-        Log.v(tag, redacted)
-        write("VERBOSE", tag, redacted, null)
+        // 日志永不抛：记录崩溃时再抛错会二次闪退。
+        runCatching {
+            if (!shouldLog(LogLevel.VERBOSE)) return
+            val redacted = LogRedactor.redact(truncate(message))
+            Log.v(tag, redacted)
+            write("VERBOSE", tag, redacted, null)
+        }
     }
 
     fun d(tag: String, message: String) {
-        if (!shouldLog(LogLevel.DEBUG)) return
-        val redacted = LogRedactor.redact(truncate(message))
-        Log.d(tag, redacted)
-        write("DEBUG", tag, redacted, null)
+        // 日志永不抛：记录崩溃时再抛错会二次闪退。
+        runCatching {
+            if (!shouldLog(LogLevel.DEBUG)) return
+            val redacted = LogRedactor.redact(truncate(message))
+            Log.d(tag, redacted)
+            write("DEBUG", tag, redacted, null)
+        }
     }
 
     fun i(tag: String, message: String) {
-        if (!shouldLog(LogLevel.INFO)) return
-        val redacted = LogRedactor.redact(truncate(message))
-        Log.i(tag, redacted)
-        write("INFO", tag, redacted, null)
+        // 日志永不抛：记录崩溃时再抛错会二次闪退。
+        runCatching {
+            if (!shouldLog(LogLevel.INFO)) return
+            val redacted = LogRedactor.redact(truncate(message))
+            Log.i(tag, redacted)
+            write("INFO", tag, redacted, null)
+        }
     }
 
     /** 单条日志封顶：超长消息（整段响应体等）截断，防队列与文件被单条撑爆。 */
@@ -139,19 +148,23 @@ object FileLogger {
     }
 
     fun w(tag: String, message: String, throwable: Throwable? = null) {
+        runCatching {
         if (!shouldLog(LogLevel.WARN)) return
         // throwable 不原样传给 logcat：异常消息里常带令牌/URL 凭据，
         // 先脱敏堆栈文本再拼进消息（落盘路径 write() 同样脱敏）。
         val redacted = LogRedactor.redact(truncate(message))
         Log.w(tag, redacted + throwableSuffix(throwable)?.let { "\n" + LogRedactor.redact(it) }.orEmpty())
         write("WARN", tag, redacted, throwable)
+        }
     }
 
     fun e(tag: String, message: String, throwable: Throwable? = null) {
+        runCatching {
         if (!shouldLog(LogLevel.ERROR)) return
         val redacted = LogRedactor.redact(truncate(message))
         Log.e(tag, redacted + throwableSuffix(throwable)?.let { "\n" + LogRedactor.redact(it) }.orEmpty())
         write("ERROR", tag, redacted, throwable)
+        }
     }
 
     private fun throwableSuffix(throwable: Throwable?): String? =

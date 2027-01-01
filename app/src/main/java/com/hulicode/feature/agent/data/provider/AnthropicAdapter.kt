@@ -535,7 +535,7 @@ class AnthropicAdapter @Inject constructor(
             throw enriched
         } finally {
             // 无论成功/失败/取消，把已收到的原始 SSE 落盘（重试时会从上次中断处续写）。
-            sseLog.finish()
+            runCatching { sseLog.finish() }
         }
     }.flowOn(Dispatchers.IO)
 

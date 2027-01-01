@@ -327,7 +327,7 @@ internal suspend fun ProducerScope<AIStreamChunk>.streamViaResponses(
         MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
         throw enriched
     } finally {
-        sseLog.finish()
+        runCatching { sseLog.finish() }
     }
 }
 

@@ -63,6 +63,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1254,7 +1255,7 @@ class AgentRunManager @Inject constructor(
                 stream.setState(sessionId, AgentUIState.Idle)
                 stream.resetStoppedTurn(sessionId)
             }.onFailure { FileLogger.w(TAG, "停止状态重置失败: sid=$sessionId", it) }
-            settlement?.start()
+            runCatching { settlement?.start() }
         }
     }
 
@@ -1269,10 +1270,16 @@ class AgentRunManager @Inject constructor(
 
     suspend fun stopAllAgentsAndJoin() {
         val jobs = (sessionJobs.values + commandJobs.values).distinct()
-        stopAllAgents()
-        jobs.forEach { it.join() }
-        while (sessionJobs.isNotEmpty() || commandJobs.isNotEmpty()) {
-            (sessionJobs.values + commandJobs.values).distinct().forEach { it.join() }
+        runCatching { stopAllAgents() }
+        // 有界等待：已完成泄漏登记 join 立即返回，无超时 while 会无限忙转冻死。
+        withTimeoutOrNull(15_000L) {
+            jobs.forEach { it.join() }
+            while (true) {
+                val pending = (sessionJobs.values + commandJobs.values).distinct().filter { it.isActive }
+                if (pending.isEmpty()) break
+                pending.forEach { it.join() }
+                delay(50L)
+            }
         }
     }
 
@@ -1301,9 +1308,10 @@ class AgentRunManager @Inject constructor(
             intentionalCancelSessions.addAll(sessionJobs.keys)
             sessionJobs.values.toList() to commandJobs.values.toList()
         }
-        sessionJobSnapshot.first.forEach { it.cancel() }
-        sessionJobSnapshot.second.forEach { it.cancel() }
-        stream.resetAll()
+        // 逐步隔离：单个 cancel 同步触发完成回调抛错不能中断其余取消与重置。
+        sessionJobSnapshot.first.forEach { job -> runCatching { job.cancel() } }
+        sessionJobSnapshot.second.forEach { job -> runCatching { job.cancel() } }
+        runCatching { stream.resetAll() }
         // 保活引用计数随各 job 完成回调配对释放，不在此强行清零，
         // 免得旧 job 的迟到 release 扣掉停止后新启动运行的保活。
     }

@@ -840,7 +840,8 @@ class StatefulAgentWorkflow @Inject constructor(
         } else {
             hookErrorCode
         }
-        pluginHookDispatcher.dispatchRunFinished(
+        // onCompletion 抛错会把 cancelled 换成真异常给收集方，隔离。
+        runCatching { pluginHookDispatcher.dispatchRunFinished(
             sessionId = hook.sessionId,
             runId = hook.runId,
             mode = hookMode,
@@ -849,7 +850,7 @@ class StatefulAgentWorkflow @Inject constructor(
             status = status,
             toolCalls = hookToolCalls,
             errorCode = code
-        )
+        ) }
     }
     }
 

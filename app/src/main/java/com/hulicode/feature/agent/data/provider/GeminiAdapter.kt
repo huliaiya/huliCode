@@ -579,7 +579,7 @@ class GeminiAdapter @Inject constructor(
             MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
-            sseLog.finish()
+            runCatching { sseLog.finish() }
         }
     }.flowOn(Dispatchers.IO)
 
@@ -831,7 +831,7 @@ class GeminiAdapter @Inject constructor(
             MaxTokensLearning.observe(providerId, baseUrl, model, enriched)
             throw enriched
         } finally {
-            sseLog.finish()
+            runCatching { sseLog.finish() }
         }
     }
 

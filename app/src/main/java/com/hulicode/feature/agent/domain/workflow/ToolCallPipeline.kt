@@ -37,6 +37,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -563,6 +565,8 @@ class ToolCallPipeline @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 工具把取消转成 IOException 等时先确认仍活跃，已停止则放行取消不继续整批。
+            currentCoroutineContext().ensureActive()
             ToolRunResult(ToolResult.Error("工具执行失败: ${sanitizeToolErrorMessage(e)}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
         }
     }
@@ -572,7 +576,8 @@ class ToolCallPipeline @Inject constructor(
         runId: String,
         toolCall: ToolCall,
         onEvent: suspend (AgentEvent) -> Unit
-    ): ToolRunResult = withContext(Dispatchers.IO) {
+    ): ToolRunResult = try {
+      withContext(Dispatchers.IO) {
         val live = StringBuilder()
         var lastEmitMs = 0L
         val result = pluginHookDispatcher.executeDelegatedTool(
@@ -588,6 +593,12 @@ class ToolCallPipeline @Inject constructor(
         }
         val processed = toolOutputStore.process(toolCall.name, toolCall.id, result)
         ToolRunResult(processed.toTransportString(), processed is ToolResult.Error)
+      }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // 委托（插件）工具抛错转工具错误，不整轮死；取消已在上方放行。
+        ToolRunResult(ToolResult.Error("工具执行失败: ${sanitizeToolErrorMessage(e)}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
     }
 
     private suspend fun runToolStream(
@@ -626,6 +637,8 @@ class ToolCallPipeline @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // 工具把取消转成 IOException 等时先确认仍活跃，已停止则放行取消不继续整批。
+            currentCoroutineContext().ensureActive()
             ToolRunResult(ToolResult.Error("工具执行失败: ${sanitizeToolErrorMessage(e)}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
         }
     }

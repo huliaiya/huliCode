@@ -572,6 +572,9 @@ class LlmRequestPipeline @Inject constructor(
                     }
                 }
 
+            } catch (gatewayError: CancellationException) {
+                // 停止/插话取消绝不进网关恢复重发。
+                throw gatewayError
             } catch (gatewayError: Exception) {
                 val recoveryState = GatewayRecoveryState(
                     messagesToSend, attemptMessages, attemptEffort, outputLimit,
@@ -1049,7 +1052,8 @@ class LlmRequestPipeline @Inject constructor(
             // 实例（连接池/限流器），第二次插话再建易资源耗尽闪退。
             runCatching { judgeProvider?.close() }
             runCatching { prep.closeCompactionProvider() }
-            recordRequestFinished(
+            // finally 抛错会替换停止的 CancellationException 逃逸闪退，记录失败只隔离。
+            runCatching { recordRequestFinished(
                 stream = stream,
                 context = context,
                 provider = provider,
@@ -1065,7 +1069,7 @@ class LlmRequestPipeline @Inject constructor(
                 systemPrompt = effectiveSystemPrompt,
                 messages = compactedMessages,
                 tools = tools
-            )
+            ) }
         }
 
         // 插话已取消本协程时普通挂起点会抛 CancellationException，

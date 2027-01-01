@@ -480,6 +480,8 @@ private val NON_RETRYABLE_STREAM_CODES =
  */
 fun isRetriableConversationError(t: Throwable): Boolean {
     if (t is CancellationException) return false
+    // Error（OOM/StackOverflow/LinkageError）重试只会放大内存压力或烧次数，直接上抛。
+    if (t is Error) return false
     // 终局错误（如免费模型每日次数超限）：重试只会再次被本地拦截。
     if (t.hasTerminalProviderError()) return false
     // 非流式本地超时结果不确定（可能已计费），绝不自动重发。

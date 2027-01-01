@@ -399,7 +399,7 @@ class AIAgentViewModel @Inject constructor(
         }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     fun cancelCompaction() {
-        currentSessionId.value?.let { agentRunManager.cancelCompaction(it) }
+        runCatching { currentSessionId.value?.let { agentRunManager.cancelCompaction(it) } }
     }
 
     /** 当前会话被防循环检测打断后的提示与重试入口。 */
@@ -716,7 +716,7 @@ class AIAgentViewModel @Inject constructor(
 
     /** 停止当前工作区所有正在运行的 AI 会话（切换工作区前调用）。 */
     fun stopAllAgents() {
-        agentRunManager.stopAllAgents()
+        runCatching { agentRunManager.stopAllAgents() }
     }
 
     /**
@@ -733,7 +733,7 @@ class AIAgentViewModel @Inject constructor(
      * 取消 job 并把未完成的流式内容落库为「已停止」；队列下一条照常执行。
      */
     fun stopAgentSession(sessionId: String) {
-        agentRunManager.stopAgentSession(sessionId)
+        runCatching { agentRunManager.stopAgentSession(sessionId) }
     }
 
     fun newSession() = viewModelScope.launch { sessionCoordinator.newSession(sessionHost) }
