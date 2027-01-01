@@ -111,7 +111,7 @@ internal suspend fun BackupManagerImpl.importSessionsFromStream(
         runCatching {
             // 副本 ID 依赖全量消息/待办 id 映射（compactedBySummaryId 可能前向引用），需要两遍读取，
             // 因此先物化到临时文件再逐遍解析。
-            val temp = prepareImportFile(input, pw) { progress -> onProgress(progress * 10 / 100) }
+            val (temp, _) = prepareImportFile(input, pw) { progress -> onProgress(progress * 10 / 100) }
             try {
                 val target = resolveSessionImportTarget()
                 val scan = FileInputStream(temp).buffered().use { fileInput ->
