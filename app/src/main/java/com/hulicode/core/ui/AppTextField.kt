@@ -1,5 +1,6 @@
 package com.hulicode.core.ui
 
+import android.view.View
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -139,6 +142,15 @@ fun AppTextField(
     colors: TextFieldColors = appTextFieldColors(),
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
+    // 全应用未接系统自动填充（凭证框也未设 contentType，不依赖系统填充），
+    // 但 Compose 语义 autofill 会在文本变化时把全文 notifyValueChanged 进
+    // Binder parcel，群聊/编辑消息/提示词等长文本超限会崩（rc.45 聊天页）。
+    // 宿主 View 压回关闭，覆盖 Compose 初始化的 IMPORTANT_FOR_AUTOFILL_YES。
+    val hostView = LocalView.current
+    SideEffect {
+        hostView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    }
+
     val actualLabel: (@Composable () -> Unit)? = labelComposable ?: label?.let { { Text(it) } }
     val actualPlaceholder: (@Composable () -> Unit)? = placeholderComposable ?: placeholder?.let { { Text(it) } }
 

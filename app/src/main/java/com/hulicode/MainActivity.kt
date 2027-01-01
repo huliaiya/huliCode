@@ -294,6 +294,11 @@ class MainActivity : ComponentActivity() {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         }
         val decor = window.decorView
+        // 全应用未接系统自动填充（无 contentType/autofillHints），但 Compose 语义
+        // autofill 仍会在文本变化时把全文 notifyValueChanged 给 AutofillManager，
+        // 聊天长草稿曾把 Binder parcel 撑到 599392 字节超上限崩溃（rc.45 OPPO）。
+        // 主窗口整棵关掉 autofill，session 不启动，长文本不再进 Binder。
+        decor.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         var appearanceReady = false
         // 已选外观就绪前保留系统启动窗口，避免先绘制默认图标。
         decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {

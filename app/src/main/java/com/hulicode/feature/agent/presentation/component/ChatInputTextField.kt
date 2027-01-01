@@ -1,5 +1,6 @@
 package com.hulicode.feature.agent.presentation.component
 
+import android.view.View
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -252,6 +253,15 @@ internal fun ChatInputFieldArea(
         onRemoveAttachment = actions.onRemoveAttachment
     )
 
+    // 聊天输入不需要系统自动填充：Compose 初始化会把宿主 View 设为
+    // IMPORTANT_FOR_AUTOFILL_YES，文本变化时全文经 notifyValueChanged 进
+    // Binder parcel，长草稿超限直接崩（rc.45）。每次组合都压回关闭，
+    // 覆盖 Compose 的初始化赋值。
+    val hostView = LocalView.current
+    SideEffect {
+        hostView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+    }
+
     // 文本是否已经超出输入框高度（超出后框内滚动，展开按钮才有意义）。
     // 按换行符数硬编码阈值在长行自动折行时会判断错，这里按 TextField 的实际宽度实测文本高度。
     val textMeasurer = rememberTextMeasurer()
@@ -355,6 +365,12 @@ internal fun FullScreenInputDialog(
     ) {
         // Dialog 独立窗口不继承主窗口 FLAG_SECURE：草稿全文跟随开关。
         SecureOverlayWindowEffect()
+        // 全屏编辑同一份长草稿，autofill 同样关（理由见 ChatInputFieldArea）。
+        val hostView = LocalView.current
+        SideEffect {
+            hostView.importantForAutofill =
+                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
         // dialog 有自己的 window：系统栏图标色要单独按当前主题设置，否则浅色主题下状态栏图标压在浅底上看不见。
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         val lightBackground = MaterialTheme.colorScheme.background.luminance() > 0.5f

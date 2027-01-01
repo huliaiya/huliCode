@@ -51,6 +51,10 @@ private fun applySecureFlag(view: View, blocked: Boolean) {
     while (parent != null) {
         if (parent is DialogWindowProvider) {
             val window = parent.window
+            // 弹层独立窗口同样关 autofill：编辑消息/全屏输入等长文本在 Dialog 里
+            // 变化时，Compose 一样会把全文塞进 Autofill 的 Binder parcel 超限崩溃。
+            window.decorView.importantForAutofill =
+                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             if (blocked) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             } else {
@@ -66,6 +70,8 @@ private fun applySecureFlag(view: View, blocked: Boolean) {
     while (current != null) {
         val lp = current.layoutParams as? WindowManager.LayoutParams
         if (lp != null) {
+            current.importantForAutofill =
+                View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             val next = if (blocked) {
                 lp.flags or WindowManager.LayoutParams.FLAG_SECURE
             } else {
