@@ -47,7 +47,7 @@ class MemoryTool @Inject constructor(
         }
     }
 
-    override val description = "管理长期记忆。发现新的用户偏好、项目约定或架构决策时主动记录。全局记忆的保存/编辑/删除任何模式都需用户确认。"
+    override val description = "管理长期记忆，可自己读写：忘事/不确定要干嘛/压缩后接手时，先 list 再 read 相关记忆（含 compaction- 开头的压缩摘要），不要凭猜测继续；计划、进度、决定变化时主动 save/edit 更新记忆。发现新的用户偏好、项目约定或架构决策时主动记录。全局记忆的保存/编辑/删除任何模式都需用户确认。"
 
     private val editItemSchema: Map<String, Any> = mapOf(
         "type" to "object",
