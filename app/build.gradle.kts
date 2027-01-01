@@ -211,7 +211,12 @@ android {
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 不用 proguard-android-optimize：R8 优化误编译协程状态机 try/catch，
+            // 业务异常（504/SSL 握手失败等）重试耗尽后带着 pending exception 继续
+            // 执行触发 ART abort 闪退（2026-12-31 与 2027-01-01 日志包同型复现，
+            // 仅对 workflow/provider 禁优化未能根治，状态机跨包内联）。保留
+            // shrink/obfuscate，只关优化（合并/内联/常量折叠）。
+            proguardFiles(getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro")
             // 可复现构建：AGP 8.3+ 默认往 APK 写 version-control-info.textproto，
             // 其中 local_root_path 是构建机绝对路径，GitHub CI 与 F-Droid 构建服务器必然不同，
             // 会让两边 APK 字节不一致导致可复现对比失败。关闭之（版本溯源由 git tag/CI 保证）。

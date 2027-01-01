@@ -169,3 +169,11 @@
 # 允许删除未用代码与改名。
 -keep,allowshrinking,allowobfuscation class com.hulicode.feature.agent.domain.workflow.** { *; }
 -keep,allowshrinking,allowobfuscation class com.hulicode.feature.agent.domain.provider.** { *; }
+# 2027-01-01 rc.42 日志包复现同型：压缩摘要 SSLHandshakeException 被 catch 转
+# 本地兜底后，主请求重试 6 次耗尽，最终异常传播时仍 SIGABRT（pending
+# exception）。状态机跨 presentation/run 与 kotlinx.coroutines 内联，仅隔离
+# workflow/provider 不够；build.gradle 已改用非 optimize 默认规则全局关优化，
+# 这里再整包禁优化兜底（含协程运行时），允许删除未用代码与改名。
+-keep,allowshrinking,allowobfuscation class com.hulicode.feature.agent.** { *; }
+-keep,allowshrinking,allowobfuscation class kotlinx.coroutines.** { *; }
+-dontoptimize
