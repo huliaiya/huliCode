@@ -13,7 +13,7 @@ import com.hulicode.feature.agent.domain.model.LOCAL_FALLBACK_SUMMARY_PREFIX
 internal object LocalFallbackSummary {
 
     const val HEADER = LOCAL_FALLBACK_SUMMARY_PREFIX +
-        "模型摘要不可用，以下为本地抽取的历史要点，细节可能缺失；继续前请核对关键文件与未完成事项。"
+        "模型摘要不可用，已改用本地抽取保留计划锚点与历史要点，计划未丢失：按下方「计划锚点」继续执行，细节可能缺失，关键文件与未完成事项请核对原文。"
 
     private const val MAX_USER_ITEMS = 20
     private const val MAX_ASSISTANT_ITEMS = 20
@@ -29,7 +29,10 @@ internal object LocalFallbackSummary {
     private val PATH_PATTERN = Regex("""(?:~|/|\.{1,2}/)[\w.\-/]+[\w.\-]|[A-Za-z]:\\[\w.\-\\]+""")
     private val BACKTICK_PATTERN = Regex("`([^`\\n]{2,200})`")
     private val ERROR_LINE = Regex("(?i)error|exception|failed|failure|报错|失败|异常")
-    private val TODO_LINE = Regex("(?i)todo|待办|未完成|下一步|pending|blocked|阻塞|等待.*(确认|审批|回复)")
+    private val TODO_LINE = Regex("(?i)todo|待办|未完成|下一步|接下来|计划|步骤|正在|进行中|pending|blocked|阻塞|等待.*(确认|审批|回复)|还要|还需|尚未|未做|没做完")
+    private val CHECKLIST_LINE = Regex("""^[-*]\s*\[[ xX]\]\s*.+""")
+    private val NUMBERED_STEP = Regex("""^\d{1,2}[.、)]\s*.{4,300}$""")
+    private val PLAN_HEADING = Regex("(?i)计划|下一步|未完成|待办|todo|next steps?|plan")
 
     fun build(
         material: List<AgentMessage>,
@@ -41,8 +44,15 @@ internal object LocalFallbackSummary {
         // 最近的用户要求、待办与工具状态不会被挤出摘要。前序占比由四成
         // 提到五成：多轮压缩后早期目标主要靠前序摘要延续，四成截得太狠。
         val sections = mutableListOf<Pair<String, Int>>()
+        // 计划锚点排第一且预算优先：压缩失败/本地兜底时最不能丢的是
+        // 未完成计划与下一步，此前它排在前序摘要与用户要求之后、只分到
+        // 1/6 预算，小预算（应急 1k）时被挤到只剩标题，AI 便称计划丢失。
+        val planItems = planAnchorLines(material, previousSummary)
+        if (planItems.isNotEmpty()) {
+            sections += ("## 计划锚点（未完成与下一步）\n" + itemsText(planItems, MAX_EXTRACTED_ITEMS)) to (budget / 3).coerceAtLeast(96)
+        }
         if (!previousSummary.isNullOrBlank()) {
-            sections += ("## 此前摘要\n" + clean(previousSummary.take(20_000))) to (budget / 2).coerceAtLeast(64)
+            sections += ("## 此前摘要\n" + clean(previousSummary.take(20_000))) to (budget / 3).coerceAtLeast(64)
         }
         val userItems = material.filterIsInstance<AgentMessage.UserMessage>()
             .filter { !it.isCompactionMarker }
@@ -51,10 +61,6 @@ internal object LocalFallbackSummary {
             .distinct()
         if (userItems.isNotEmpty()) {
             sections += ("## 用户要求\n" + itemsText(userItems, MAX_USER_ITEMS)) to (budget / 4).coerceAtLeast(64)
-        }
-        val todoItems = extractTodoLines(material)
-        if (todoItems.isNotEmpty()) {
-            sections += ("## 未完成与待办\n" + itemsText(todoItems, MAX_EXTRACTED_ITEMS)) to (budget / 6).coerceAtLeast(64)
         }
         val assistantItems = material.filterIsInstance<AgentMessage.AssistantMessage>()
             .map { firstSentence(clean(it.content)) }
@@ -179,10 +185,31 @@ internal object LocalFallbackSummary {
         appendItems(items, maxItems)
     }.trimEnd()
 
-    private fun extractTodoLines(material: List<AgentMessage>): List<String> {
+    /**
+     * 计划锚点抽取（确定性，不靠模型）：前序摘要的未完成/下一步/计划段
+     * 原样带回 + 材料里计划/待办/清单/编号步骤行。供本地兜底与模型摘要
+     * 覆盖校验共用，压缩失败时计划也不丢。
+     */
+    internal fun planAnchorLines(
+        material: List<AgentMessage>,
+        previousSummary: String?
+    ): List<String> {
         val found = LinkedHashSet<String>()
-        // 从最近往前扫：待办以最新状态为准；但给早期留名额再正向补扫，
-        // 否则两万条历史里最早的目标/待办永远进不了摘要。
+        // 前序摘要计划段优先带回：多轮压缩时计划主要靠它延续，
+        // 此前只整段塞进「此前摘要」尾部截断，计划段常被截没。
+        if (!previousSummary.isNullOrBlank()) {
+            var inPlanSection = false
+            for (rawLine in clean(previousSummary).lineSequence()) {
+                val line = rawLine.trim()
+                if (line.startsWith("#")) {
+                    inPlanSection = PLAN_HEADING.containsMatchIn(line)
+                    continue
+                }
+                if (!inPlanSection) continue
+                val item = line.trimStart('-', '*', '•', ' ').trim()
+                if (item.length in 4..300 && found.size < MAX_EXTRACTED_ITEMS) found.add(item)
+            }
+        }
         fun scan(messages: List<AgentMessage>, cap: Int) {
             for (message in messages) {
                 if (found.size >= cap) break
@@ -191,19 +218,37 @@ internal object LocalFallbackSummary {
                     is AgentMessage.AssistantMessage -> message.content
                     is AgentMessage.ToolResultMessage -> continue
                 }
-                clean(raw).take(EXTRACT_SCAN_CHARS).lineSequence().forEach { line ->
-                    val trimmed = line.trim().trimStart('-', '*', '•', ' ')
-                    if (trimmed.length in 4..300 && TODO_LINE.containsMatchIn(trimmed) &&
-                        found.size < cap
-                    ) {
-                        found.add(trimmed)
+                val cleaned = clean(raw)
+                // 长消息计划常在尾部：头尾都扫，此前只扫前 20k 字符必漏。
+                val bounded = if (cleaned.length > EXTRACT_SCAN_CHARS) {
+                    cleaned.take(EXTRACT_SCAN_CHARS / 2) + "\n" +
+                        cleaned.takeLast(EXTRACT_SCAN_CHARS / 2)
+                } else cleaned
+                var underPlanHeading = false
+                var planLinesLeft = 0
+                for (rawLine in bounded.lineSequence()) {
+                    if (found.size >= cap) break
+                    val line = rawLine.trim()
+                    if (line.startsWith("#")) {
+                        underPlanHeading = PLAN_HEADING.containsMatchIn(line)
+                        planLinesLeft = if (underPlanHeading) 12 else 0
+                        continue
                     }
+                    val item = line.trimStart('-', '*', '•', ' ').trim()
+                    val isPlan = TODO_LINE.containsMatchIn(line) ||
+                        CHECKLIST_LINE.matches(line) ||
+                        (planLinesLeft > 0 && (NUMBERED_STEP.matches(line) || item.length in 4..300))
+                    if (planLinesLeft > 0) planLinesLeft--
+                    if (isPlan && item.length in 4..300) found.add(item)
                 }
             }
         }
+        val previousCount = found.size
         scan(material.asReversed(), MAX_EXTRACTED_ITEMS - EARLY_EXTRACT_ITEMS)
         scan(material, MAX_EXTRACTED_ITEMS)
-        return found.toList().asReversed()
+        // 前序计划在前、材料计划按时间正序在后（scan 逆序收集后翻转材料部分）。
+        val materialItems = found.drop(previousCount).asReversed()
+        return found.take(previousCount) + materialItems
     }
 
     /** 条目过多时保留开头与最近的，中间省略，避免最早的目标和最新进展被挤掉。 */
