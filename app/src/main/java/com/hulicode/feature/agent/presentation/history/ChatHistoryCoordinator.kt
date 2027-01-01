@@ -387,8 +387,8 @@ class ChatHistoryCoordinator @Inject constructor(
         isExternalActive: () -> Boolean,
         onFillPrompt: (String, List<AgentAttachment>) -> Unit
     ) {
-        dismissRewindMenu()
         try {
+        dismissRewindMenu()
         agentRunManager.withSessionRewind(sessionId) {
             val target = messageRepository.getMessageById(messageId) ?: return@withSessionRewind
             if (target.sessionId != sessionId || target.isCompactionMarker || target.isContextSummary) return@withSessionRewind
@@ -411,8 +411,10 @@ class ChatHistoryCoordinator @Inject constructor(
         }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            // 回滚任何一步失败（读库、写文件、后端已切换等）都只提示不闪退；
+        } catch (e: Throwable) {
+            // 回滚任何一步失败（读库、写文件、后端已切换、OOM 等 Error）都只提示不闪退；
+            // 调用方 viewModelScope 无异常处理器，Error 逃逸即闪退，故这里兜底 Throwable
+            // （CancellationException 已在上面单独重抛）。
             // 已恢复的文件/已删的消息不回滚，原因展示给用户判断是否重试。
             FileLogger.e(TAG, "回滚失败: session=$sessionId message=$messageId option=$option", e)
             _rewindFailure.value = e.message?.take(200)?.ifBlank { null }

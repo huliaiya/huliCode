@@ -861,7 +861,14 @@ class AgentRunManager @Inject constructor(
             }
         } finally {
             synchronized(sessionJobs) { rewindingSessions.update { it - sessionId } }
-            flushPendingWork(sessionId)
+            // finally 里接续抛错会替换回滚原始异常逃逸闪退：隔离记日志。
+            try {
+                flushPendingWork(sessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "回滚收尾接续失败: sid=$sessionId", e)
+            }
         }
     }
 

@@ -263,6 +263,12 @@ class CheckpointManager @Inject constructor(
                 }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: OutOfMemoryError) {
+                    // 大快照整读 OOM：跳过该文件并上报，不让 Error 逃逸闪退；
+                    // 其余文件继续恢复（单文件峰值已过，堆压力回落）。
+                    FileLogger.w(TAG, "还原跳过（内存不足）: ${snapshot.filePath}", e)
+                    skipped += runCatching { fileAccess.toDisplayPath(snapshot.filePath) }
+                        .getOrDefault(snapshot.filePath)
                 } catch (e: Exception) {
                     FileLogger.w(TAG, "还原跳过（恢复失败）: ${snapshot.filePath}", e)
                     skipped += runCatching { fileAccess.toDisplayPath(snapshot.filePath) }

@@ -169,7 +169,9 @@ internal fun MarkdownContent(
     )
 
     val processed = remember(text, streamingCacheKey) {
-        MarkdownPreprocessor.process(text, cacheResult = streamingCacheKey == null)
+        // 预处理在组合期同步跑：异常逃逸即聊天页闪退，失败退回原文纯文本渲染。
+        runCatching { MarkdownPreprocessor.process(text, cacheResult = streamingCacheKey == null) }
+            .getOrDefault(text)
     }
     val baseTransformer = LocalMarkdownImageTransformer.current
     val mathTransformer = remember(baseTransformer, body.fontSize.value) {
@@ -184,8 +186,10 @@ internal fun MarkdownContent(
     val colorArgb = color.toArgb()
     LaunchedEffect(processed, textSizePx, colorArgb) {
         if (!processed.contains("hulicode-math-")) return@LaunchedEffect
-        withContext(Dispatchers.Default) {
-            MathImageTransformer.prewarm(processed, textSizePx, colorArgb)
+        runCatching {
+            withContext(Dispatchers.Default) {
+                MathImageTransformer.prewarm(processed, textSizePx, colorArgb)
+            }
         }
     }
 
@@ -390,7 +394,9 @@ private fun SafeMarkdownHighlightedCode(
     val dangerColor = MaterialTheme.colorScheme.error
     // 危险命令检测逐行跑 Shell 解析：remember 住且超大代码块跳过，避免流式重组每帧全量重跑。
     val dangerRanges = remember(code) {
-        if (code.length > 32768) emptyList() else dangerousCommandRanges?.invoke(code).orEmpty()
+        // 危险命令检测在组合期同步跑 Shell 解析：异常逃逸即闪退，失败按无危险区间渲染。
+        if (code.length > 32768) emptyList()
+        else runCatching { dangerousCommandRanges?.invoke(code).orEmpty() }.getOrDefault(emptyList())
     }
     val useCache = dangerRanges.isEmpty()
     val cached = if (useCache) CodeHighlightCache.get(code, language, isDark) else null
@@ -408,9 +414,13 @@ private fun SafeMarkdownHighlightedCode(
                 return@produceState
             }
         }
-        value = withContext(Dispatchers.Default) {
-            buildHighlightedText(code, language, isDark, dangerRanges, dangerColor)
-        }.also { if (useCache) CodeHighlightCache.put(code, language, isDark, it) }
+        // produceState 协程无异常处理器：高亮构建抛错（含 OOM）逃逸即闪退，失败退纯文本。
+        value = runCatching {
+            withContext(Dispatchers.Default) {
+                buildHighlightedText(code, language, isDark, dangerRanges, dangerColor)
+            }
+        }.getOrDefault(AnnotatedString(code))
+            .also { if (useCache) CodeHighlightCache.put(code, language, isDark, it) }
     }
 
     MarkdownCodeBackground(
