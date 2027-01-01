@@ -64,9 +64,14 @@ class PluginInstallCoordinator @Inject constructor(
         }
     }
 
-    private fun step(label: String, block: () -> Unit) {
-        runCatching(block)
-            .onFailure { FileLogger.w(TAG, "插件安装收尾步骤失败: $label", it) }
+    private suspend fun step(label: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            FileLogger.w(TAG, "插件安装收尾步骤失败: $label", e)
+        }
     }
 
     fun import(uri: Uri, scope: CoroutineScope) {
