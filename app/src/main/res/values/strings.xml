@@ -221,6 +221,8 @@
     <string name="settings_enter_to_send_desc">关闭后回车换行，需点发送按钮发送</string>
     <string name="settings_compaction_threshold">自动压缩阈值</string>
     <string name="settings_compaction_threshold_desc">上下文占用达到窗口的该比例时自动压缩</string>
+    <string name="settings_compaction_memory">压缩时自动存入记忆</string>
+    <string name="settings_compaction_memory_desc">上下文压缩时，把对话要点自动保存到记忆，之后可被想起</string>
     <string name="settings_percent_value">%1$d%%</string>
     <string name="settings_compaction_threshold_input_hint">填 1-100 的整数百分比</string>
     <string name="settings_general_tools">工具</string>

@@ -140,6 +140,7 @@ fun SettingsScreen(
     val autoCollapseReasoningDone by viewModel.autoCollapseReasoningDone.collectAsStateWithLifecycle()
     val sidebarSessionGroupExpansion by viewModel.sidebarSessionGroupExpansion.collectAsStateWithLifecycle()
     val compactionThresholdPercent by viewModel.compactionThresholdPercent.collectAsStateWithLifecycle()
+    val compactionMemoryEnabled by viewModel.compactionMemoryEnabled.collectAsStateWithLifecycle()
     val sendFileMaxSizeMb by viewModel.sendFileMaxSizeMb.collectAsStateWithLifecycle()
     val goalMaxTurns by viewModel.goalMaxTurns.collectAsStateWithLifecycle()
     val goalMaxTokens by viewModel.goalMaxTokens.collectAsStateWithLifecycle()
@@ -553,6 +554,7 @@ fun SettingsScreen(
             autoCollapseReasoningDone = autoCollapseReasoningDone,
             sidebarSessionGroupExpansion = sidebarSessionGroupExpansion,
             compactionThresholdPercent = compactionThresholdPercent,
+            compactionMemoryEnabled = compactionMemoryEnabled,
             sendFileMaxSizeMb = sendFileMaxSizeMb,
             goalMaxTurns = goalMaxTurns,
             goalMaxTokens = goalMaxTokens,

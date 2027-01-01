@@ -36,4 +36,7 @@ interface AgentRuntimeSettings {
     suspend fun sendFileMaxSizeMb(): Int
     suspend fun compactionThresholdPercent(): Int
 
+    /** 压缩时自动把结构化摘要存入记忆管理（按会话隔离）；默认开启，设置可关。 */
+    suspend fun compactionMemoryEnabled(): Boolean = true
+
 }

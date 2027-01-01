@@ -124,6 +124,10 @@ class GeneralSettingsStateHolder @Inject constructor(
     private val _compactionThresholdPercent = MutableStateFlow(75)
     val compactionThresholdPercent: StateFlow<Int> = _compactionThresholdPercent.asStateFlow()
 
+    // 压缩时自动存入记忆；默认开启，与 GeneralSettingsRepository 默认一致，避免首帧闪关。
+    private val _compactionMemoryEnabled = MutableStateFlow(true)
+    val compactionMemoryEnabled: StateFlow<Boolean> = _compactionMemoryEnabled.asStateFlow()
+
     private val _sendFileMaxSizeMb = MutableStateFlow(100)
     val sendFileMaxSizeMb: StateFlow<Int> = _sendFileMaxSizeMb.asStateFlow()
 
@@ -328,6 +332,12 @@ class GeneralSettingsStateHolder @Inject constructor(
         viewModelScope.launch {
             generalSettingsRepository.compactionThresholdPercentFlow.collectLatest {
                 _compactionThresholdPercent.value = it
+            }
+        }
+
+        viewModelScope.launch {
+            generalSettingsRepository.compactionMemoryEnabledFlow.collectLatest {
+                _compactionMemoryEnabled.value = it
             }
         }
 
@@ -609,6 +619,13 @@ class GeneralSettingsStateHolder @Inject constructor(
     fun setCompactionThresholdPercent(percent: Int) {
         viewModelScope.launch {
             generalSettingsRepository.setCompactionThresholdPercent(percent)
+        }
+    }
+
+    /** 压缩时是否自动把要点存入记忆（默认开）。 */
+    fun setCompactionMemoryEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            generalSettingsRepository.setCompactionMemoryEnabled(enabled)
         }
     }
 

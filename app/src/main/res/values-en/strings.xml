@@ -221,6 +221,8 @@
     <string name="settings_enter_to_send_desc">When off, Enter inserts a newline and you send with the button</string>
     <string name="settings_compaction_threshold">Auto-compaction threshold</string>
     <string name="settings_compaction_threshold_desc">Compact context once it reaches this share of the window</string>
+    <string name="settings_compaction_memory">Save to memory when compacting</string>
+    <string name="settings_compaction_memory_desc">When context is compacted, save key points to memory so they can be recalled later</string>
     <string name="settings_percent_value">%1$d%%</string>
     <string name="settings_compaction_threshold_input_hint">Integer percentage between 1 and 100</string>
     <string name="settings_general_tools">Tools</string>

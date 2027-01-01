@@ -275,6 +275,7 @@ class SettingsViewModel @Inject constructor(
     val autoCollapseReasoningDone: StateFlow<Boolean> get() = generalHolder.autoCollapseReasoningDone
     val sidebarSessionGroupExpansion: StateFlow<Set<SidebarSessionGroupPreference>> get() = generalHolder.sidebarSessionGroupExpansion
     val compactionThresholdPercent: StateFlow<Int> get() = generalHolder.compactionThresholdPercent
+    val compactionMemoryEnabled: StateFlow<Boolean> get() = generalHolder.compactionMemoryEnabled
     val sendFileMaxSizeMb: StateFlow<Int> get() = generalHolder.sendFileMaxSizeMb
     val goalMaxTurns: StateFlow<Int> get() = generalHolder.goalMaxTurns
     val goalMaxTokens: StateFlow<Int> get() = generalHolder.goalMaxTokens
@@ -326,6 +327,7 @@ class SettingsViewModel @Inject constructor(
     fun setSidebarSessionGroupExpanded(group: SidebarSessionGroupPreference, expanded: Boolean) =
         generalHolder.setSidebarSessionGroupExpanded(group, expanded)
     fun setCompactionThresholdPercent(percent: Int) = generalHolder.setCompactionThresholdPercent(percent)
+    fun setCompactionMemoryEnabled(enabled: Boolean) = generalHolder.setCompactionMemoryEnabled(enabled)
     fun setSendFileMaxSizeMb(mb: Int) = generalHolder.setSendFileMaxSizeMb(mb)
     fun setGoalMaxTurns(turns: Int) = generalHolder.setGoalMaxTurns(turns)
     fun setGoalMaxTokens(tokens: Int) = generalHolder.setGoalMaxTokens(tokens)

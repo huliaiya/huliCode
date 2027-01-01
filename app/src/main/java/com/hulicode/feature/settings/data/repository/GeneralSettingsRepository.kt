@@ -102,6 +102,7 @@ class GeneralSettingsRepository @Inject constructor(
         private val AUTO_COLLAPSE_REASONING_DONE_KEY = booleanPreferencesKey("auto_collapse_reasoning_done")
         private val SIDEBAR_SESSION_GROUP_EXPANSION_KEY = stringSetPreferencesKey("sidebar_session_group_expansion")
         private val COMPACTION_THRESHOLD_PERCENT_KEY = intPreferencesKey("compaction_threshold_percent")
+        private val COMPACTION_MEMORY_ENABLED_KEY = booleanPreferencesKey("compaction_memory_enabled")
         private val SENDFILE_MAX_SIZE_MB_KEY = intPreferencesKey("sendfile_max_size_mb")
         private val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
         private val GOAL_MAX_TOKENS_KEY = intPreferencesKey("goal_max_tokens")
@@ -511,6 +512,17 @@ class GeneralSettingsRepository @Inject constructor(
 
     /** 压缩前读取一次触发阈值百分比。 */
     override suspend fun compactionThresholdPercent(): Int = compactionThresholdPercentFlow.first()
+
+    /** 压缩时自动存入记忆开关；默认开启。 */
+    val compactionMemoryEnabledFlow: Flow<Boolean> = context.generalDataStore.data.map {
+        it[COMPACTION_MEMORY_ENABLED_KEY] ?: true
+    }
+
+    suspend fun setCompactionMemoryEnabled(enabled: Boolean) {
+        context.generalDataStore.edit { it[COMPACTION_MEMORY_ENABLED_KEY] = enabled }
+    }
+
+    override suspend fun compactionMemoryEnabled(): Boolean = compactionMemoryEnabledFlow.first()
 
     /** 备份快照：回车发送开关与压缩阈值。 */
     suspend fun enterToSendSnapshot(): Boolean = enterToSendFlow.first()

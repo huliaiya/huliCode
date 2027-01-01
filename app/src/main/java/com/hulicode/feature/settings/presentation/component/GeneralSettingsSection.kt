@@ -94,6 +94,8 @@ internal fun GeneralSettingsSection(
     onToggleSidebarSessionGroup: (SidebarSessionGroupPreference, Boolean) -> Unit = { _, _ -> },
     compactionThresholdPercent: Int,
     onSetCompactionThresholdPercent: (Int) -> Unit,
+    compactionMemoryEnabled: Boolean = true,
+    onToggleCompactionMemory: (Boolean) -> Unit = {},
     sendFileMaxSizeMb: Int,
     onSetSendFileMaxSizeMb: (Int) -> Unit,
     goalMaxTurns: Int,
@@ -174,6 +176,18 @@ internal fun GeneralSettingsSection(
                         text = stringResource(R.string.settings_percent_value, compactionThresholdPercent),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_compaction_memory),
+                subtitle = stringResource(R.string.settings_compaction_memory_desc),
+                trailing = {
+                    AppSwitch(
+                        checked = compactionMemoryEnabled,
+                        onCheckedChange = onToggleCompactionMemory
                     )
                 }
             )

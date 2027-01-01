@@ -414,6 +414,7 @@ internal fun settingsSearchItems(
     entry(R.string.settings_tool_loop_repeat_limit, R.string.settings_tool_loop_repeat_limit_desc, SettingsSection.General, "工具 重复 循环 tool loop")
     entry(R.string.settings_general_network, null, SettingsSection.General, "")
     entry(R.string.settings_compaction_threshold, R.string.settings_compaction_threshold_desc, SettingsSection.General, "")
+    entry(R.string.settings_compaction_memory, R.string.settings_compaction_memory_desc, SettingsSection.General, "压缩 记忆 自动存入 compaction memory yasuo jiyi yasuojiyi")
     entry(R.string.settings_general_input, null, SettingsSection.General, "")
     entry(R.string.settings_run_message_delivery, R.string.settings_run_message_delivery_desc, SettingsSection.General, "运行中 发送 排队 插入 对话 queue interject message while running")
     entry(R.string.settings_general_remote, null, SettingsSection.General, "远端系统负载 远端 系统负载 系统 负载 轮询 polling remote system load")
