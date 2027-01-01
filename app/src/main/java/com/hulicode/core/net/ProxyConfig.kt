@@ -40,7 +40,15 @@ data class ProxyConfig(
      * GitLab/Gitee/代换域名暴露真实 IP；为隐私走代理的用户应关掉，
      * 关后授权请求只走代理（代理不通即失败，不静默直连）。
      */
-    val gitOAuthDirectFallback: Boolean = true
+    val gitOAuthDirectFallback: Boolean = true,
+    /**
+     * 代理路由失败（连接/握手失败，如代理节点对目标域名返回
+     * TLSV1_ALERT_UNRECOGNIZED_NAME）时是否自动改直连重试一次。
+     * 默认开：本地代理节点解析/出口异常时对话不至于整单连不上；
+     * 直连会向目标暴露真实 IP，为隐私走代理的用户应关掉，
+     * 关后只走代理、代理不通即失败，不会静默直连。
+     */
+    val directFallback: Boolean = true
 ) {
     /** 配置是否完整可用：仅当开启且 host 非空、port 合法时才会真正走代理。 */
     val valid: Boolean

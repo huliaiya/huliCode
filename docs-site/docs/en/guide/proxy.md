@@ -15,6 +15,7 @@ Network proxy is available since 1.11.0.
 - **Server address / port**: the proxy address.
 - **Authentication** (optional): fill when the proxy needs a username/password. Local unauthenticated proxies (e.g. Clash) need none.
 - **Bypass addresses**: comma-separated; matches connect directly. Supports hostnames, wildcard `*`, subdomains `*.example.com`, `host:port`, and CIDR ranges. Defaults already include localhost and common private ranges.
+- **Retry direct when the proxy fails** (on by default): if the proxy cannot reach the target or the TLS handshake fails (for example the node returns `TLSV1_ALERT_UNRECOGNIZED_NAME` for the domain), the request automatically retries once over a direct connection; certificate verification is never relaxed. A direct connection may expose your real IP to the target, so turn this off if you use the proxy for privacy: traffic then only uses the proxy and fails if it is unreachable.
 - **Allow direct retry for Git one-tap sign-in** (on by default): when GitLab/Gitee one-tap sign-in token exchange, refresh, or user-info requests fail over the proxy and are retried, retries may alternate to a direct connection to the official and token-exchange domains so a dead proxy does not fail the whole sign-in; a direct connection may expose your real IP to those services. If you use the proxy for privacy, turn this off: sign-in will then only use the proxy and fail if the proxy is unreachable, never silently connecting directly.
 
 Once filled in, a **connectivity test** card appears below:
@@ -62,7 +63,7 @@ When the proxy has a username/password, the password enters the container enviro
 ## Notes
 
 - Proxy config lives in the app's private directory and does not affect system proxy settings.
-- If the proxy is unavailable (wrong address, proxy not running), network requests fail; turn off "Enable proxy" to restore direct connection.
+- If the proxy is unavailable (wrong address, proxy not running), requests retry direct when "Retry direct when the proxy fails" is on; with it off, requests fail until you turn off "Enable proxy".
 - **In remote SSH mode, server commands do not go through the local proxy**; configure it on the server.
 - HTTPS proxies (TLS to the proxy server itself) are not supported.
 - The global proxy password is encrypted at rest with the system Keystore on the app side (legacy plaintext is re-encrypted at startup); the in-container environment exposure above is unchanged.

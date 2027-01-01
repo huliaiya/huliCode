@@ -44,6 +44,10 @@ private fun Throwable.networkLabel(context: Context): String? = when {
     this is java.net.UnknownHostException -> context.getString(R.string.network_error_dns)
     this is java.net.SocketTimeoutException -> context.getString(R.string.network_error_timeout)
     this is java.net.ConnectException -> context.getString(R.string.network_error_connect)
+    // 服务器不认 SNI 域名（TLSV1_ALERT_UNRECOGNIZED_NAME）：多为代理节点解析到
+    // 错误出口、或域名:端口上没有对应站点证书，给可操作指引而不是笼统的证书文案。
+    this is javax.net.ssl.SSLException && message?.contains("UNRECOGNIZED_NAME", ignoreCase = true) == true ->
+        context.getString(R.string.network_error_ssl_unrecognized_name)
     // SSLException / ConnectException / UnknownHostException 都是 IOException 子类，必须先于兜底匹配
     this is javax.net.ssl.SSLException -> context.getString(R.string.network_error_ssl)
     // HTTP/2 流重置（stream was reset: INTERNAL_ERROR 等）：原文对用户无意义，

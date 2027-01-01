@@ -91,7 +91,11 @@ object AppProxy {
             val host = uri.host ?: return listOf(Proxy.NO_PROXY)
             // 提供商级代理优先于全局 NO_PROXY：专属代理是针对该 host 的显式配置。
             providerRegistry?.findByUrl(host, uri.path)?.takeIf { it.valid }?.let { e ->
-                return listOf(proxyOf(SelectedProxy(e.type, e.host, e.port, e.username, e.password)))
+                val proxy = proxyOf(SelectedProxy(e.type, e.host, e.port, e.username, e.password))
+                // 专属代理路由失败时按全局回退开关改直连：OkHttp 会依次尝试
+                // selector 返回的路由，握手失败（如节点对域名报
+                // TLSV1_ALERT_UNRECOGNIZED_NAME）后自动落到直连，不绕证书校验。
+                return if (config().directFallback) listOf(proxy, Proxy.NO_PROXY) else listOf(proxy)
             }
             // 本机/局域网地址恒直连（provider 专属代理是显式配置，仍优先）：
             // 手机添加的局域网 MCP / 自建服务只有手机能到达，送去全局代理
@@ -101,7 +105,11 @@ object AppProxy {
             val cfg = config()
             if (!cfg.enabled || !cfg.valid) return listOf(Proxy.NO_PROXY)
             if (isNoProxy(host, uri.port, cfg.noProxy)) return listOf(Proxy.NO_PROXY)
-            return listOf(proxyOf(SelectedProxy(cfg.type, cfg.host, cfg.port, cfg.username, cfg.password)))
+            val proxy = proxyOf(SelectedProxy(cfg.type, cfg.host, cfg.port, cfg.username, cfg.password))
+            // 代理优先、直连兜底：代理节点连不上目标或对域名握手失败
+            // （TLSV1_ALERT_UNRECOGNIZED_NAME 等）时 OkHttp 自动换直连路由重试，
+            // 证书校验不放松；关掉回退开关则只走代理（隐私口径）。
+            return if (cfg.directFallback) listOf(proxy, Proxy.NO_PROXY) else listOf(proxy)
         }
 
         override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit

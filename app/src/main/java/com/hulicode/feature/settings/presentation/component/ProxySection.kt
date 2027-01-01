@@ -82,8 +82,10 @@ internal fun ProxySection(
     onSetPassword: (String) -> Unit,
     onSetNoProxy: (String) -> Unit,
     onSetGitOAuthDirectFallback: (Boolean) -> Unit = {},
+    onSetDirectFallback: (Boolean) -> Unit = {},
     showNoProxy: Boolean = true,
     showGitOAuthDirectFallback: Boolean = false,
+    showDirectFallback: Boolean = false,
     showGitHubMirror: Boolean = false,
     githubMirror: String = "",
     githubMirrorMode: GitHubMirrorMode = GitHubMirrorMode.AUTO,
@@ -185,6 +187,21 @@ internal fun ProxySection(
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (showDirectFallback) {
+                SettingsDivider()
+                SettingsRow(
+                    icon = null,
+                    title = stringResource(R.string.proxy_direct_fallback),
+                    subtitle = stringResource(R.string.proxy_direct_fallback_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = config.directFallback,
+                            onCheckedChange = onSetDirectFallback
+                        )
+                    }
                 )
             }
 

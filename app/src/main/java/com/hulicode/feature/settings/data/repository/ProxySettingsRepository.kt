@@ -45,6 +45,8 @@ class ProxySettingsRepository @Inject constructor(
     fun setNoProxy(noProxy: String) = update { it.copy(noProxy = noProxy) }
     fun setGitOAuthDirectFallback(allowed: Boolean) =
         update { it.copy(gitOAuthDirectFallback = allowed) }
+    fun setDirectFallback(allowed: Boolean) =
+        update { it.copy(directFallback = allowed) }
 
     private fun update(transform: (ProxyConfig) -> ProxyConfig) {
         val next = transform(_config.value)
@@ -57,6 +59,7 @@ class ProxySettingsRepository @Inject constructor(
             putString(KEY_PASSWORD, KeystoreCipher.encryptStringStrict(next.password))
             putString(KEY_NO_PROXY, next.noProxy)
             putBoolean(KEY_GIT_OAUTH_DIRECT_FALLBACK, next.gitOAuthDirectFallback)
+            putBoolean(KEY_DIRECT_FALLBACK, next.directFallback)
         }
         _config.value = next
     }
@@ -71,6 +74,7 @@ class ProxySettingsRepository @Inject constructor(
         const val KEY_PASSWORD = "password"
         const val KEY_NO_PROXY = "no_proxy"
         const val KEY_GIT_OAUTH_DIRECT_FALLBACK = "git_oauth_direct_fallback"
+        const val KEY_DIRECT_FALLBACK = "direct_fallback"
 
         /** 旧版默认绕过列表（无 CIDR 网段）：读到此值视为未自定义，迁移为新默认。 */
         private const val LEGACY_DEFAULT_NO_PROXY = "localhost,127.0.0.1,::1"
@@ -91,7 +95,8 @@ class ProxySettingsRepository @Inject constructor(
             noProxy = (prefs.getString(KEY_NO_PROXY, null) ?: "")
                 .takeUnless { it.isBlank() || it == LEGACY_DEFAULT_NO_PROXY }
                 ?: DEFAULT_NO_PROXY,
-            gitOAuthDirectFallback = prefs.getBoolean(KEY_GIT_OAUTH_DIRECT_FALLBACK, true)
+            gitOAuthDirectFallback = prefs.getBoolean(KEY_GIT_OAUTH_DIRECT_FALLBACK, true),
+            directFallback = prefs.getBoolean(KEY_DIRECT_FALLBACK, true)
         )
     }
 }
