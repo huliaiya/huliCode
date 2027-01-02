@@ -19,8 +19,10 @@ import kotlinx.serialization.json.JsonPrimitive
 // - 首发前：仅当预测量接近输入预算（占比 >=85%）才强制压缩并落库，
 //   目标 <=60k、复估验收、不达标复压；大窗口下 150k 只占一成多，
 //   不再因绝对量没满就压缩（504 发生后仍走下方瘦身恢复）；
-// - 504 后零原样重发：每一级都换更小的包（裁工具输出 -> 激进裁剪 ->
-//   强制压缩落库 -> 深压缩 -> 全量最小包），思考档强制 low 落到请求；
+// - 504 先按瞬时故障处理：首阶段原样退避重试 2 次（手动重发常能过，
+//   一次 504 不证明大包过不了网关）；连续失败才逐级换更小的包
+//   （裁工具输出 -> 激进裁剪 -> 强制压缩落库 -> 深压缩 -> 全量最小包），
+//   思考档强制 low 落到请求；
 // - 每级发送前复估：仍 >60k 且削减不足两成时不发送、直接跳下一级；
 //   一旦进入恢复，瘦身后跌破阈值也继续升级，不回落到原样重发。
 //
@@ -53,6 +55,17 @@ internal object GatewayTimeoutRecovery {
     // 用完后以最小包继续用用户总次数的剩余次数重试。
     const val MAX_RECOVERIES = 5
 
+    // 首阶段原样重试次数：504 多为瞬时网关拥堵，手动重发同一包常能过。
+    // 此前零原样重发、第一次 504 就激进裁剪/降思考/压缩，用户手动发
+    // 又好了——误判大包。先退避原样重试这么多次（计入用户重试次数，
+    // 填 0 不重试），连续失败才认定大包过不了窗口、开始瘦身。
+    const val TRANSIENT_IDENTICAL_RETRIES = 2
+
+    // 本阶段原样重试预算：首阶段给瞬时重试；已瘦身后仍 504 说明是
+    // 持续性大包问题，不再原样撞、直接升下一级。
+    fun stageIdenticalRetries(recoveriesUsed: Int): Int =
+        if (recoveriesUsed <= 0) TRANSIENT_IDENTICAL_RETRIES else 0
+
     // 裁剪时保留最近多少条工具结果原文（当前工作现场不能动）。
     const val KEEP_RECENT_TOOL_RESULTS = 3
 
@@ -71,10 +84,9 @@ internal object GatewayTimeoutRecovery {
             (maxOf(predictedInputTokens, originalPredictedInputTokens) >= LARGE_CONTEXT_TOKENS ||
                 recoveriesUsed > 0)
 
-    // 大上下文 504 零原样重发：第一次失败就换更小的包，不拿用户重试
-    // 次数去撞同一网关窗口。小上下文不走瘦身，仍按用户次数原样重试。
+    // 大上下文 504 首阶段先原样重试（瞬时故障），小上下文按用户次数。
     fun identicalStageRetries(predictedInputTokens: Int, defaultStageRetries: Int): Int = when {
-        predictedInputTokens >= LARGE_CONTEXT_TOKENS -> 0
+        predictedInputTokens >= LARGE_CONTEXT_TOKENS -> TRANSIENT_IDENTICAL_RETRIES
         else -> defaultStageRetries
     }
 

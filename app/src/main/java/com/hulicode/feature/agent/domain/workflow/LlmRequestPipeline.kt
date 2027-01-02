@@ -460,8 +460,9 @@ class LlmRequestPipeline @Inject constructor(
             }
             firstAttempt = false
             provider.clampOutputTokensForInput(attemptPredicted, contextWindow, outputLimit)
-            // 大上下文 504 零原样重发：阶段预算恒为 0，第一次网关失败就
-            // 抛回这里换更小的包。锁定口径取原始预测与本阶段体量较大者：
+            // 大上下文 504 先原样退避重试 2 次（瞬时拥堵手动重发常能过，
+            // 计入用户次数），连续失败才抛回这里换更小的包；已瘦身阶段
+            // 不再原样重试。锁定口径取原始预测与本阶段体量较大者：
             // 预瘦身/瘦身后 attemptPredicted 跌破阈值也不解除锁定、不回落
             // 原样重发。瘦身五级用完后解除阶段预算，以最小包按用户剩余
             // 次数重试（用户自定义次数在此生效）。
@@ -471,7 +472,7 @@ class LlmRequestPipeline @Inject constructor(
                     stagePredicted, gatewayRecoveriesUsed, gatewayOriginalPredicted
                 )
             ) {
-                0
+                GatewayTimeoutRecovery.stageIdenticalRetries(gatewayRecoveriesUsed)
             } else {
                 null
             }
@@ -2029,7 +2030,8 @@ class LlmRequestPipeline @Inject constructor(
             )
             return
         }
-        // 大上下文网关错误（502/504）：零原样重发，逐级换更小的包——
+        // 大上下文网关错误（502/504）：首阶段原样重试仍连续失败后，
+        // 逐级换更小的包——
         // 裁工具输出 -> 激进裁剪（含最近工具/数组入参）-> 强制压缩
         // 落库（目标 <=60k）-> 深压缩复压 -> 全量最小包；思考档每级
         // 强制 low 落到请求。已吐字同样瘦身重发：Retrying 事件清空

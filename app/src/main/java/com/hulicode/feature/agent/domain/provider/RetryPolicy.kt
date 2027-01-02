@@ -40,9 +40,10 @@ private const val TAG = "RetryPolicy"
 const val MAX_NETWORK_RETRIES = 6
 
 /**
- * 大上下文网关错误（502/504）每一瘦身阶段内原样重发的次数：恒为 0。
- * 原样重发同一大包只会反复撞同一网关窗口，还吃掉用户重试次数、让压缩
- * 级数轮不到（默认 6 次曾被吃光）；第一次 504 就抛给上层换更小的包。
+ * 大上下文网关错误（502/504）首阶段原样重发的次数：2。
+ * 504 多为瞬时网关拥堵，手动重发同一包常能过；此前恒为 0、第一次
+ * 504 就激进裁剪/压缩是误判。先退避原样重试（计入用户次数），连续
+ * 失败才抛给上层换更小的包；已瘦身阶段不再原样重试。
  *
  * 这只是「何时触发下一级瘦身」的阶段预算，**不是总重试上限**：瘦身重发
  * 不计入用户次数、压缩级数始终预留；用户在「偏好设置 → 网络」填的值
@@ -51,7 +52,7 @@ const val MAX_NETWORK_RETRIES = 6
  * （见 retryStaircase/streamWithStaircaseRetry 的 gatewayStageRetries）时才生效；
  * 小上下文与非对话调用不传，网关错误同样按用户次数原样重试。
  */
-const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 0
+const val GATEWAY_IDENTICAL_RETRIES_PER_SLIM_STAGE = 2
 
 /**
  * 已吐字后断流整请求重发的单独上限：已生成的部分大概率已被服务端计费，
