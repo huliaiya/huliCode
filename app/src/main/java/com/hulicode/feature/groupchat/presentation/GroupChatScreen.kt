@@ -558,7 +558,9 @@ private fun GroupChatList(
                     modifier = Modifier
                         .globalCardSurface(
                             RoundedCornerShape(globalCardCornerDp(10f).dp),
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.primaryContainer,
+                            // 白字语义面：MIUI 中性覆盖会变白卡白字
+                            semanticSurface = true
                         )
                         .clickable(onClick = onCreateGroup)
                 ) {
@@ -946,7 +948,9 @@ private fun GroupChatMessageRow(
                         modifier = Modifier.globalCardSurface(
                             RoundedCornerShape(globalCardCornerDp(14f).dp),
                             MaterialTheme.colorScheme.primaryContainer,
-                            tintColor = MaterialTheme.colorScheme.primary
+                            tintColor = MaterialTheme.colorScheme.primary,
+                            // 自己气泡白字：MIUI 带 tint 中性覆盖会变浅灰底白字
+                            semanticSurface = true
                         )
                     ) {
                         Text(

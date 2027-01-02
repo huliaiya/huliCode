@@ -345,8 +345,12 @@ fun AIEditorTheme(
     val pageTransparent = effectiveGlass || hasCustomBackground
     // 有壁纸时卡面映射 0.38~0.68：此前钳 0.82~0.94，壁纸在卡面下只透
     // 6%~18% 再乘背景不透明度，整页像没设壁纸（多轮真机反馈）。
+    // MIUI 是实色面设计：有壁纸时卡面此前映射 0.38~0.68，白卡整片
+    // 半透、壁纸与下层文字透上来，很多地方白得透明看不清（真机）。
+    // 抬到 0.80~0.94：滑块仍单调，壁纸在间隙全露、卡面下 faint 透出，
+    // 正文对比保住。globalCardSurface 同口径。
     val miuiCardAlpha = if (hasCustomBackground) {
-        0.38f + 0.30f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
+        0.80f + 0.14f * ((cardAlpha.coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
     } else 1f
     val semanticColors = remember(themeColors, cardAlpha, effectiveGlass, pageTransparent, miuiGlobal, hasCustomBackground, darkTheme) {
         // 全局液态玻璃卡面只留低透明提亮（折射采样在 GlassBackdrop），
@@ -421,10 +425,11 @@ fun AIEditorTheme(
                     errorContainer = Color(0xFF2E0603), onErrorContainer = Color(0xFFFFDAD6),
                     secondary = Color(0xFF505050), onSecondary = Color.White,
                     secondaryContainer = Color(0xFF434343),
+                    onSecondaryContainer = Color(0xE6FFFFFF),
                     background = Color.Black, onBackground = Color(0xE6FFFFFF),
                     surface = Color(0xFF242424), onSurface = Color(0xE6FFFFFF),
                     surfaceVariant = Color(0xFF242424),
-                    onSurfaceVariant = Color(0x80FFFFFF), // miuix onSurfaceVariantSummary 50% 白
+                    onSurfaceVariant = Color(0xB3FFFFFF), // 摘要字 70% 白，50% 在半透卡面上白得透明
                     surfaceContainerLowest = Color(0xFF1A1A1A),
                     surfaceContainerLow = Color(0xFF242424),
                     surfaceContainer = Color(0xFF242424),
@@ -440,12 +445,16 @@ fun AIEditorTheme(
                     onTertiaryContainer = Color(0xFF3482FF),
                     error = Color(0xFFE94634), onError = Color.White,
                     errorContainer = Color(0xFFFDF6F4), onErrorContainer = Color(0xFF410002),
-                    secondary = Color(0xFFE6E6E6), onSecondary = Color.White,
+                    // secondary 浅灰面配黑字：此前 onSecondary 白字压 #E6E6E6
+                    // 几乎看不见；onSecondaryContainer 此前未覆盖、继承主题
+                    // 色阶，与 secondaryContainer 中性灰不配对，一并定版。
+                    secondary = Color(0xFFE6E6E6), onSecondary = Color.Black,
                     secondaryContainer = Color(0xFFF0F0F0),
+                    onSecondaryContainer = Color.Black,
                     background = Color(0xFFF7F7F7), onBackground = Color.Black,
                     surface = Color.White, onSurface = Color.Black,
                     surfaceVariant = Color(0xFFF0F0F0),
-                    onSurfaceVariant = Color(0x99000000),
+                    onSurfaceVariant = Color(0xB3000000),
                     surfaceContainerLowest = Color.White,
                     surfaceContainerLow = Color.White,
                     surfaceContainer = Color.White,

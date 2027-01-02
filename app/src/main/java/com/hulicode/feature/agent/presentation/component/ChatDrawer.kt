@@ -337,7 +337,9 @@ fun ChatDrawerContent(
                     modifier = Modifier.size(40.dp).globalCardSurface(
                         RoundedCornerShape(Radius.mdLarge),
                         MaterialTheme.colorScheme.primaryContainer,
-                        tintColor = MaterialTheme.colorScheme.primary
+                        tintColor = MaterialTheme.colorScheme.primary,
+                        // 白色加号语义面：MIUI 中性覆盖会变浅灰底白图标
+                        semanticSurface = true
                     )
                 ) {
                     Box(contentAlignment = Alignment.Center) {

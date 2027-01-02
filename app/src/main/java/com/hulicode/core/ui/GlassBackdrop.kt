@@ -359,8 +359,9 @@ fun Modifier.globalCardSurface(
                     // （rc.30 真机仍报失效）；无背景图时维持原公式，
                     // 滑块低档微微透出 miuix 灰底/黑底、默认纯色面。
                     alpha = (if (MaterialTheme.colorScheme.background.alpha < 1f) {
-                        // 与主题层 miuiCardAlpha 同映射 0.52~0.80，壁纸明确透出。
-                        0.52f + 0.28f * ((com.hulicode.core.theme.LocalCardAlpha.current
+                        // 与主题层 miuiCardAlpha 同映射 0.80~0.94：此前
+                        // 0.52~0.80 白卡半透、很多地方白得透明（真机）。
+                        0.80f + 0.14f * ((com.hulicode.core.theme.LocalCardAlpha.current
                             .coerceIn(0.3f, 1f) - 0.3f) / 0.7f)
                     } else {
                         // 无壁纸纯色不变，与主题层语义卡面恒 1 统一；此前
