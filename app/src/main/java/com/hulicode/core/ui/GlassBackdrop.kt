@@ -149,12 +149,7 @@ fun Modifier.liquidGlassSurface(
     // 整屏抽屉面恰好铺满视口、采样静态背景层不越界，豁免高卡降磨砂；
     // 此前抽屉整高必触发 tallWeak，退成 0.50~0.72 磨砂再叠容器 0.92，
     // 合成近实心白、壁纸只剩百分之几且下层文字 faint 透出（真机截图）。
-    allowTallRefraction: Boolean = false,
-    // 语义色面（如用户消息气泡 primaryContainer + onPrimaryContainer 白字）：
-    // MIUI 中性卡面覆盖会把底色换成浅灰 secondaryContainer，白字压浅灰
-    // 几乎看不见（rc.50 真机）。这类面在 MIUI 下保持调用方语义色实色，
-    // 不吃中性覆盖、也不吃壁纸卡面 alpha，保证字底对比。
-    semanticSurface: Boolean = false
+    allowTallRefraction: Boolean = false
 ): Modifier {
     // 弹层清理：AlertDialog/Popup/BottomSheet 都是独立窗口，CompositionLocal
     // 会把主窗口 Backdrop 原样带进去，跨窗口采样坐标/生命周期不可靠。
@@ -336,7 +331,12 @@ fun Modifier.globalCardSurface(
     // 长设置组豁免高卡降磨砂：组高超屏高 55% 时此前退成白磨砂，
     // 与上下短组真折射半透明卡色差明显（AI 配置整块大白卡）。
     // 设置组可见段在视口内采样静态背景层，与抽屉同理不越界。
-    allowTallRefraction: Boolean = false
+    allowTallRefraction: Boolean = false,
+    // 语义色面（如用户消息气泡 primaryContainer + onPrimaryContainer 白字）：
+    // MIUI 中性卡面覆盖会把底色换成浅灰 secondaryContainer，白字压浅灰
+    // 几乎看不见（rc.50 真机）。这类面在 MIUI 下保持调用方语义色实色，
+    // 不吃中性覆盖、也不吃壁纸卡面 alpha，保证字底对比。
+    semanticSurface: Boolean = false
 ): Modifier {
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
