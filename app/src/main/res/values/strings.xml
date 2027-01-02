@@ -1677,7 +1677,7 @@
     <string name="retry_error_rate_limit">速率限制</string>
     <string name="retry_error_forbidden">访问被拒绝</string>
     <string name="retry_error_server_overloaded">服务器负载过高</string>
-    <string name="retry_error_gateway_timeout">上游网关超时（504）：多为瞬时网关拥堵，已先原样退避重试；连续失败才自动裁剪旧工具输出、降思考档、压缩后重试。仍失败可手动重发，或新建会话/换模型</string>
+    <string name="retry_error_gateway_timeout">上游网关超时（504）：多为瞬时网关拥堵，已原样退避重试；只有上下文接近满/历史量很大时，连续失败才自动裁剪、降思考、压缩重试，小上下文不裁剪不压缩。仍失败可手动重发，或换模型</string>
     <string name="retry_error_server">服务端错误</string>
     <string name="retry_error_network">网络连接断开</string>
     <string name="retry_error_timeout">连接超时</string>

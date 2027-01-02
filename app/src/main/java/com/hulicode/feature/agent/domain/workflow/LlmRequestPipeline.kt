@@ -256,6 +256,7 @@ class LlmRequestPipeline @Inject constructor(
         var requestEstimate = prep.requestEstimate
         var predictedInput = prep.predictedInput
         val gatewayOriginalPredicted = prep.gatewayOriginalPredicted
+        val fixedOverhead = prep.fixedOverhead
         val compactionProvider = prep.compactionProvider
 
 
@@ -469,7 +470,8 @@ class LlmRequestPipeline @Inject constructor(
             val stagePredicted = maxOf(gatewayOriginalPredicted, predictedInput, attemptPredicted)
             provider.gatewayStageRetries = if (
                 GatewayTimeoutRecovery.shouldRecover(
-                    stagePredicted, gatewayRecoveriesUsed, gatewayOriginalPredicted
+                    stagePredicted, gatewayRecoveriesUsed, gatewayOriginalPredicted,
+                    inputBudget, fixedOverhead
                 )
             ) {
                 GatewayTimeoutRecovery.stageIdenticalRetries(gatewayRecoveriesUsed)
@@ -549,6 +551,7 @@ class LlmRequestPipeline @Inject constructor(
                 when (val outcome = handleLoopInterrupt(
                     interrupted, autoRetriesUsed, attemptContext, systemPrompt,
                     context, gatewayRecoveriesUsed, gatewayOriginalPredicted,
+                    inputBudget, fixedOverhead,
                     messagesToSend, stream, judgeProvider, callStartElapsed,
                     effectiveSystemPrompt, compactedMessages, tools, provider,
                     hook, responseMessageId, currentState,
@@ -591,7 +594,8 @@ class LlmRequestPipeline @Inject constructor(
                     recoverFromGatewayError(
                         gatewayError, recoveryState, stream, provider, context,
                         tools, attemptPrompt, attemptPredicted,
-                        gatewayOriginalPredicted, userMaxRetries, supportsVision,
+                        gatewayOriginalPredicted, inputBudget, fixedOverhead,
+                        userMaxRetries, supportsVision,
                         roomSessionId, compactionEvent, compactionProvider, hook
                     )
                 } finally {
@@ -1136,6 +1140,7 @@ class LlmRequestPipeline @Inject constructor(
         val requestEstimate: Int,
         val predictedInput: Int,
         val gatewayOriginalPredicted: Int,
+        val fixedOverhead: Int,
         val compactionProvider: suspend () -> AIProvider,
         /** 关闭懒装配的压缩 provider（未装配时无操作）；call 结束时调用。 */
         val closeCompactionProvider: suspend () -> Unit
@@ -1521,6 +1526,7 @@ class LlmRequestPipeline @Inject constructor(
                     requestEstimate = requestEstimate,
                     predictedInput = predictedInput,
                     gatewayOriginalPredicted = gatewayOriginalPredicted,
+                    fixedOverhead = fixedOverhead,
                     compactionProvider = { compactionProvider() },
                     closeCompactionProvider = { closeCompactionProvider() }
                 )
@@ -1541,6 +1547,8 @@ class LlmRequestPipeline @Inject constructor(
         context: AgentContext,
         gatewayRecoveriesUsed: Int,
         gatewayOriginalPredicted: Int,
+        inputBudget: Int,
+        fixedOverhead: Int,
         messagesToSend: List<AgentMessage>,
         stream: StreamAccumulator,
         judgeProvider: AIProvider?,
@@ -1585,7 +1593,9 @@ class LlmRequestPipeline @Inject constructor(
             ).let { effort ->
                 // 大包/已瘦身时循环重试也不能把思考档抬回高档。
                 if (gatewayRecoveriesUsed > 0 ||
-                    gatewayOriginalPredicted >= GatewayTimeoutRecovery.LARGE_CONTEXT_TOKENS
+                    GatewayTimeoutRecovery.isLargeGatewayContext(
+                        gatewayOriginalPredicted, inputBudget, fixedOverhead
+                    )
                 ) {
                     GatewayTimeoutRecovery.lowerEffort(effort)
                 } else {
@@ -1748,6 +1758,8 @@ class LlmRequestPipeline @Inject constructor(
         attemptPrompt: String,
         attemptPredicted: Int,
         gatewayOriginalPredicted: Int,
+        inputBudget: Int,
+        fixedOverhead: Int,
         userMaxRetries: Int,
         supportsVision: Boolean,
         roomSessionId: String?,
@@ -2045,7 +2057,9 @@ class LlmRequestPipeline @Inject constructor(
             !GatewayTimeoutRecovery.shouldRecover(
                 maxOf(gatewayOriginalPredicted, state.predictedInput, attemptPredicted),
                 state.gatewayRecoveriesUsed,
-                gatewayOriginalPredicted
+                gatewayOriginalPredicted,
+                inputBudget,
+                fixedOverhead
             )
         ) {
             throw gatewayError

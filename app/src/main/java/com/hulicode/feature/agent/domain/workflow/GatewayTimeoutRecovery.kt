@@ -19,10 +19,11 @@ import kotlinx.serialization.json.JsonPrimitive
 // - 首发前：仅当预测量接近输入预算（占比 >=85%）才强制压缩并落库，
 //   目标 <=60k、复估验收、不达标复压；大窗口下 150k 只占一成多，
 //   不再因绝对量没满就压缩（504 发生后仍走下方瘦身恢复）；
-// - 504 先按瞬时故障处理：首阶段原样退避重试 2 次（手动重发常能过，
-//   一次 504 不证明大包过不了网关）；连续失败才逐级换更小的包
-//   （裁工具输出 -> 激进裁剪 -> 强制压缩落库 -> 深压缩 -> 全量最小包），
-//   思考档强制 low 落到请求；
+// - 504 先按瞬时故障处理：小包（占比未接近预算且历史量不大）只按
+//   用户次数原样退避重试，不裁剪、不降思考、不压缩；大包首阶段
+//   原样退避重试 2 次（手动重发常能过，一次 504 不证明大包过不了
+//   网关），连续失败才逐级换更小的包（裁工具输出 -> 激进裁剪 ->
+//   强制压缩落库 -> 深压缩 -> 全量最小包），思考档强制 low 落到请求；
 // - 每级发送前复估：仍 >60k 且削减不足两成时不发送、直接跳下一级；
 //   一旦进入恢复，瘦身后跌破阈值也继续升级，不回落到原样重发。
 //
@@ -31,11 +32,15 @@ import kotlinx.serialization.json.JsonPrimitive
 // 重试，填 0 表示不自动重发、瘦身也不例外。
 internal object GatewayTimeoutRecovery {
 
-    // 预测输入达到此量级才走瘦身恢复；小请求网关错误多为瞬时拥堵，退避重试即可。
-    // 80k 仍太晚：真机 504 时模型测试（极短请求）正常、新开小会话能调，
-    // 唯独大包过不了，说明网关窗口远小于 80k 量级对工具输出的实际字节数
-    // （预测 token 还低估 JSON/代码密度）。提前到 40k。
+    // 历史量（预测输入扣固定开销）达到此量级且占比接近预算才算大包。
+    // 旧口径拿含系统提示词+工具定义的预测总量比 40k：固定开销本身
+    // 就远超 40k，空会话/小上下文也必进瘦身路径，504 后裁剪降思考
+    // 压缩全上，用户看到上下文根本没满却被激进裁剪。
     const val LARGE_CONTEXT_TOKENS = 40_000
+
+    // 大包占比门槛：预测占输入预算达到此比例（且历史量达标）才瘦身；
+    // 历史量达到 HUGE_CONTEXT_TOKENS 时不看占比（绝对大包）。
+    const val LARGE_RATIO = 0.75
 
     // 达到此量级且占比接近预算时首发前强制压缩落库；单看绝对量不触发，
     // 1M 窗口下 150k 仅约 15%，没满就压会丢上下文。
@@ -72,21 +77,49 @@ internal object GatewayTimeoutRecovery {
     // 旧工具结果裁剪后保留的字符数（头尾各半，中间标注省略）。
     const val TRIMMED_TOOL_RESULT_CHARS = 800
 
+    /**
+     * 是否大包：历史量（扣固定开销）>=150k 的绝对大包，或历史量
+     * >=40k 且预测占输入预算 >=75%。小包 504 多为瞬时拥堵，只原样
+     * 重试，不裁剪/降思考/压缩。固定开销未知（0）时历史量按总量计，
+     * 但仍须占比达标，不再单看绝对量误判小上下文。
+     */
+    fun isLargeGatewayContext(
+        predictedInputTokens: Int,
+        inputBudget: Int,
+        fixedOverheadTokens: Int = 0
+    ): Boolean {
+        val historyTokens = (predictedInputTokens - fixedOverheadTokens).coerceAtLeast(0)
+        if (historyTokens >= HUGE_CONTEXT_TOKENS) return true
+        if (historyTokens < LARGE_CONTEXT_TOKENS || inputBudget <= 0) return false
+        return predictedInputTokens.toDouble() / inputBudget >= LARGE_RATIO
+    }
+
     // [originalPredictedInputTokens] 是本轮进入恢复前的原始体量：一旦大包
-    // 触发恢复，后续即使瘦身跌破阈值也继续升级（此前跌破 80k 就停升级、
-    // 回到原样重发同一包）。recoveriesUsed>0 同样视为已锁定恢复。
+    // 触发恢复，后续即使瘦身跌破阈值也继续升级。recoveriesUsed>0
+    // 同样视为已锁定恢复（只有大包才会进入）。
     fun shouldRecover(
         predictedInputTokens: Int,
         recoveriesUsed: Int,
-        originalPredictedInputTokens: Int = predictedInputTokens
+        originalPredictedInputTokens: Int = predictedInputTokens,
+        inputBudget: Int = 0,
+        fixedOverheadTokens: Int = 0
     ): Boolean =
         recoveriesUsed < MAX_RECOVERIES &&
-            (maxOf(predictedInputTokens, originalPredictedInputTokens) >= LARGE_CONTEXT_TOKENS ||
-                recoveriesUsed > 0)
+            (isLargeGatewayContext(
+                maxOf(predictedInputTokens, originalPredictedInputTokens),
+                inputBudget,
+                fixedOverheadTokens
+            ) || recoveriesUsed > 0)
 
-    // 大上下文 504 首阶段先原样重试（瞬时故障），小上下文按用户次数。
-    fun identicalStageRetries(predictedInputTokens: Int, defaultStageRetries: Int): Int = when {
-        predictedInputTokens >= LARGE_CONTEXT_TOKENS -> TRANSIENT_IDENTICAL_RETRIES
+    // 大包 504 首阶段先原样重试（瞬时故障），小包按用户次数原样重试。
+    fun identicalStageRetries(
+        predictedInputTokens: Int,
+        defaultStageRetries: Int,
+        inputBudget: Int = 0,
+        fixedOverheadTokens: Int = 0
+    ): Int = when {
+        isLargeGatewayContext(predictedInputTokens, inputBudget, fixedOverheadTokens) ->
+            TRANSIENT_IDENTICAL_RETRIES
         else -> defaultStageRetries
     }
 
@@ -100,7 +133,7 @@ internal object GatewayTimeoutRecovery {
     // 3 在 2 的基础上先强制压缩。只看预算占比、不看绝对量：此前 >=40k
     // 就裁工具输出、>=150k 就强制压缩，1M 窗口用到一成多就开始压，
     // 用户看到上下文没满却压缩。占比接近预算才动手；504 真发生后
-    // shouldRecover 的绝对量瘦身恢复不变。
+    // shouldRecover 按占比/历史量分级，小包不瘦身。
     fun preSlimLevel(predictedInputTokens: Int, inputBudget: Int): Int {
         val ratio = if (inputBudget > 0) predictedInputTokens.toDouble() / inputBudget else 0.0
         return when {
