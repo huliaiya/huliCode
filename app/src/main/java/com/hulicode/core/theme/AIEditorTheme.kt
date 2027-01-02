@@ -1,7 +1,9 @@
 package com.hulicode.core.theme
 
 import android.os.Build
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -88,6 +90,49 @@ val LocalLiquidGlassGlobal = staticCompositionLocalOf { false }
 
 /** 全局 MIUI 开关（默认关）：卡片/导航/抽屉/分段全局 MIUI 材质，与全局液态玻璃互斥，双开时 MIUI 优先。 */
 val LocalMiuiGlobal = staticCompositionLocalOf { false }
+
+/**
+ * MIUI A1 默认态 token（照 compose-miuix-ui/miuix Colors.kt light/darkColorScheme
+ * 原值，不引依赖）：Material3 ColorScheme 没有 disabled/windowDimming/slider
+ * 角色，禁用态此前靠整控件 alpha 0.4~0.5 凑，深浅色都发灰发脏。组件在
+ * 全局 MIUI 时读这里取禁用色，非 MIUI 档不读、观感不变。
+ */
+data class MiuiTokens(
+    val disabledPrimary: Color,
+    val disabledOnPrimary: Color,
+    val disabledPrimaryButton: Color,
+    val disabledOnPrimaryButton: Color,
+    val disabledSecondary: Color,
+    val disabledOnSecondaryVariant: Color,
+    val disabledOnSurface: Color,
+    val windowDimming: Color
+)
+
+val MiuiLightTokens = MiuiTokens(
+    disabledPrimary = Color(0xFFC2D9FF), disabledOnPrimary = Color(0xFFF3F8FF),
+    disabledPrimaryButton = Color(0xFFC2D9FF), disabledOnPrimaryButton = Color.White,
+    disabledSecondary = Color(0xFFF0F0F0), disabledOnSecondaryVariant = Color(0xFFB2B2B2),
+    disabledOnSurface = Color(0xFFB2B2B2), windowDimming = Color.Black.copy(alpha = 0.3f)
+)
+
+val MiuiDarkTokens = MiuiTokens(
+    disabledPrimary = Color(0xFF253E64), disabledOnPrimary = Color(0xFF677993),
+    disabledPrimaryButton = Color(0xFF253E64), disabledOnPrimaryButton = Color(0xFF677893),
+    disabledSecondary = Color(0xFF3F3F3F), disabledOnSecondaryVariant = Color(0xFF707170),
+    disabledOnSurface = Color(0xFF666666), windowDimming = Color.Black.copy(alpha = 0.6f)
+)
+
+val LocalMiuiTokens = staticCompositionLocalOf { MiuiLightTokens }
+
+/**
+ * 全局 MIUI 是否生效的非组合快照：页面过渡（NavHost transition lambda）
+ * 不是 @Composable，读不了 CompositionLocal，主题层每次组合时同步到这里，
+ * PageMotion 据此在 MIUI 档换 miuix 同族弹簧。只在主线程写。
+ */
+object MiuiGlobalState {
+    @Volatile
+    var enabled: Boolean = false
+}
 
 /** 弹出菜单材质（默认玻璃）：全站下拉/弹出菜单统一走 AppDropdownMenu。 */
 val LocalPopupMenuMaterial = staticCompositionLocalOf { PopupMenuMaterial.GLASS }
@@ -178,8 +223,50 @@ private val AppTypography = Typography().run {
     )
 }
 
-private fun appTypography(fontFamily: FontFamily?, fontScale: Float, lineHeightScale: Float): Typography =
-    AppTypography.run {
+/**
+ * MIUI A3 字阶（照 miuix TextStyles.kt defaultTextStyles 原值映射到 M3 角色）：
+ * title1 32/title2 24/title3 20/title4 18、headline1 17/headline2 16、
+ * main/paragraph/button 17、body1 16/body2 14、footnote1 13/footnote2 11。
+ * M3 titleLarge/labelLarge 全站当顶栏/分段字用，照 title1/button 的 32/17
+ * 会撑爆顶栏与分段，故 titleLarge 取 title4 18、labelLarge 取 subtitle
+ * 14 Bold 档（分段选中本就 Bold），其余逐档对齐。只在全局 MIUI 时生效。
+ */
+private val MiuiTypography = Typography().run {
+    copy(
+        displayLarge = displayLarge.copy(fontSize = 32.sp, letterSpacing = 0.sp),
+        displayMedium = displayMedium.copy(fontSize = 24.sp, letterSpacing = 0.sp),
+        displaySmall = displaySmall.copy(fontSize = 20.sp, letterSpacing = 0.sp),
+        headlineLarge = headlineLarge.copy(fontSize = 32.sp, letterSpacing = 0.sp),
+        headlineMedium = headlineMedium.copy(fontSize = 24.sp, letterSpacing = 0.sp),
+        headlineSmall = headlineSmall.copy(fontSize = 20.sp, letterSpacing = 0.sp),
+        titleLarge = titleLarge.copy(fontSize = 18.sp, letterSpacing = 0.sp),
+        titleMedium = titleMedium.copy(fontSize = 17.sp, letterSpacing = 0.sp),
+        titleSmall = titleSmall.copy(fontSize = 16.sp, letterSpacing = 0.sp),
+        bodyLarge = bodyLarge.copy(fontSize = 17.sp, lineHeight = 24.sp, letterSpacing = 0.sp),
+        bodyMedium = bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+        bodySmall = bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = 0.sp),
+        labelLarge = labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp),
+        labelMedium = labelMedium.copy(fontSize = 13.sp, letterSpacing = 0.sp),
+        labelSmall = labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.sp)
+    )
+}
+
+/** MIUI A3 形状（miuix Card/Button/TextField 圆角恒 16dp、TabRow 12dp/contour 8dp）。 */
+private val MiuiShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(24.dp)
+)
+
+private fun appTypography(
+    fontFamily: FontFamily?,
+    fontScale: Float,
+    lineHeightScale: Float,
+    miui: Boolean = false
+): Typography =
+    (if (miui) MiuiTypography else AppTypography).run {
         fun TextStyle.scaled(): TextStyle = copy(
             fontFamily = fontFamily ?: this.fontFamily,
             fontSize = if (fontSize.isSp) (fontSize.value * fontScale).sp else fontSize,
@@ -242,6 +329,7 @@ fun AIEditorTheme(
     // RGB 保留，luminance 深浅判定不受 alpha 影响。
     // 互斥兜底：存储层已保证二选一，主题包等异常双开时 MIUI 优先，玻璃不生效。
     val effectiveGlass = liquidGlassGlobal && !miuiGlobal
+    MiuiGlobalState.enabled = miuiGlobal
     // MIUI 页面底不能跟着卡面不透明：此前 miuiGlobal 直接关掉
     // pageTransparent，background/pageBackground 刷成 #F7F7F7/黑实心，
     // 盖住内容之后的自定义背景图层，设置页等用 settingsPageBackground
@@ -324,15 +412,19 @@ fun AIEditorTheme(
             if (darkTheme) {
                 themeColors.colorScheme.copy(
                     primary = Color(0xFF277AF7), onPrimary = Color.White,
-                    primaryContainer = Color(0xFF1D3557), onPrimaryContainer = Color(0xFFD6E4FF),
-                    tertiary = Color(0xFF277AF7), tertiaryContainer = Color(0xFF2A2A2A),
-                    onTertiaryContainer = Color(0xE6FFFFFF),
+                    // A1：primaryContainer/tertiaryContainer/error 照 miuix 原值，
+                    // 此前自创深蓝容器与 HyperOS 浅蓝选中面不一致。
+                    primaryContainer = Color(0xFF338FE4), onPrimaryContainer = Color.White,
+                    tertiary = Color(0xFF277AF7), tertiaryContainer = Color(0xFF2B3B54),
+                    onTertiaryContainer = Color(0xFF4788FF),
+                    error = Color(0xFFF12522), onError = Color.White,
+                    errorContainer = Color(0xFF2E0603), onErrorContainer = Color(0xFFFFDAD6),
                     secondary = Color(0xFF505050), onSecondary = Color.White,
                     secondaryContainer = Color(0xFF434343),
                     background = Color.Black, onBackground = Color(0xE6FFFFFF),
                     surface = Color(0xFF242424), onSurface = Color(0xE6FFFFFF),
                     surfaceVariant = Color(0xFF242424),
-                    onSurfaceVariant = Color(0x80FFFFFF),
+                    onSurfaceVariant = Color(0x80FFFFFF), // miuix onSurfaceVariantSummary 50% 白
                     surfaceContainerLowest = Color(0xFF1A1A1A),
                     surfaceContainerLow = Color(0xFF242424),
                     surfaceContainer = Color(0xFF242424),
@@ -343,9 +435,11 @@ fun AIEditorTheme(
             } else {
                 themeColors.colorScheme.copy(
                     primary = Color(0xFF3482FF), onPrimary = Color.White,
-                    primaryContainer = Color(0xFFDCE9FF), onPrimaryContainer = Color(0xFF0B3D91),
-                    tertiary = Color(0xFF3482FF), tertiaryContainer = Color(0xFFF0F0F0),
-                    onTertiaryContainer = Color.Black,
+                    primaryContainer = Color(0xFF5D9BFF), onPrimaryContainer = Color.White,
+                    tertiary = Color(0xFF3482FF), tertiaryContainer = Color(0xFFEAF2FF),
+                    onTertiaryContainer = Color(0xFF3482FF),
+                    error = Color(0xFFE94634), onError = Color.White,
+                    errorContainer = Color(0xFFFDF6F4), onErrorContainer = Color(0xFF410002),
                     secondary = Color(0xFFE6E6E6), onSecondary = Color.White,
                     secondaryContainer = Color(0xFFF0F0F0),
                     background = Color(0xFFF7F7F7), onBackground = Color.Black,
@@ -392,15 +486,20 @@ fun AIEditorTheme(
         LocalCardCornerRadiusDp provides cardCornerRadiusDp.coerceIn(0f, 28f),
         LocalLiquidGlassGlobal provides effectiveGlass,
         LocalMiuiGlobal provides miuiGlobal,
+        LocalMiuiTokens provides if (darkTheme) MiuiDarkTokens else MiuiLightTokens,
         LocalPopupMenuMaterial provides popupMenuMaterial,
         LocalScreenCaptureBlocked provides screenCaptureBlocked
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = remember(fontFamily, fontScale, lineHeightScale) {
-                if (fontFamily == null && fontScale == 1f && lineHeightScale == 1f) AppTypography
-                else appTypography(fontFamily, fontScale, lineHeightScale)
+            typography = remember(fontFamily, fontScale, lineHeightScale, miuiGlobal) {
+                if (fontFamily == null && fontScale == 1f && lineHeightScale == 1f) {
+                    if (miuiGlobal) MiuiTypography else AppTypography
+                } else {
+                    appTypography(fontFamily, fontScale, lineHeightScale, miuiGlobal)
+                }
             },
+            shapes = if (miuiGlobal) MiuiShapes else Shapes(),
             content = content
         )
     }

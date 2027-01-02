@@ -154,6 +154,10 @@ fun SegmentedTabs(
             targetValue = if (isDragging) dragFraction else safeSelected.toFloat(),
             animationSpec = if (isDragging) {
                 tween(0)
+            } else if (miui) {
+                // A4：MIUI 滑块照 miuix 同族弹簧（TrackColorSpring
+                // dampingRatio 0.99 / stiffness 438.6），近临界阻尼无过冲。
+                spring(dampingRatio = 0.99f, stiffness = 438.6f)
             } else {
                 spring(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
             },

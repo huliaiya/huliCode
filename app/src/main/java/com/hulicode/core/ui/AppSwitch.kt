@@ -48,7 +48,12 @@ fun AppSwitch(
     val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
 
     // 轨道颜色
+    val miuiTokens = com.hulicode.core.theme.LocalMiuiTokens.current
     val targetTrackColor = when {
+        // A1/A2：MIUI 禁用态照 miuix disabledPrimary/disabledSecondary，
+        // 不再整控件 alpha 0.4（滑块也跟着透、深色下发脏）。
+        miui && !enabled && checked -> miuiTokens.disabledPrimary
+        miui && !enabled -> miuiTokens.disabledSecondary
         checked -> MaterialTheme.colorScheme.primary
         miui -> MaterialTheme.colorScheme.secondary
         isLight -> Color(0xFFE2E8F0)
@@ -66,7 +71,11 @@ fun AppSwitch(
     )
 
     // 滑块颜色
-    val thumbColor = if (isLight) Color.White else Color(0xFFF8FAFC)
+    val thumbColor = when {
+        miui && !enabled && checked -> miuiTokens.disabledOnPrimary
+        isLight -> Color.White
+        else -> Color(0xFFF8FAFC)
+    }
 
     // 滑块位移：默认轨道宽 42dp/内边距 2dp（2->20dp）；
     // MIUI 轨道宽 49dp/内边距 4dp/行程 21dp（4->25dp，miuix ThumbStart/ThumbTravel）。
@@ -101,7 +110,7 @@ fun AppSwitch(
 
     Box(
         modifier = modifier
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(if (enabled || miui) 1f else 0.4f)
             .then(toggleModifier)
             .size(width = if (miui) 49.dp else 42.dp, height = if (miui) 28.dp else 24.dp)
             .clip(RoundedCornerShape(if (miui) 14.dp else 12.dp))

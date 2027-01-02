@@ -3,6 +3,7 @@ package com.hulicode.core.ui
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -37,17 +38,29 @@ private val PageSlideSpec = tween<IntOffset>(
 )
 
 /**
+ * A4 动效：全局 MIUI 时页面横移换 miuix 同族弹簧（dampingRatio 0.99 /
+ * stiffness 438.6，与开关轨道/分段滑块同一套），近临界阻尼、无过冲；
+ * 非 MIUI 档保持原 tween。transition lambda 非组合，读主题层快照。
+ */
+private fun pageSlideSpec() =
+    if (com.hulicode.core.theme.MiuiGlobalState.enabled) {
+        spring<IntOffset>(dampingRatio = 0.99f, stiffness = 438.6f)
+    } else {
+        PageSlideSpec
+    }
+
+/**
  * 入场页过渡：[forward] 为 true（进入下一层）时从右侧滑入，false（返回上一层）时从左侧滑入。
  */
 fun pageEnter(forward: Boolean): EnterTransition =
-    slideInHorizontally(PageSlideSpec) { width ->
+    slideInHorizontally(pageSlideSpec()) { width ->
         val offset = (width * PAGE_SLIDE_FRACTION).toInt()
         if (forward) offset else -offset
     } + fadeIn(tween(PAGE_FADE_IN_MS, delayMillis = PAGE_FADE_IN_DELAY_MS))
 
 /** 退场页过渡：与 [pageEnter] 同向，前进时向左退出、返回时向右退出。 */
 fun pageExit(forward: Boolean): ExitTransition =
-    slideOutHorizontally(PageSlideSpec) { width ->
+    slideOutHorizontally(pageSlideSpec()) { width ->
         val offset = (width * PAGE_SLIDE_FRACTION).toInt()
         if (forward) -offset else offset
     } + fadeOut(tween(PAGE_FADE_OUT_MS))

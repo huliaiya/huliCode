@@ -138,7 +138,7 @@ fun AppTextField(
     readOnly: Boolean = false,
     enabled: Boolean = true,
     textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
-    shape: Shape = RoundedCornerShape(Radius.mdLarge),
+    shape: Shape? = null,
     colors: TextFieldColors = appTextFieldColors(),
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
@@ -196,7 +196,13 @@ fun AppTextField(
         maxLines = maxLines,
         minLines = minLines,
         interactionSource = interactionSource,
-        shape = shape,
+        // A2：MIUI 输入框照 miuix TextFieldDefaults.CornerRadius 16dp，
+        // 调用方显式传 shape 时仍以调用方为准。
+        shape = shape ?: if (com.hulicode.core.theme.LocalMiuiGlobal.current) {
+            RoundedCornerShape(16.dp)
+        } else {
+            RoundedCornerShape(Radius.mdLarge)
+        },
         colors = colors
     )
 }

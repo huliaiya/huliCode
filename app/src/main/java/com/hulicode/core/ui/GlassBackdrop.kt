@@ -422,7 +422,11 @@ fun GlobalPrimaryButton(
     val glass = com.hulicode.core.theme.LocalLiquidGlassGlobal.current
     val shape = if (miui) RoundedCornerShape(16.dp) else RoundedCornerShape(50)
     val primary = MaterialTheme.colorScheme.primary
+    val miuiTokens = com.hulicode.core.theme.LocalMiuiTokens.current
     val surface = when {
+        // A1/A2：MIUI 禁用主按钮照 miuix disabledPrimaryButton 实色，
+        // 不再 primary 叠 alpha 0.5。
+        miui && !enabled -> Modifier.clip(shape).background(miuiTokens.disabledPrimaryButton)
         miui -> Modifier.clip(shape).background(primary)
         glass -> Modifier.liquidGlassSurface(
             shape,
@@ -435,7 +439,9 @@ fun GlobalPrimaryButton(
     // 弹层内无 Backdrop 兜底是 primary 实心面，文字须 onPrimary；
     // 真折射时才用 onSurface（浅色玻璃上白字看不清）。
     val inOverlay = LocalGlassBackdrop.current == null
-    val contentColor = if (!miui && glass && !inOverlay) {
+    val contentColor = if (miui && !enabled) {
+        miuiTokens.disabledOnPrimaryButton
+    } else if (!miui && glass && !inOverlay) {
         MaterialTheme.colorScheme.onSurface
     } else {
         MaterialTheme.colorScheme.onPrimary
@@ -444,13 +450,16 @@ fun GlobalPrimaryButton(
         Row(
             modifier = modifier
                 .then(surface)
-                .alpha(if (enabled) 1f else 0.5f)
+                .alpha(if (enabled || miui) 1f else 0.5f)
                 // 无障碍：合并图标+文字为一个 Button 节点（此前裸
                 // clickable 无 role，读屏只读到文字不报按钮）。
                 .semantics(mergeDescendants = true) { role = Role.Button }
                 .clickable(enabled = enabled, onClick = onClick)
                 .heightIn(min = 40.dp)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(
+                    horizontal = if (miui) 16.dp else 20.dp,
+                    vertical = if (miui) 13.dp else 10.dp
+                ),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
             content = content
