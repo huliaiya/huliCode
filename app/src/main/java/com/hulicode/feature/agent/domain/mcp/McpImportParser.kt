@@ -141,6 +141,24 @@ object McpImportParser {
         )
     }
 
+
+    /**
+     * 选路候选提取：同一段配置/文档里同时出现远程地址、局域网地址与
+     * 本地命令时，把全部候选交出来由 McpRouteSelector 排名探测
+     * （远程 → 局域网 → 本地），不再只取第一个出现的形态。
+     */
+    fun extractHttpUrls(raw: String): List<String> =
+        HTTP_URL.findAll(raw)
+            .map { it.value.trimEnd('.', ',', '。', '，', ')', '）', ']', '】') }
+            .distinct()
+            .toList()
+
+    /** 文本中的本地命令候选（桥接包装不算本地，远程地址已单独成候选）。 */
+    fun extractLocalCandidate(raw: String, name: String): McpServerConfig? {
+        val server = localCommandFromText(raw.trim(), name) ?: return null
+        return if (unwrapRemoteWrapper(server).isStdio) server else null
+    }
+
     private fun parsePlainText(text: String, defaultName: String?): List<McpServerConfig> {
         // 纯远程地址：说明文字里带 http(s) URL 就按远程处理，绝不桥接本地。
         HTTP_URL.find(text)?.value?.let { url ->
@@ -161,28 +179,32 @@ object McpImportParser {
                 )
             )
         }
-        // 本地命令一行：可选 KEY=value 环境变量前缀 + 命令 + 参数。
+        val local = localCommandFromText(text, defaultName) ?: return emptyList()
+        return listOf(unwrapRemoteWrapper(local))
+    }
+
+    /** 本地命令一行：可选 KEY=value 环境变量前缀 + 命令 + 参数。 */
+    private fun localCommandFromText(text: String, defaultName: String?): McpServerConfig? {
         val line = text.lineSequence().map { it.trim().removePrefix("$").trim() }
             .firstOrNull { candidate ->
                 val tokens = tokenize(candidate)
                 val head = tokens.firstOrNull { !it.contains('=') || it.startsWith("/") } ?: return@firstOrNull false
                 head in COMMAND_HEADS || head.startsWith("/") || head.startsWith("./")
-            } ?: return emptyList()
+            } ?: return null
         val tokens = tokenize(line).toMutableList()
         val env = mutableMapOf<String, String>()
         while (tokens.isNotEmpty() && Regex("[A-Za-z_][A-Za-z0-9_]*=.*").matches(tokens.first())) {
             val (k, v) = tokens.removeAt(0).split("=", limit = 2)
             env[k] = v
         }
-        if (tokens.isEmpty()) return emptyList()
+        if (tokens.isEmpty()) return null
         val command = tokens.removeAt(0)
-        val server = McpServerConfig(
+        return McpServerConfig(
             name = sanitizeName(defaultName ?: command.substringAfterLast('/').ifBlank { "mcp-server" }),
             command = command,
             args = tokens,
             env = env
         )
-        return listOf(unwrapRemoteWrapper(server))
     }
 
     private fun tokenize(line: String): List<String> {

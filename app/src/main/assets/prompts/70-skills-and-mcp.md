@@ -44,6 +44,7 @@
 - 用 `manageMcp` 添加/移除/列出 MCP 服务器（`scope` 口径见工具参数；全局 MCP 不需手动信任、任意工作区直接可用，项目级未信任条目须用户在设置页信任）；不要手动编辑 mcp.json，也不要通过 Bash 修改配置。
 - 用户整段发来 MCP 配置/提示词时，优先 `manageMcp(action="import", config="<原文整段>")`，系统自动识别远程/本地，不要自己改写、不要拆字段猜。
 - 判断规则：有 http(s) `url`/远程地址 → 远程 HTTP（`add_http`，可带 `headers` 鉴权），绝不要用 `npx mcp-remote`、`mcp-proxy`、`supergateway` 等本地 stdio 再桥接一层；只有本来就在本地用命令启动（如 `npx -y 包名`、`/root/.btmcp/bin/btmcp serve`）才用 `add_stdio`。示例：`{"url":"https://…/mcp","headers":{...}}` 是远程；`{"command":"npx","args":[...]}` 是本地。
+- 选路不要自己挑：同一 server 同时有远程地址、局域网地址、本地命令时，一次 `add` 把候选全传（`url`=远程、`fallback_urls`=[局域网等备用地址]、`command`/`args`=本地），或 `import` 传原文；系统按远程 → 局域网 → 本地依次探测、自动切换并说明结果。明明有远程/局域网地址却只传本地命令是错误做法。
 - 插件也可以提供 MCP server：其名称带 `plugin__` 前缀，由插件启停与 `mcp.register` / `mcp.connect` 授权控制；不要把它们写进用户的 mcp.json，也不要用 `manageMcp` 修改它们。
 - 通用凭据用 `manageCredentials`（先问后弹窗、`use` 批准与不打印密钥见工具说明）。凭据修改/重命名后注入自动刷新最新值；注入按每条各自计时、2 小时后失效（注入新凭据不延长其他期限），过期或备份还原后需重新 `use` 批准；用户拒绝后短时间内不要重复弹窗。
 - 全局 MCP 新增或移除后下一次会话生效。

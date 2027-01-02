@@ -11,6 +11,7 @@ import com.hulicode.feature.agent.domain.mcp.McpImportParser
 import com.hulicode.feature.agent.domain.mcp.McpManager
 import com.hulicode.feature.agent.domain.mcp.McpPresets
 import com.hulicode.feature.agent.domain.mcp.McpProjectTrust
+import com.hulicode.feature.agent.domain.mcp.McpRouteSelector
 import com.hulicode.feature.agent.domain.mcp.McpScope
 import com.hulicode.feature.agent.domain.mcp.McpServerConfig
 import com.hulicode.feature.agent.domain.mcp.McpTransportType
@@ -56,7 +57,7 @@ class ManageMcpTool @Inject constructor(
     }
 
     override val name = "manageMcp"
-    override val description = "管理 MCP 服务器（添加/删除/列表/启停/update 改配置/set_disabled_tools 禁用单工具）。远程 http(s) 必须直接 add_http，禁止 npx mcp-remote/mcp-proxy 等本地 stdio 包装；只有本地命令型才 add_stdio。添加默认 project 作用域、保存后默认停用不自动连接；项目级未信任条目 set_enabled 也不连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个逐条调用逐条审批。env/headers 只写不回显；不自动安装 Node/Python 等运行时。update 只改传入字段，端点变化自动停用并清除 OAuth 需重新启用。GitHub 官方 MCP（https://api.githubcopilot.com/mcp/）直接 add_http：系统自动 OAuth 复用凭证页 GitHub 一键授权，不要让用户填 client_id 或粘贴 PAT 到对话；未授权时提醒先去凭证页授权并安装 hulicode-app。"
+    override val description = "管理 MCP 服务器（添加/删除/列表/启停/update 改配置/set_disabled_tools 禁用单工具）。选路由系统定：同一 server 同时有远程地址、局域网地址、本地命令时，一次 add 把候选全传（url=远程、fallback_urls=[局域网等备用地址]、command/args=本地），或用 import 传原文，系统按远程→局域网→本地依次探测、自动切换并说明，不要自己只挑本地。远程 http(s) 必须直接 add_http，禁止 npx mcp-remote/mcp-proxy 等本地 stdio 包装；只有本地命令型才 add_stdio。添加默认 project 作用域、保存后默认停用不自动连接；项目级未信任条目 set_enabled 也不连接，须用户在设置页审阅信任。import 一次只导入一个 server，多个逐条调用逐条审批。env/headers 只写不回显；不自动安装 Node/Python 等运行时。update 只改传入字段，端点变化自动停用并清除 OAuth 需重新启用。GitHub 官方 MCP（https://api.githubcopilot.com/mcp/）直接 add_http：系统自动 OAuth 复用凭证页 GitHub 一键授权，不要让用户填 client_id 或粘贴 PAT 到对话；未授权时提醒先去凭证页授权并安装 hulicode-app。"
     override val permissionPolicy = ToolPermissionPolicy.ASK
     override val capabilities = setOf(ToolCapability.MODIFY_AGENT_CONFIG)
 
@@ -73,7 +74,7 @@ class ManageMcpTool @Inject constructor(
         "action" to ToolParameter(
             name = "action",
             type = ParameterType.STRING,
-            description = "list；add=自动判断远程/本地（推荐）；import=config 放原文自动解析（一次一个）；add_stdio/add_http；remove；set_enabled（enabled 必填）；update=只改传入字段；set_disabled_tools=disabled_tools 整体替换（空数组清除）",
+            description = "list；add=自动选路远程→局域网→本地（推荐，候选全传：url+fallback_urls+command）；import=config 放原文自动解析选路（一次一个）；add_stdio/add_http；remove；set_enabled（enabled 必填）；update=只改传入字段；set_disabled_tools=disabled_tools 整体替换（空数组清除）",
             enum = listOf(
                 "list", "add", "import", "add_stdio", "add_http", "remove",
                 "set_enabled", "update", "set_disabled_tools"
@@ -109,6 +110,13 @@ class ManageMcpTool @Inject constructor(
             type = ParameterType.STRING,
             description = "HTTP 远程服务地址 (add_http 必填；update 传则切为 HTTP 并改地址)",
             required = false
+        ),
+        "fallback_urls" to ToolParameter(
+            name = "fallback_urls",
+            type = ParameterType.ARRAY,
+            description = "备用 HTTP 地址数组（add/add_http/add_stdio 可选）：局域网地址等与 url/command 一起作选路候选，系统按远程→局域网→本地探测切换",
+            required = false,
+            itemsSchema = mapOf("type" to "string")
         ),
         "transport" to ToolParameter(
             name = "transport",
@@ -355,6 +363,88 @@ class ManageMcpTool @Inject constructor(
         }
     }
 
+
+    /**
+     * 本次添加的全部选路候选（审批展示与执行探测共用同一集合）：
+     * import 从原文提取全部 http(s) 地址与本地命令；结构化 add 把
+     * url、fallback_urls、command 三类候选一并收集。排名与探测在
+     * McpRouteSelector（远程 → 局域网 → 本地），模型不再自己挑形态。
+     */
+    private fun routeCandidates(action: String, args: Map<String, JsonElement>): List<McpServerConfig> {
+        val candidates = mutableListOf<McpServerConfig>()
+        when (action) {
+            "import" -> {
+                val configText = args["config"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val parsed = proposedServers(action, args)
+                candidates += parsed
+                val base = parsed.firstOrNull() ?: return emptyList()
+                // 原文里其余地址（远程/局域网）同名同 headers 成候选。
+                McpImportParser.extractHttpUrls(configText).forEach { url ->
+                    candidates += base.copy(
+                        url = url,
+                        type = if (url.contains("/sse", ignoreCase = true)) {
+                            McpTransportType.SSE
+                        } else {
+                            McpTransportType.STREAMABLE_HTTP
+                        },
+                        command = null,
+                        args = emptyList(),
+                        env = emptyMap()
+                    )
+                }
+                // 配置同时带 command 时本地形态也是候选（远程不通才用）。
+                if (!base.command.isNullOrBlank()) {
+                    candidates += base.copy(url = null, headers = emptyMap(), auth = null)
+                }
+                McpImportParser.extractLocalCandidate(configText, base.name)?.let { local ->
+                    candidates += local.copy(
+                        name = base.name,
+                        disabledTools = base.disabledTools
+                    )
+                }
+            }
+            "add_stdio", "add_http" -> {
+                candidates += proposedServers(action, args)
+                val base = candidates.firstOrNull() ?: return emptyList()
+                val headers = parseStringMap(args["headers"])
+                val fallbackUrls = args["fallback_urls"]?.jsonArray
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                    ?.filter { isHttpUrl(it) }
+                    .orEmpty()
+                fallbackUrls.forEach { url ->
+                    candidates += base.copy(
+                        url = url,
+                        type = if (url.contains("/sse", ignoreCase = true)) {
+                            McpTransportType.SSE
+                        } else {
+                            inferTransport(args, emptyList())
+                        },
+                        headers = headers,
+                        command = null,
+                        args = emptyList(),
+                        env = emptyMap()
+                    )
+                }
+                // 结构化调用同时给了 command：本地形态作兜底候选，
+                // 不再因 resolveAction 判 add_http 就把本地候选丢掉。
+                val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (command.isNotEmpty() && !base.isStdio) {
+                    candidates += base.copy(
+                        url = null,
+                        headers = emptyMap(),
+                        auth = null,
+                        command = command,
+                        args = args["args"]?.jsonArray
+                            ?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList(),
+                        env = parseStringMap(args["env"])
+                    )
+                }
+            }
+            else -> return emptyList()
+        }
+        return McpRouteSelector.rank(candidates.map { McpPresets.withDefaultGitHubAuth(it) })
+    }
+
     /** 本次调用拟写入的 server 配置（审批展示与保留键提示共用同一解析）。 */
     private fun proposedServers(action: String, args: Map<String, JsonElement>): List<McpServerConfig> =
         when (action) {
@@ -521,15 +611,28 @@ class ManageMcpTool @Inject constructor(
                                 "）；请逐条调用 import，每条单独审批"
                         )
                     }
-                    parsed.forEach { addServer(scope, scopeLabel, it.name, it) }
-                    val summary = parsed.joinToString("、") {
-                        if (it.isStdio) "${it.name}（本地 stdio）" else "${it.name}（远程 HTTP）"
-                    }
-                    ToolResult.Success(JsonPrimitive("已导入 $scopeLabel MCP server：$summary；$effectiveNote"))
+                    // 选路：原文同时有远程/局域网/本地候选时依次探测，
+                    // 正常用远程，不通自动降级并在结果里说明。
+                    val selection = McpRouteSelector.select(routeCandidates(action, args))
+                    addServer(scope, scopeLabel, selection.config.name, selection.config)
+                    ToolResult.Success(JsonPrimitive(
+                        "已导入 $scopeLabel MCP server：${selection.config.name}（${selection.kind.label}）；" +
+                            "${selection.explanation}；$effectiveNote"
+                    ))
                 }
                 "add_stdio" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_stdio 缺少必需参数：server_name")
                     if (!McpServerConfig.isValidName(name)) return ToolResult.Error(invalidNameMessage(name))
+                    // 同时给了远程/局域网候选时不直接落本地：先选路探测。
+                    val stdioCandidates = routeCandidates(action, args)
+                    if (stdioCandidates.size > 1) {
+                        val selection = McpRouteSelector.select(stdioCandidates)
+                        addServer(scope, scopeLabel, name, selection.config.copy(enabled = false))
+                        return ToolResult.Success(JsonPrimitive(
+                            "已添加 $scopeLabel MCP server：$name（${selection.kind.label}）；" +
+                                "${selection.explanation}；$effectiveNote"
+                        ))
+                    }
                     val command = args["command"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
                     val explicitUrl = args["url"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { isHttpUrl(it) }
@@ -570,6 +673,16 @@ class ManageMcpTool @Inject constructor(
                 "add_http" -> {
                     val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_http 缺少必需参数：server_name")
                     if (!McpServerConfig.isValidName(name)) return ToolResult.Error(invalidNameMessage(name))
+                    // 多候选（远程+局域网+本地）先选路探测再落盘。
+                    val httpCandidates = routeCandidates(action, args)
+                    if (httpCandidates.size > 1) {
+                        val selection = McpRouteSelector.select(httpCandidates)
+                        addServer(scope, scopeLabel, name, selection.config.copy(enabled = false))
+                        return ToolResult.Success(JsonPrimitive(
+                            "已添加 $scopeLabel MCP server：$name（${selection.kind.label}）；" +
+                                "${selection.explanation}；$effectiveNote"
+                        ))
+                    }
                     val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                     if (!isHttpUrl(url)) return ToolResult.Error("add_http 的 url 必须以 http:// 或 https:// 开头")
                     val newServer = McpPresets.withDefaultGitHubAuth(
@@ -972,7 +1085,20 @@ class ManageMcpTool @Inject constructor(
                 if (proposed.isEmpty()) {
                     listOf("config: (unparseable, import will fail)")
                 } else {
-                    proposed.flatMap { serverApprovalLines(it) }
+                    val candidates = routeCandidates(action, args)
+                    if (candidates.size <= 1) {
+                        proposed.flatMap { serverApprovalLines(it) }
+                    } else {
+                        // 选路候选全量展示：批准即同意按远程→局域网→
+                        // 本地顺序探测并保存第一个兼容的形态。
+                        buildList {
+                            add("route candidates (probe order: remote -> LAN -> local; first compatible is saved DISABLED):")
+                            candidates.forEachIndexed { index, candidate ->
+                                add("candidate ${index + 1} [${McpRouteSelector.kindOf(candidate).label}]:")
+                                addAll(serverApprovalLines(candidate))
+                            }
+                        }
+                    }
                 }
             }
             "remove" -> listOf("server: ${quoteForApproval(serverName)}")
