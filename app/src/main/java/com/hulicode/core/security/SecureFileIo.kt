@@ -145,7 +145,69 @@ object SecureFileIo {
             // dirfd 真拒绝（链接/不存在/非普通文件）不得再走 NIO 回退，
             // 否则 Android 上重新打开 TOCTOU 窗口。
             DirFdResult.Rejected -> null
-            DirFdResult.Unsupported -> openNoFollowNio(baseAbs, fileAbs)
+            // openat 是隐藏 API，部分机型反射拿不到（NoSuchMethod）；
+            // 不能就此判文件不可读（记忆管理全库「文件不可读」即此因）：
+            // 先用公开 Os.open 全路径 + O_NOFOLLOW 打开（末级链接原子拒绝，
+            // 父级组件打开前后复查无链接且 canonical 仍在根内），
+            // 平台连 Os.open 都没有（JVM 桩）才回退 NIO。
+            DirFdResult.Unsupported -> when (val osResult = openNoFollowOsPath(baseAbs, fileAbs)) {
+                is DirFdResult.Opened -> osResult.file
+                DirFdResult.Rejected -> null
+                DirFdResult.Unsupported -> openNoFollowNio(baseAbs, fileAbs)
+            }
+        }
+    }
+
+    /**
+     * 公开 `Os.open(path, O_RDONLY|O_NOFOLLOW)` 打开：末级符号链接由内核
+     * 原子拒绝（ELOOP）；父级组件在打开前后各查一次无链接、canonical
+     * 仍在 [base] 内，任一不符关闭 fd 拒绝。旧坏文件本身没坏，换打开
+     * 路径后即可正常读/编辑，无需删除重建。
+     */
+    private fun openNoFollowOsPath(base: File, file: File): DirFdResult {
+        if (hasSymlinkComponent(base, file)) return DirFdResult.Rejected
+        var fd: java.io.FileDescriptor? = null
+        try {
+            fd = android.system.Os.open(
+                file.absolutePath,
+                android.system.OsConstants.O_RDONLY or O_NOFOLLOW_LINUX,
+                0
+            )
+            val stat = android.system.Os.fstat(fd)
+            if (!android.system.OsConstants.S_ISREG(stat.st_mode) ||
+                hasSymlinkComponent(base, file)
+            ) {
+                android.system.Os.close(fd)
+                return DirFdResult.Rejected
+            }
+            val baseCanonical = runCatching { base.canonicalFile }.getOrNull()
+            val fileCanonical = runCatching { file.canonicalFile }.getOrNull()
+            if (baseCanonical == null || fileCanonical == null ||
+                !fileCanonical.path.startsWith(baseCanonical.path + File.separator)
+            ) {
+                android.system.Os.close(fd)
+                return DirFdResult.Rejected
+            }
+            val stream = FileInputStream(fd)
+            fd = null
+            return DirFdResult.Opened(
+                NoFollowFile(
+                    stream,
+                    stat.st_size,
+                    linkCount = stat.st_nlink,
+                    executable = stat.st_mode and 0b001001001 != 0
+                )
+            )
+        } catch (e: android.system.ErrnoException) {
+            runCatching { fd?.let { android.system.Os.close(it) } }
+            return if (e.errno == android.system.OsConstants.ENOSYS) {
+                DirFdResult.Unsupported
+            } else {
+                DirFdResult.Rejected
+            }
+        } catch (e: Exception) {
+            runCatching { fd?.let { android.system.Os.close(it) } }
+            return DirFdResult.Unsupported
         }
     }
 
@@ -190,9 +252,12 @@ object SecureFileIo {
             )
         } catch (e: android.system.ErrnoException) {
             runCatching { dirFd?.let { android.system.Os.close(it) } }
-            // ENOSYS：平台未实现 openat（部分测试环境），回退 NIO；
+            // ENOSYS/EINVAL：平台未实现 openat 或不认标志位，回退公开
+            // Os.open 路径（仍 O_NOFOLLOW，不打开 TOCTOU 窗口）；
             // 其余（ELOOP 链接/不存在/非目录）是真拒绝，不回退。
-            return if (e.errno == android.system.OsConstants.ENOSYS) {
+            return if (e.errno == android.system.OsConstants.ENOSYS ||
+                e.errno == android.system.OsConstants.EINVAL
+            ) {
                 DirFdResult.Unsupported
             } else {
                 DirFdResult.Rejected
@@ -232,13 +297,26 @@ object SecureFileIo {
     /** NIO 回退：NOFOLLOW 打开 + 打开后 canonical 复查（仍在根内且无链接组件）。 */
     private fun openNoFollowNio(base: File, file: File): NoFollowFile? {
         if (hasSymlinkComponent(base, file)) return null
-        val channel = runCatching {
+        // 部分 Android NIO 实现不支持 NOFOLLOW_LINKS（抛
+        // UnsupportedOperationException）：此时已查过无链接组件，
+        // 退普通 READ 打开，打开后 canonical/链接复查仍在下方执行，
+        // 不能把平台不支持误判成文件不可读。
+        val channel = try {
             java.nio.channels.FileChannel.open(
                 file.toPath(),
                 java.nio.file.StandardOpenOption.READ,
                 java.nio.file.LinkOption.NOFOLLOW_LINKS
             )
-        }.getOrNull() ?: return null
+        } catch (e: UnsupportedOperationException) {
+            runCatching {
+                java.nio.channels.FileChannel.open(
+                    file.toPath(),
+                    java.nio.file.StandardOpenOption.READ
+                )
+            }.getOrNull() ?: return null
+        } catch (e: Exception) {
+            return null
+        }
         val baseCanonical = runCatching { base.canonicalFile }.getOrNull()
         val fileCanonical = runCatching { file.canonicalFile }.getOrNull()
         if (baseCanonical == null || fileCanonical == null ||
