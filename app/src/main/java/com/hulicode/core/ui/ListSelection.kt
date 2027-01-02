@@ -32,7 +32,7 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -359,7 +359,7 @@ fun SelectionActionDangerButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    TextButton(
+    AppTextButton(
         onClick = onClick,
         enabled = enabled,
         contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp),
@@ -429,7 +429,7 @@ fun BatchDeleteConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm, enabled = !inProgress) {
+            AppTextButton(onClick = onConfirm, enabled = !inProgress) {
                 if (inProgress) {
                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 } else {
@@ -438,7 +438,7 @@ fun BatchDeleteConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !inProgress) {
+            AppTextButton(onClick = onDismiss, enabled = !inProgress) {
                 Text(stringResource(R.string.common_cancel))
             }
         }

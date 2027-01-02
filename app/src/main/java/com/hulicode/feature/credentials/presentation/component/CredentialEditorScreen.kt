@@ -14,15 +14,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -182,7 +182,7 @@ internal fun CredentialEditorSheet(
             )
 
             if (platform == GitPlatform.GITHUB || platform == GitPlatform.GITLAB || platform == GitPlatform.GITEE) {
-                OutlinedButton(
+                AppSecondaryButton(
                     onClick = {
                         onDismiss()
                         if (platform == GitPlatform.GITHUB) onStartGitHubLogin()
@@ -196,7 +196,7 @@ internal fun CredentialEditorSheet(
 
             if (platform.hasTokenCreatePage) {
                 val url = tokenPageUrl()
-                OutlinedButton(
+                AppSecondaryButton(
                     onClick = { url?.let { openUrl(context, it) } },
                     enabled = url != null,
                     modifier = Modifier.fillMaxWidth()
@@ -314,7 +314,7 @@ internal fun CredentialEditorSheet(
                 )
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = {
                             onGenerateSshKey { priv, pub ->
                                 sshPrivate = priv
@@ -325,7 +325,7 @@ internal fun CredentialEditorSheet(
                         },
                         modifier = Modifier.weight(1f)
                     ) { Text(stringResource(R.string.credential_ssh_generate)) }
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = { showImportKey = !showImportKey },
                         modifier = Modifier.weight(1f)
                     ) { Text(stringResource(R.string.credential_ssh_import)) }
@@ -375,7 +375,7 @@ internal fun CredentialEditorSheet(
                 }
             }
 
-            OutlinedButton(
+            AppSecondaryButton(
                 onClick = { onTest(currentCredential()) },
                 enabled = canSave && !testing,
                 modifier = Modifier.fillMaxWidth()
@@ -401,7 +401,7 @@ internal fun CredentialEditorSheet(
                 )
             }
 
-            Button(
+            AppPrimaryButton(
                 onClick = {
                     onSave(currentCredential(), verified || authType == GitCredentialAuthType.SSH)
                     onDismiss()

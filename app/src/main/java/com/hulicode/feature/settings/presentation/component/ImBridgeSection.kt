@@ -23,7 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -389,7 +389,7 @@ internal fun ImBridgeSection() {
             title = { Text(stringResource(R.string.im_bridge_confirm_delete_title)) },
             text = { Text(stringResource(R.string.im_bridge_confirm_delete_message, item.account.label)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     viewModel.removeAccount(item.account.id)
                     deleteAccount = null
                 }) {
@@ -397,7 +397,7 @@ internal fun ImBridgeSection() {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteAccount = null }) {
+                AppTextButton(onClick = { deleteAccount = null }) {
                     Text(stringResource(R.string.im_bridge_cancel))
                 }
             }
@@ -523,12 +523,12 @@ private fun QrConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            AppTextButton(onClick = onConfirm) {
                 Text(stringResource(R.string.im_bridge_qr_confirm_action))
             }
         },
         dismissButton = {
-            TextButton(onClick = onReject) {
+            AppTextButton(onClick = onReject) {
                 Text(stringResource(R.string.im_bridge_cancel))
             }
         }
@@ -914,12 +914,12 @@ private fun QqCredentialDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(appId, secret) }) {
+            AppTextButton(onClick = { onSave(appId, secret) }) {
                 Text(stringResource(R.string.im_bridge_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.im_bridge_cancel))
             }
         }
@@ -945,12 +945,12 @@ private fun RenameAccountDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSave(label) }) {
+            AppTextButton(onClick = { onSave(label) }) {
                 Text(stringResource(R.string.im_bridge_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.im_bridge_cancel))
             }
         }
@@ -1015,12 +1015,12 @@ private fun AllowListDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(allowAll, users, channelUsers) }) {
+            AppTextButton(onClick = { onSave(allowAll, users, channelUsers) }) {
                 Text(stringResource(R.string.im_bridge_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.im_bridge_cancel))
             }
         }
@@ -1072,13 +1072,13 @@ private fun SessionPickerDialog(
         },
         confirmButton = {
             if (account.sessionId.isNotBlank()) {
-                TextButton(onClick = onClear) {
+                AppTextButton(onClick = onClear) {
                     Text(stringResource(R.string.im_bridge_clear_fixed_session))
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.im_bridge_cancel))
             }
         }
@@ -1137,7 +1137,7 @@ private fun QrLoginDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            AppTextButton(onClick = {
                 if (flow.active) onCancel()
                 onDismiss()
             }) {
@@ -1194,8 +1194,8 @@ private fun WecomCredentialDialog(
                 OutlinedTextField(value = webhook, onValueChange = { webhook = it }, label = { Text(stringResource(R.string.im_bridge_wecom_webhook)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(corpId, secret, agentId, target, webhook) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(corpId, secret, agentId, target, webhook) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1215,8 +1215,8 @@ private fun TelegramTokenDialog(
                 OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(stringResource(R.string.im_bridge_telegram_credentials)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1236,8 +1236,8 @@ private fun DiscordTokenDialog(
                 OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(stringResource(R.string.im_bridge_discord_credentials)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(token) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1258,8 +1258,8 @@ private fun SlackTokensDialog(
             OutlinedTextField(value = bot, onValueChange = { bot = it }, label = { Text("Bot Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         },
-        confirmButton = { TextButton(onClick = { onSave(app, bot) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(app, bot) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1280,8 +1280,8 @@ private fun DingTalkDialog(
             OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("ClientSecret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         },
-        confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1302,8 +1302,8 @@ private fun WecomBotDialog(
             OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("Secret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         },
-        confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1328,8 +1328,8 @@ private fun MatrixDialog(
             OutlinedTextField(value = token, onValueChange = { token = it }, label = { Text(stringResource(R.string.im_bridge_matrix_token_optional)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         },
-        confirmButton = { TextButton(onClick = { onSave(hs, user, password, token) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(hs, user, password, token) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1350,8 +1350,8 @@ private fun FeishuDialog(
             OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("AppSecret") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         },
-        confirmButton = { TextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(id, secret) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }
 
@@ -1379,7 +1379,7 @@ private fun WhatsAppDialog(
                 OutlinedTextField(value = lang, onValueChange = { lang = it }, label = { Text(stringResource(R.string.im_bridge_whatsapp_template_language)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(version, phone, token, tpl, lang) }) { Text(stringResource(R.string.im_bridge_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
+        confirmButton = { AppTextButton(onClick = { onSave(version, phone, token, tpl, lang) }) { Text(stringResource(R.string.im_bridge_save)) } },
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.im_bridge_cancel)) } }
     )
 }

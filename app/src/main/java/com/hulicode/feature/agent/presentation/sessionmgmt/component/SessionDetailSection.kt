@@ -29,14 +29,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -234,7 +234,7 @@ internal fun SessionDetailSectionHost(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         pendingConfirmMove = null
                         if (viewModel.moveNeedsSwitchConfirmation(setOf(session.id), confirm.targetBucket)) {
                             pendingConfirmMove = PendingConfirmMove.SwitchWorkspace(setOf(session.id), confirm.targetBucket)
@@ -244,7 +244,7 @@ internal fun SessionDetailSectionHost(
                     }) { Text(stringResource(R.string.workspace_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingConfirmMove = null }) {
+                    AppTextButton(onClick = { pendingConfirmMove = null }) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -254,13 +254,13 @@ internal fun SessionDetailSectionHost(
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         pendingConfirmMove = null
                         executeMove(confirm.targetBucket, stopRunningFirst = true)
                     }) { Text(stringResource(R.string.workspace_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingConfirmMove = null }) {
+                    AppTextButton(onClick = { pendingConfirmMove = null }) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -270,14 +270,14 @@ internal fun SessionDetailSectionHost(
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         pendingConfirmMove = null
                         onStopAllAndCloseTerminal()
                         onOpenInChat(confirm.workspace, confirm.sessionId)
                     }) { Text(stringResource(R.string.workspace_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingConfirmMove = null }) {
+                    AppTextButton(onClick = { pendingConfirmMove = null }) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -291,7 +291,7 @@ internal fun SessionDetailSectionHost(
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showDeleteConfirm = false
                     showDeleteFinal = true
                 }) {
@@ -299,7 +299,7 @@ internal fun SessionDetailSectionHost(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
+                AppTextButton(onClick = { showDeleteConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -336,7 +336,7 @@ internal fun SessionDetailSectionHost(
                 )
             },
             confirmButton = {
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         viewModel.renameSession(session.id, renameText)
                         showRenameDialog = false
@@ -345,7 +345,7 @@ internal fun SessionDetailSectionHost(
                 ) { Text(stringResource(R.string.common_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
+                AppTextButton(onClick = { showRenameDialog = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

@@ -25,7 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -193,7 +193,7 @@ internal fun StatusListSection(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            TextButton(onClick = { events.onRequestAbortMerge() }, enabled = !busy) {
+                            AppTextButton(onClick = { events.onRequestAbortMerge() }, enabled = !busy) {
                                 Text(stringResource(R.string.git_action_abort_merge), color = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -424,7 +424,7 @@ private fun GroupHeaderWithAction(
             color = MaterialTheme.semanticColors.subtleText,
             modifier = Modifier.weight(1f)
         )
-        TextButton(
+        AppTextButton(
             onClick = onAction,
             enabled = actionEnabled,
             contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 4.dp)

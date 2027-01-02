@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -36,7 +36,7 @@ import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.Surface
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.hulicode.core.ui.AppTextField
@@ -154,13 +154,13 @@ internal fun BranchesTab(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingCheckout = null
                     onCheckout(ref, isRemote)
                 }) { Text(stringResource(R.string.common_switch)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingCheckout = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingCheckout = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -231,7 +231,7 @@ internal fun BranchesTab(
                     Text(stringResource(R.string.git_create_and_switch))
                     AppSwitch(checked = checkout, onCheckedChange = { checkout = it })
                 }
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         onCreateBranch(newName.trim(), startPoint, checkout)
                         showCreateDialog = false
@@ -257,13 +257,13 @@ internal fun BranchesTab(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDelete = null
                     if (isRemote) onDeleteRemoteBranch(name) else onDeleteBranch(name)
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -287,7 +287,7 @@ internal fun BranchesTab(
                 }
             },
             confirmButton = {
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         val trimmed = newName.trim()
                         if (trimmed.isNotBlank() && trimmed != oldName) {
@@ -299,7 +299,7 @@ internal fun BranchesTab(
                 ) { Text(stringResource(R.string.common_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRename = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingRename = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -341,9 +341,9 @@ internal fun BranchesTab(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = { showCreateTagDialog = false }) { Text(stringResource(R.string.common_cancel)) }
+                    AppTextButton(onClick = { showCreateTagDialog = false }) { Text(stringResource(R.string.common_cancel)) }
                     Spacer(Modifier.width(Spacing.sm))
-                    Button(
+                    AppPrimaryButton(
                         onClick = {
                             val trimmed = tagName.trim()
                             if (trimmed.isNotBlank()) {
@@ -364,13 +364,13 @@ internal fun BranchesTab(
             title = { Text(stringResource(R.string.git_delete_tag)) },
             text = { Text(stringResource(R.string.git_delete_tag_confirm, name)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDeleteTag = null
                     onDeleteTag(name)
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteTag = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDeleteTag = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -400,7 +400,7 @@ internal fun BranchesTab(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     val b = targetBranch
                     pendingMerge = null
                     onMergeBranch(b, mergeNoFf)
@@ -409,7 +409,7 @@ internal fun BranchesTab(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingMerge = null }) {
+                AppTextButton(onClick = { pendingMerge = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

@@ -17,13 +17,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -118,13 +118,13 @@ internal fun StatusOverlays(
             title = { Text(stringResource(R.string.git_action_abort_merge)) },
             text = { Text(stringResource(R.string.git_abort_merge_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.showAbortMergeConfirm = false
                     actions.onAbortMerge()
                 }) { Text(stringResource(R.string.git_action_abort_merge), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { state.showAbortMergeConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { state.showAbortMergeConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -135,13 +135,13 @@ internal fun StatusOverlays(
             title = { Text(stringResource(R.string.git_stash_drop)) },
             text = { Text(stringResource(R.string.git_stash_drop_confirm, index)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.pendingDropStash = null
                     actions.onStashDrop(index)
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { state.pendingDropStash = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { state.pendingDropStash = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -152,13 +152,13 @@ internal fun StatusOverlays(
             title = { Text(stringResource(R.string.git_stash_clear)) },
             text = { Text(stringResource(R.string.git_stash_clear_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.showClearStashConfirm = false
                     actions.onStashClear()
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { state.showClearStashConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { state.showClearStashConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -182,7 +182,7 @@ internal fun StatusOverlays(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.pendingRevert = null
                     actions.onRevert(target.path, target.staged)
                 }) {
@@ -194,7 +194,7 @@ internal fun StatusOverlays(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { state.pendingRevert = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { state.pendingRevert = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -211,13 +211,13 @@ internal fun StatusOverlays(
             },
             text = { Text(stringResource(R.string.git_delete_untracked_confirm, path)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.pendingDelete = null
                     actions.onDeleteUntracked(path)
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { state.pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { state.pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -228,7 +228,7 @@ internal fun StatusOverlays(
             title = { Text(stringResource(R.string.git_action_revert_all)) },
             text = { Text(stringResource(R.string.git_revert_all_confirm, unstagedCount)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.showRevertAllConfirm = false
                     actions.onRevertAll()
                 }) {
@@ -236,7 +236,7 @@ internal fun StatusOverlays(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { state.showRevertAllConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { state.showRevertAllConfirm = false }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -247,13 +247,13 @@ internal fun StatusOverlays(
             title = { Text(stringResource(R.string.git_action_unstage_all)) },
             text = { Text(stringResource(R.string.git_unstage_all_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     state.showUnstageAllConfirm = false
                     actions.onUnstageAll()
                 }) { Text(stringResource(R.string.git_action_unstage_all)) }
             },
             dismissButton = {
-                TextButton(onClick = { state.showUnstageAllConfirm = false }) {
+                AppTextButton(onClick = { state.showUnstageAllConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -303,7 +303,7 @@ private fun StashBottomSheet(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 if (stashes.isNotEmpty()) {
-                    TextButton(onClick = onClear, enabled = !busy) {
+                    AppTextButton(onClick = onClear, enabled = !busy) {
                         Text(
                             stringResource(R.string.git_stash_clear),
                             color = MaterialTheme.colorScheme.error,
@@ -347,7 +347,7 @@ private fun StashBottomSheet(
                             onCheckedChange = { includeUntracked = it }
                         )
                     }
-                    FilledTonalButton(
+                    AppSecondaryButton(
                         onClick = {
                             val msg = message.trim().ifBlank { null }
                             message = ""
@@ -448,14 +448,14 @@ private fun StashItemRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(
+                AppTextButton(
                     onClick = onPop,
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 2.dp)
                 ) {
                     Text(stringResource(R.string.git_stash_pop), style = MaterialTheme.typography.labelSmall)
                 }
-                TextButton(
+                AppTextButton(
                     onClick = onApply,
                     enabled = !busy,
                     contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 2.dp)

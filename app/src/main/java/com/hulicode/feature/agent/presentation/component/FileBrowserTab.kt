@@ -29,16 +29,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ContentCut
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
@@ -76,6 +74,7 @@ import com.hulicode.core.ui.ExpandableChevronIcon
 import com.hulicode.core.ui.LocalBottomBarClearance
 import com.hulicode.core.ui.containerOsLogo
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Scissors
 import compose.icons.feathericons.Clipboard
 import compose.icons.feathericons.Copy
 import compose.icons.feathericons.Edit2
@@ -433,13 +432,13 @@ internal fun FileBrowserTab(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onDeleteEntry(node.path)
                     pendingDelete = null
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -475,13 +474,13 @@ private fun FileNameInputDialog(
             )
         },
         confirmButton = {
-            Button(
+            AppPrimaryButton(
                 onClick = { onConfirm(name) },
                 enabled = isValidFileEntryName(name) && name.trim() != initialName
             ) { Text(confirmLabel) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }
@@ -498,7 +497,7 @@ private fun ClipboardIndicator(
         modifier = modifier.size(32.dp)
     ) {
         Icon(
-            imageVector = if (clipboard.isCut) Icons.Filled.ContentCut else FeatherIcons.Copy,
+            imageVector = if (clipboard.isCut) FeatherIcons.Scissors else FeatherIcons.Copy,
             contentDescription = stringResource(
                 if (clipboard.isCut) R.string.file_browser_clipboard_cut
                 else R.string.file_browser_clipboard_copy
@@ -600,7 +599,7 @@ private fun FileTreeActionSheet(
                     onClick = onCopy
                 )
                 SheetActionRow(
-                    icon = Icons.Filled.ContentCut,
+                    icon = FeatherIcons.Scissors,
                     label = stringResource(R.string.common_cut),
                     tint = MaterialTheme.colorScheme.onSurface,
                     onClick = onCut

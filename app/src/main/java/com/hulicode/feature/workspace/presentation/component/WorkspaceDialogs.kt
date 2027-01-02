@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,7 +84,7 @@ internal fun RenameWorkspaceDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 enabled = trimmed.isNotEmpty() && !duplicate && !saving,
                 onClick = {
                     saving = true
@@ -97,7 +97,7 @@ internal fun RenameWorkspaceDialog(
             ) { Text(stringResource(R.string.common_rename)) }
         },
         dismissButton = {
-            TextButton(enabled = !saving, onClick = onDismiss) {
+            AppTextButton(enabled = !saving, onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -132,7 +132,7 @@ internal fun WorkspaceDeleteConfirmDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = {
+            AppTextButton(onClick = {
                 if (isWorkspaceBusy(workspace)) {
                     busyName = displayName
                 } else {
@@ -142,7 +142,7 @@ internal fun WorkspaceDeleteConfirmDialog(
             }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 
@@ -152,7 +152,7 @@ internal fun WorkspaceDeleteConfirmDialog(
             title = { Text(stringResource(R.string.workspace_delete)) },
             text = { Text(stringResource(R.string.workspace_delete_busy, name)) },
             confirmButton = {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_confirm)) }
+                AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_confirm)) }
             }
         )
     }
@@ -209,7 +209,7 @@ internal fun CreateWorkspaceDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 enabled = trimmed.isNotEmpty() && !duplicate && !submitting,
                 onClick = {
                     submitting = true
@@ -222,7 +222,7 @@ internal fun CreateWorkspaceDialog(
             ) { Text(stringResource(R.string.common_create)) }
         },
         dismissButton = {
-            TextButton(enabled = !submitting, onClick = onDismiss) {
+            AppTextButton(enabled = !submitting, onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }

@@ -12,14 +12,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -155,7 +155,7 @@ internal fun GitUserIdentityCard(
         }
 
         if (state.credentials.isNotEmpty()) {
-            TextButton(onClick = { showCredentialPicker = true }) {
+            AppTextButton(onClick = { showCredentialPicker = true }) {
                 Text(stringResource(R.string.git_identity_fill_from_credential))
             }
         }
@@ -204,7 +204,7 @@ internal fun GitUserIdentityCard(
 
         Spacer(Modifier.height(Spacing.xs))
 
-        Button(
+        AppPrimaryButton(
             onClick = { onSave(name.trim(), email.trim(), scopeLocal, repoUrl.trim()) },
             modifier = Modifier
                 .fillMaxWidth()

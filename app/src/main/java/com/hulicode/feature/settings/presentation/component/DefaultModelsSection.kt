@@ -31,7 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -616,7 +616,7 @@ private fun ModelSelectionRow(
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     }
                 } else {
-                    TextButton(
+                    AppTextButton(
                         onClick = onTest,
                         contentPadding = PaddingValues(horizontal = Spacing.xs, vertical = 0.dp),
                         modifier = Modifier.width(56.dp).height(32.dp)

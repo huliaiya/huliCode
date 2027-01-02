@@ -15,14 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -261,7 +261,7 @@ private fun StoreChangelogContent(state: PluginRepoStatsUiState?, onRetry: () ->
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                TextButton(onClick = onRetry) {
+                AppTextButton(onClick = onRetry) {
                     Text(stringResource(R.string.plugins_store_retry))
                 }
             }
@@ -339,7 +339,7 @@ private fun StoreInstallBar(
                     )
                 }
             }
-            Button(
+            AppPrimaryButton(
                 onClick = if (installing) onCancel else onInstall,
                 enabled = when {
                     packageInstalling -> false

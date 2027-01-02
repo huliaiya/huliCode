@@ -23,16 +23,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -407,7 +407,7 @@ private fun AwaitingContent(
         }
 
         // 主操作：复制并前往授权
-        Button(
+        AppPrimaryButton(
             onClick = onAuthorizeAndOpen,
             modifier = Modifier
                 .fillMaxWidth()
@@ -428,7 +428,7 @@ private fun AwaitingContent(
         }
 
         // 次操作：仅复制设备码
-        OutlinedButton(
+        AppSecondaryButton(
             onClick = onCopyCode,
             modifier = Modifier
                 .fillMaxWidth()
@@ -589,7 +589,7 @@ private fun SuccessContent(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
                     ) {
-                        Button(
+                        AppPrimaryButton(
                             onClick = {
                                 runCatching {
                                     // 已安装但有短板时直达该安装的设置页改范围/接受权限
@@ -617,7 +617,7 @@ private fun SuccessContent(
                             )
                         }
 
-                        TextButton(
+                        AppTextButton(
                             onClick = onSuccessDismiss,
                             modifier = Modifier.weight(1f)
                         ) {
@@ -686,14 +686,14 @@ private fun FailedContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
-                Button(
+                AppPrimaryButton(
                     onClick = onRetry,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(Radius.mdLarge)
                 ) {
                     Text(stringResource(R.string.common_retry))
                 }
-                OutlinedButton(
+                AppSecondaryButton(
                     onClick = onCancel,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(Radius.mdLarge)

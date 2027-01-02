@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -141,7 +141,7 @@ internal fun OAuthQuickAuthSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OutlinedButton(
+                        AppSecondaryButton(
                             onClick = {
                                 scope.launch {
                                     clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("redirect-uri", GitOAuth.GITEE_REDIRECT_URI)))
@@ -151,7 +151,7 @@ internal fun OAuthQuickAuthSheet(
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.credential_oauth_copy_redirect)) }
                     }
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = { openUrl(context, GitOAuth.registerUrl(platformId)) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(stringResource(R.string.credential_oauth_register, platformName)) }
@@ -185,7 +185,7 @@ internal fun OAuthQuickAuthSheet(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    Button(
+                    AppPrimaryButton(
                         onClick = { onSaveConfig(platformId, clientId, clientSecret, proxyUrl) },
                         enabled = clientId.isNotBlank() &&
                             (platformId != "gitee" || clientSecret.isNotBlank() || state.hasSecret ||
@@ -193,7 +193,7 @@ internal fun OAuthQuickAuthSheet(
                                     GitOAuth.isValidProxyUrl(proxyUrl))),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(stringResource(R.string.credential_oauth_save_and_authorize)) }
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    AppSecondaryButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -210,7 +210,7 @@ internal fun OAuthQuickAuthSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    AppSecondaryButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -227,7 +227,7 @@ internal fun OAuthQuickAuthSheet(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Button(
+                    AppPrimaryButton(
                         onClick = {
                             scope.launch {
                                 clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("device-code", state.userCode)))
@@ -243,7 +243,7 @@ internal fun OAuthQuickAuthSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    AppSecondaryButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -282,16 +282,16 @@ internal fun OAuthQuickAuthSheet(
                             color = MaterialTheme.colorScheme.error
                         )
                     }
-                    Button(
+                    AppPrimaryButton(
                         onClick = { openAuthorizePage(context, state.authorizeUri) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(stringResource(R.string.credential_oauth_open_authorize, platformName)) }
-                    TextButton(
+                    AppTextButton(
                         onClick = { openAuthorizePage(context, state.authorizeUri, preferCustomTab = false) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(stringResource(R.string.credential_oauth_open_other_browser)) }
                     if (!showPaste) {
-                        TextButton(
+                        AppTextButton(
                             onClick = { showPaste = true },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.credential_oauth_paste_toggle)) }
@@ -308,13 +308,13 @@ internal fun OAuthQuickAuthSheet(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedButton(
+                        AppSecondaryButton(
                             onClick = { onSubmitGiteeCode(pasted) },
                             enabled = pasted.isNotBlank(),
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(stringResource(R.string.credential_oauth_submit_code)) }
                     }
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    AppSecondaryButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -340,10 +340,10 @@ internal fun OAuthQuickAuthSheet(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error
                     )
-                    Button(onClick = { onRetry(platformId) }, modifier = Modifier.fillMaxWidth()) {
+                    AppPrimaryButton(onClick = { onRetry(platformId) }, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_retry))
                     }
-                    OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+                    AppSecondaryButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }

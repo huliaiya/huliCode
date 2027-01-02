@@ -3,7 +3,7 @@ package com.hulicode
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -116,7 +116,7 @@ internal fun WorkspaceSwitchConfirmDialog(workspaceNavigation: WorkspaceNavigati
             title = { Text(stringResource(R.string.workspace_switch)) },
             text = { Text(stringResource(R.string.workspace_switch_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     workspaceNavigation.pendingWorkspaceNavigation = null
                     workspaceNavigation.applyWorkspaceNavigation(
                         nav,
@@ -126,7 +126,7 @@ internal fun WorkspaceSwitchConfirmDialog(workspaceNavigation: WorkspaceNavigati
                 }) { Text(stringResource(R.string.workspace_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     workspaceNavigation.pendingWorkspaceNavigation = null
                     workspaceNavigation.consumePendingOnApplied()
                 }) {

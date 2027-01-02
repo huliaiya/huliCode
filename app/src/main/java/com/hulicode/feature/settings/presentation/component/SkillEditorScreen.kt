@@ -15,13 +15,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -106,7 +106,7 @@ internal fun SkillEditorScreen(
                     }
                 },
                 actions = {
-                    TextButton(
+                    AppTextButton(
                         enabled = canSave && saveState !is SkillSaveState.Saving,
                         onClick = {
                             onSave(
@@ -182,13 +182,13 @@ internal fun SkillEditorScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         // 作用域决定技能目录落在哪儿，改已有技能的作用域等于搬目录，这里只允许新建时选。
-                        FilterChip(
+                        AppChip(
                             selected = !scopeIsGlobal,
                             enabled = initial == null,
                             onClick = { scopeIsGlobal = false },
                             label = { Text(stringResource(R.string.skills_scope_project)) }
                         )
-                        FilterChip(
+                        AppChip(
                             selected = scopeIsGlobal,
                             enabled = initial == null,
                             onClick = { scopeIsGlobal = true },

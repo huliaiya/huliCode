@@ -25,7 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
+import com.hulicode.core.ui.AppSlider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -337,7 +337,7 @@ internal fun AppearanceSettingsSection(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    Slider(
+                    AppSlider(
                         value = backgroundSliderPercent,
                         onValueChange = { opacityPercent ->
                             backgroundSliderPercent = opacityPercent
@@ -576,7 +576,7 @@ private fun PersonalizationSlider(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        Slider(
+        AppSlider(
             value = local.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = {
                 local = it

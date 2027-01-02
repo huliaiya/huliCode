@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -71,7 +71,7 @@ internal fun CallRecordFilterBar(
             modifier = Modifier.weight(1f)
         )
         if (selectedKind != null || selectedStatus != null) {
-            FilterChip(
+            AppChip(
                 selected = false,
                 onClick = onClearFilters,
                 label = { Text(stringResource(R.string.settings_token_stats_filter_clear), fontSize = 12.sp) },
@@ -92,7 +92,7 @@ private fun CallFilterMenu(
     var expanded by remember { mutableStateOf(false) }
     val selectedLabel = options.firstOrNull { it.first == selected }?.second ?: options.first().second
     Box(modifier) {
-        FilterChip(
+        AppChip(
             selected = selected != null,
             onClick = { expanded = true },
             label = {
@@ -161,7 +161,7 @@ internal fun TokenStatsFilterBar(
     ) {
         // 供应商筛选下拉
         Box(modifier = Modifier.weight(1f)) {
-            FilterChip(
+            AppChip(
                 selected = selectedProviderId != null,
                 onClick = { providerMenuExpanded = true },
                 label = {
@@ -231,7 +231,7 @@ internal fun TokenStatsFilterBar(
 
         // 模型筛选下拉
         Box(modifier = Modifier.weight(1f)) {
-            FilterChip(
+            AppChip(
                 selected = selectedModel != null,
                 onClick = { modelMenuExpanded = true },
                 label = {
@@ -301,7 +301,7 @@ internal fun TokenStatsFilterBar(
 
         // 清除筛选按钮
         if (hasFilter) {
-            FilterChip(
+            AppChip(
                 selected = true,
                 onClick = onClearFilters,
                 label = { Text(stringResource(R.string.settings_token_stats_filter_clear), fontSize = 13.sp) },

@@ -18,7 +18,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -336,7 +336,7 @@ internal fun LspProblemsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_close))
             }
         }
@@ -365,7 +365,7 @@ internal fun LspHoverDialog(text: String, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
         }
     )
 }
@@ -420,7 +420,7 @@ internal fun LspDefinitionDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_close)) }
         }
     )
 }
@@ -472,7 +472,7 @@ internal fun LspInstallDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = {
                     onDismiss()
                     onConfirm()
@@ -480,7 +480,7 @@ internal fun LspInstallDialog(
             ) { Text(stringResource(R.string.editor_lsp_install_confirm)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.editor_lsp_server_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.editor_lsp_server_cancel)) }
         }
     )
 }
@@ -555,7 +555,7 @@ internal fun LspServerChooserDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.editor_lsp_server_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.editor_lsp_server_cancel)) }
         }
     )
 }

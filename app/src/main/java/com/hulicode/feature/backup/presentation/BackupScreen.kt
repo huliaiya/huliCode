@@ -27,18 +27,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -461,14 +461,14 @@ internal fun BackupScreen(
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Text(stringResource(R.string.backup_net_delete_target_confirm, target.name)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     viewModel.deleteTarget(target.id)
                     targetToDelete = null
                 }) {
                     Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = { targetToDelete = null }) { Text(stringResource(R.string.common_cancel)) } }
+            dismissButton = { AppTextButton(onClick = { targetToDelete = null }) { Text(stringResource(R.string.common_cancel)) } }
         )
     }
 
@@ -1200,7 +1200,7 @@ private fun BackupTargetCard(
                     .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
+                AppSecondaryButton(
                     onClick = onUpload,
                     enabled = !working,
                     modifier = Modifier.weight(1f).height(32.dp),
@@ -1212,7 +1212,7 @@ private fun BackupTargetCard(
                         maxLines = 1
                     )
                 }
-                OutlinedButton(
+                AppSecondaryButton(
                     onClick = onRestore,
                     enabled = !working,
                     modifier = Modifier.weight(1f).height(32.dp),
@@ -1373,7 +1373,7 @@ private fun RestorePreviewDialog(
                 RestoreCategory.entries.forEach { category ->
                     if (category !in preview.availableCategories) return@forEach
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
+                        AppCheckbox(
                             checked = category in selected,
                             onCheckedChange = { onToggleCategory(category, it) }
                         )
@@ -1449,7 +1449,7 @@ private fun RestorePreviewDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = {
                     if (needsExtraConfirm && !highRiskConfirmed) {
                         highRiskConfirmed = true
@@ -1470,7 +1470,7 @@ private fun RestorePreviewDialog(
                 )
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }
 
@@ -1521,7 +1521,7 @@ private fun WorkspaceRestoreDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Checkbox(
+                    AppCheckbox(
                         checked = allChecked,
                         onCheckedChange = { v -> checked = workspaces.associate { it.name to v } }
                     )
@@ -1536,7 +1536,7 @@ private fun WorkspaceRestoreDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Checkbox(
+                        AppCheckbox(
                             checked = checked[ws.name] ?: false,
                             onCheckedChange = { v -> checked = checked + (ws.name to v) }
                         )
@@ -1558,14 +1558,14 @@ private fun WorkspaceRestoreDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = { onConfirm(checked.filterValues { it }.keys) },
                 enabled = anyChecked
             ) {
                 Text(stringResource(R.string.backup_restore_workspaces_confirm))
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }
 
@@ -1625,9 +1625,9 @@ private fun SessionImportConfirmDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(stringResource(R.string.backup_session_import_confirm)) }
+            AppTextButton(onClick = onConfirm) { Text(stringResource(R.string.backup_session_import_confirm)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }
 
@@ -1709,12 +1709,12 @@ private fun PasswordDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = onConfirm,
                 enabled = confirmEnabled && (!requireConfirmation || password == confirmPassword)
             ) { Text(confirmText) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }
 
@@ -1808,13 +1808,13 @@ private fun ResultDialog(
         text = { Text(message) },
         confirmButton = {
             if (actionText != null && onAction != null) {
-                TextButton(onClick = onAction) { Text(actionText) }
+                AppTextButton(onClick = onAction) { Text(actionText) }
             } else {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) }
+                AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) }
             }
         },
         dismissButton = if (actionText != null) {
-            { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+            { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
         } else null
     )
 }

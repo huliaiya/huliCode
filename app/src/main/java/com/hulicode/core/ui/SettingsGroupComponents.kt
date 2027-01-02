@@ -243,8 +243,19 @@ internal fun SettingsRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            val tint = MaterialTheme.colorScheme.onSurfaceVariant
-            val iconModifier = Modifier.size(16.dp)
+            val miui = com.hulicode.core.theme.LocalMiuiGlobal.current
+            val tint = if (miui) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+            val iconModifier = Modifier.size(if (miui) 17.dp else 16.dp)
+            if (miui) {
+                val palette = listOf(Color(0xFF3482FF), Color(0xFF34C759), Color(0xFFFF9500),
+                    Color(0xFFAF52DE), Color(0xFFFF3B30), Color(0xFF5AC8FA), Color(0xFFFFCC00))
+                MiuiSettingsIconTile(palette[(title.hashCode() and Int.MAX_VALUE) % palette.size]) {
+                    if (iconKey != null) ThemeIcon(key = iconKey, imageVector = icon,
+                        contentDescription = null, tint = tint, modifier = iconModifier)
+                    else Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = iconModifier)
+                }
+                Spacer(Modifier.width(Spacing.md))
+            } else {
             if (iconKey != null) {
                 ThemeIcon(
                     key = iconKey,
@@ -262,6 +273,7 @@ internal fun SettingsRow(
                 )
             }
             Spacer(Modifier.width(Spacing.md))
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

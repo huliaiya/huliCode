@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.hulicode.R
 import com.hulicode.core.theme.Radius
 import com.hulicode.core.theme.semanticColors
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.IconButton
@@ -273,7 +273,7 @@ internal fun RenderActionSubmit(
 ) {
     val formState = LocalCardFormState.current
     val onSubmit = LocalCardOnSubmit.current
-    Button(
+    AppPrimaryButton(
         onClick = {
             onSubmit?.invoke(element.id, element.commandTemplate, formState?.toMap() ?: emptyMap())
         },

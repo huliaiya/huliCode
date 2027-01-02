@@ -11,7 +11,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -149,7 +149,7 @@ internal fun ShortcutGroupNameDialog(
             )
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = { onConfirm(name.trim()) },
                 enabled = name.isNotBlank()
             ) {
@@ -157,7 +157,7 @@ internal fun ShortcutGroupNameDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -186,7 +186,7 @@ internal fun ShortcutGroupDeleteDialog(
         },
         confirmButton = {
             if (canDelete) {
-                TextButton(onClick = onConfirm) {
+                AppTextButton(onClick = onConfirm) {
                     Text(
                         text = stringResource(R.string.editor_shortcut_group_delete),
                         color = MaterialTheme.colorScheme.error
@@ -195,7 +195,7 @@ internal fun ShortcutGroupDeleteDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -213,7 +213,7 @@ internal fun ShortcutResetDialog(
         title = { Text(stringResource(R.string.editor_shortcut_reset)) },
         text = { Text(stringResource(R.string.editor_shortcut_reset_message)) },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            AppTextButton(onClick = onConfirm) {
                 Text(
                     text = stringResource(R.string.editor_shortcut_reset),
                     color = MaterialTheme.colorScheme.error
@@ -221,7 +221,7 @@ internal fun ShortcutResetDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }

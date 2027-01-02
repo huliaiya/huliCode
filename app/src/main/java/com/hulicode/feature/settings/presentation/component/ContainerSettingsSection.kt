@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -150,12 +150,12 @@ internal fun ContainerSection(
             title = { Text(stringResource(R.string.container_delete_config)) },
             text = { Text(stringResource(R.string.container_delete_confirm, deleting.name, deleteHint(context, deleting))) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onDeleteProfile(deleting)
                     deletingProfile = null
                 }) { Text(stringResource(R.string.common_delete)) }
             },
-            dismissButton = { TextButton(onClick = { deletingProfile = null }) { Text(stringResource(R.string.common_cancel)) } }
+            dismissButton = { AppTextButton(onClick = { deletingProfile = null }) { Text(stringResource(R.string.common_cancel)) } }
         )
     }
 
@@ -165,12 +165,12 @@ internal fun ContainerSection(
             title = { Text(stringResource(R.string.container_switch_image)) },
             text = { Text(stringResource(R.string.container_switch_confirm, target.name)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onSelect(target.id)
                     pendingSwitch = null
                 }) { Text(stringResource(R.string.common_switch)) }
             },
-            dismissButton = { TextButton(onClick = { pendingSwitch = null }) { Text(stringResource(R.string.common_cancel)) } }
+            dismissButton = { AppTextButton(onClick = { pendingSwitch = null }) { Text(stringResource(R.string.common_cancel)) } }
         )
     }
 
@@ -180,12 +180,12 @@ internal fun ContainerSection(
             title = { Text(stringResource(R.string.container_switch_backend_title)) },
             text = { Text(stringResource(R.string.container_switch_confirm, target.displayName)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onSelectPluginBackend(target.id)
                     pendingPluginSwitch = null
                 }) { Text(stringResource(R.string.common_switch)) }
             },
-            dismissButton = { TextButton(onClick = { pendingPluginSwitch = null }) { Text(stringResource(R.string.common_cancel)) } }
+            dismissButton = { AppTextButton(onClick = { pendingPluginSwitch = null }) { Text(stringResource(R.string.common_cancel)) } }
         )
     }
 
@@ -195,13 +195,13 @@ internal fun ContainerSection(
             title = { Text(stringResource(R.string.container_reset_title)) },
             text = { Text(stringResource(R.string.container_reset_confirm, target.name)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onResetProfile(target)
                     pendingReset = null
                     if (editingProfile?.id == target.id) editingProfile = null
                 }) { Text(stringResource(R.string.container_reset)) }
             },
-            dismissButton = { TextButton(onClick = { pendingReset = null }) { Text(stringResource(R.string.common_cancel)) } }
+            dismissButton = { AppTextButton(onClick = { pendingReset = null }) { Text(stringResource(R.string.common_cancel)) } }
         )
     }
 

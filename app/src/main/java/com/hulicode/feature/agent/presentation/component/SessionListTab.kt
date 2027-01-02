@@ -1,5 +1,7 @@
 package com.hulicode.feature.agent.presentation.component
 
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Bookmark
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,8 +21,6 @@ import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -422,7 +422,7 @@ private fun SwipeSessionRow(
         secondaryLabel = stringResource(
             if (pinned) R.string.chat_unpin_session else R.string.chat_pin_session
         ),
-        secondaryIcon = Icons.Outlined.PushPin
+        secondaryIcon = FeatherIcons.Bookmark
     ) {
         content()
     }

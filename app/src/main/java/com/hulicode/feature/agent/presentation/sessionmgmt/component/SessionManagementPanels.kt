@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +40,7 @@ import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.feature.agent.presentation.sessionmgmt.WorkspaceBucket
 import com.hulicode.feature.agent.presentation.sessionmgmt.WorkspaceBucketSource
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Bookmark
 import compose.icons.feathericons.ArrowRight
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.Download
@@ -176,7 +175,7 @@ internal fun ManagedSessionActionSheet(
                 )
             }
             ManagedSheetActionRow(
-                icon = Icons.Outlined.PushPin,
+                icon = FeatherIcons.Bookmark,
                 label = stringResource(if (session.isPinned) R.string.chat_unpin_session else R.string.chat_pin_session),
                 tint = MaterialTheme.colorScheme.onSurface,
                 onClick = onTogglePin

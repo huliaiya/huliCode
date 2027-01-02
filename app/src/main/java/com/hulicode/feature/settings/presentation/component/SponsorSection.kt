@@ -27,7 +27,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -189,7 +189,7 @@ internal fun SponsorSection(
                                 .fillMaxWidth()
                                 .padding(vertical = Spacing.xl),
                             actions = {
-                                TextButton(onClick = onRetry) {
+                                AppTextButton(onClick = onRetry) {
                                     Text(stringResource(R.string.common_retry))
                                 }
                             }
@@ -340,13 +340,13 @@ private fun SponsorQrDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_close))
             }
         },
         dismissButton = method.url?.takeIf { it.isNotBlank() }?.let { url ->
             {
-                TextButton(onClick = { onOpenUrl(url) }) {
+                AppTextButton(onClick = { onOpenUrl(url) }) {
                     Text(stringResource(R.string.sponsor_open_link))
                 }
             }

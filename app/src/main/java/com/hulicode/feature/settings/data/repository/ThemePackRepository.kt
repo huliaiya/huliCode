@@ -246,7 +246,7 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
             customTertiary = prefs[CUSTOM_TERTIARY_KEY] ?: "#16A34A",
             customBackground = prefs[CUSTOM_BACKGROUND_KEY] ?: "#F4F5F7",
             liquidGlassGlobal = prefs[LIQUID_GLASS_GLOBAL_KEY] == true,
-            miuiGlobal = prefs[MIUI_GLOBAL_KEY] == true,
+            miuiGlobal = prefs[MIUI_GLOBAL_KEY] ?: isXiaomiFamilyDevice(), // 小米系首启默认开 MIUI，用户关过后存 false 不再覆盖
             navBarStyle = prefs[NAV_BAR_STYLE_KEY] ?: "DEFAULT",
             popupMenuMaterial = prefs[POPUP_MENU_MATERIAL_KEY] ?: "GLASS",
             fontMode = prefs[FONT_MODE_KEY] ?: "SYSTEM",
@@ -674,4 +674,11 @@ class ThemePackRepository @Inject constructor(@param:ApplicationContext private 
         while (maxOf(width, height) / size > edge * 2) size *= 2
         return size
     }
+}
+
+/** 小米系判定（首启默认开全局 MIUI 用）。 */
+internal fun isXiaomiFamilyDevice(): Boolean {
+    val m = android.os.Build.MANUFACTURER.orEmpty().lowercase()
+    val b = android.os.Build.BRAND.orEmpty().lowercase()
+    return m.contains("xiaomi") || b in setOf("xiaomi", "redmi", "poco")
 }

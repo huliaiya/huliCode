@@ -24,7 +24,7 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -146,7 +146,7 @@ internal fun PermissionsSection(
                     title = stringResource(R.string.perm_project_rules_untrusted_title),
                     subtitle = stringResource(R.string.perm_project_rules_untrusted_desc),
                     trailing = {
-                        TextButton(onClick = onTrustProjectRules) {
+                        AppTextButton(onClick = onTrustProjectRules) {
                             Text(stringResource(R.string.perm_project_rules_trust_action))
                         }
                     }
@@ -420,7 +420,7 @@ private fun SafetyConfirmDialog(
         title = { Text(stringResource(R.string.perm_safety_confirm_title)) },
         text = { Text(stringResource(R.string.perm_safety_confirm_message)) },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = onConfirm,
                 enabled = secondsLeft == 0
             ) {
@@ -434,7 +434,7 @@ private fun SafetyConfirmDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }

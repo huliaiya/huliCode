@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.hulicode.core.ui.AppAlertDialog
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -257,13 +257,13 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     title = { Text(stringResource(R.string.appearance_pack_reset_title)) },
                     text = { Text(stringResource(R.string.appearance_pack_reset_confirm)) },
                     confirmButton = {
-                        TextButton(onClick = {
+                        AppTextButton(onClick = {
                             showResetAppearance = false
                             updateAppearance(R.string.appearance_pack_reset_failed) { viewModel.resetAppearanceSources() }
                         }) { Text(stringResource(R.string.common_reset)) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { showResetAppearance = false }) { Text(stringResource(R.string.common_cancel)) }
+                        AppTextButton(onClick = { showResetAppearance = false }) { Text(stringResource(R.string.common_cancel)) }
                     }
                 )
             }
@@ -274,13 +274,13 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     title = { Text(stringResource(R.string.settings_token_stats_reset_title)) },
                     text = { Text(stringResource(R.string.settings_token_stats_reset_confirm)) },
                     confirmButton = {
-                        TextButton(onClick = {
+                        AppTextButton(onClick = {
                             viewModel.resetTokenStats()
                             showResetTokenStats = false
                         }) { Text(stringResource(R.string.settings_token_stats_reset)) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { showResetTokenStats = false }) { Text(stringResource(R.string.common_cancel)) }
+                        AppTextButton(onClick = { showResetTokenStats = false }) { Text(stringResource(R.string.common_cancel)) }
                     }
                 )
             }
@@ -302,7 +302,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     title = { Text(stringResource(R.string.log_path_info)) },
                     text = { Text(stringResource(R.string.log_path_info_body, context.packageName)) },
                     confirmButton = {
-                        TextButton(onClick = { showLogPathDialog = false }) {
+                        AppTextButton(onClick = { showLogPathDialog = false }) {
                             Text(stringResource(R.string.common_got_it))
                         }
                     }
@@ -327,7 +327,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                         )
                     },
                     confirmButton = {
-                        TextButton(onClick = {
+                        AppTextButton(onClick = {
                             logViewer.clearLogs(currentSourceOnly = currentOnly)
                             clearLogsConfirmCurrentOnly = null
                             Toast.makeText(context, R.string.log_cleared, Toast.LENGTH_SHORT).show()
@@ -339,7 +339,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { clearLogsConfirmCurrentOnly = null }) {
+                        AppTextButton(onClick = { clearLogsConfirmCurrentOnly = null }) {
                             Text(stringResource(R.string.common_cancel))
                         }
                     }
@@ -358,7 +358,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     title = { Text(stringResource(R.string.skills_delete_confirm_title)) },
                     text = { Text(stringResource(R.string.skills_delete_confirm_message, target.name)) },
                     confirmButton = {
-                        TextButton(
+                        AppTextButton(
                             enabled = !deleting,
                             onClick = {
                                 deleteStarted = true
@@ -373,7 +373,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                         }
                     },
                     dismissButton = {
-                        TextButton(enabled = !deleting, onClick = { skillToDelete = null }) {
+                        AppTextButton(enabled = !deleting, onClick = { skillToDelete = null }) {
                             Text(stringResource(R.string.common_cancel))
                         }
                     }
@@ -393,7 +393,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                             Text(stringResource(R.string.plugins_uninstall_confirm_message, pluginController.displayName(plugin, pluginLanguageTag)))
                         },
                         confirmButton = {
-                            TextButton(
+                            AppTextButton(
                                 onClick = {
                                     showPluginUninstallConfirm = false
                                     pluginController.uninstall(plugin.id)
@@ -401,7 +401,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                             ) { Text(stringResource(R.string.common_delete)) }
                         },
                         dismissButton = {
-                            TextButton(onClick = { showPluginUninstallConfirm = false }) {
+                            AppTextButton(onClick = { showPluginUninstallConfirm = false }) {
                                 Text(stringResource(R.string.common_cancel))
                             }
                         }
@@ -424,7 +424,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                     title = { Text(stringResource(R.string.subagents_delete_confirm_title)) },
                     text = { Text(stringResource(R.string.subagents_delete_confirm_message, target.name)) },
                     confirmButton = {
-                        TextButton(
+                        AppTextButton(
                             enabled = !deleting,
                             onClick = {
                                 deleteStarted = true
@@ -439,7 +439,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                         }
                     },
                     dismissButton = {
-                        TextButton(enabled = !deleting, onClick = { subAgentToDelete = null }) {
+                        AppTextButton(enabled = !deleting, onClick = { subAgentToDelete = null }) {
                             Text(stringResource(R.string.common_cancel))
                         }
                     }
@@ -497,7 +497,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                                     )
                                 }
                             }
-                            Button(
+                            AppPrimaryButton(
                                 onClick = dismiss,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -563,7 +563,7 @@ internal fun SettingsRootDialogs(state: SettingsDialogsState, ui: SettingsUiStat
                                     )
                                 }
                             }
-                            Button(
+                            AppPrimaryButton(
                                 onClick = dismiss,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -630,7 +630,7 @@ private fun SkillImportResultDialog(state: SkillImportState, onDismiss: () -> Un
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) }
+                    AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_got_it)) }
                 }
             )
         }

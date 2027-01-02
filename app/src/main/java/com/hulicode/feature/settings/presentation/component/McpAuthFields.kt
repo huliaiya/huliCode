@@ -15,14 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.FilledTonalButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -353,7 +353,7 @@ internal fun McpAuthFields(
                                     }
                                 }
 
-                                FilledTonalButton(
+                                AppSecondaryButton(
                                     onClick = { onCancel(serverName) },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -384,7 +384,7 @@ internal fun McpAuthFields(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
+                                AppPrimaryButton(
                                     onClick = { onAuthorize(serverName) },
                                     modifier = Modifier
                                         .weight(1f)
@@ -409,7 +409,7 @@ internal fun McpAuthFields(
                                     )
                                 }
 
-                                FilledTonalButton(
+                                AppSecondaryButton(
                                     onClick = { onLogout(serverName) },
                                     modifier = Modifier.height(42.dp),
                                     shape = RoundedCornerShape(Radius.mdLarge),

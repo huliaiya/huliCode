@@ -10,12 +10,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -141,7 +141,7 @@ fun GenericCredentialDialog(
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     GenericCredentialType.entries.forEach { candidate ->
-                        FilterChip(
+                        AppChip(
                             selected = type == candidate,
                             onClick = { type = candidate },
                             label = { Text(genericCredentialTypeLabel(candidate)) }
@@ -162,7 +162,7 @@ fun GenericCredentialDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 enabled = canSave,
                 onClick = {
                     onConfirm(
@@ -181,7 +181,7 @@ fun GenericCredentialDialog(
             ) { Text(stringResource(R.string.common_save)) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }

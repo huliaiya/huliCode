@@ -32,7 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -491,12 +491,12 @@ internal fun FilesScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { agentViewModel.fileBrowse.pasteBrowseEntryOverwrite() }) {
+                AppTextButton(onClick = { agentViewModel.fileBrowse.pasteBrowseEntryOverwrite() }) {
                     Text(stringResource(R.string.common_overwrite))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { agentViewModel.fileBrowse.clearPasteConflict() }) {
+                AppTextButton(onClick = { agentViewModel.fileBrowse.clearPasteConflict() }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

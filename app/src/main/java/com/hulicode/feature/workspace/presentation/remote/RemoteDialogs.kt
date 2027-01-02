@@ -26,7 +26,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,12 +38,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.SegmentedTabs
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.feature.workspace.domain.UriPathResolver
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.feature.execution.domain.RemoteSshConnection
 import androidx.compose.runtime.Composable
@@ -166,7 +166,7 @@ private fun SheetSaveButton(
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Button(
+        AppPrimaryButton(
             enabled = enabled,
             onClick = onClick,
             modifier = Modifier
@@ -348,7 +348,7 @@ fun AddRemoteConnectionDialog(
                         if (initialConnection != null && ftpPlaintextConfirmed) {
                             // 已保存的明文确认撤销入口：撤销后该账号
                             // 再次明文连接需重新确认（口令不再裸奔）。
-                            OutlinedButton(
+                            AppSecondaryButton(
                                 onClick = onRevokeFtpPlaintext,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -494,7 +494,7 @@ fun AddRemoteConnectionDialog(
                         )
                     }
 
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = {
                             isTesting = true
                             onTestConnection(host, port, username, currentAuth, protocol) { success, msg ->
@@ -573,12 +573,12 @@ fun AddRemoteConnectionDialog(
                         )
                     },
                     confirmButton = {
-                        TextButton(onClick = onConfirmFtpPlaintext) {
+                        AppTextButton(onClick = onConfirmFtpPlaintext) {
                             Text(stringResource(R.string.remote_ftp_plaintext_confirm))
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = {
+                        AppTextButton(onClick = {
                             onRejectFtpPlaintext()
                             isTesting = false
                         }) {
@@ -825,7 +825,7 @@ fun RemoteDirectoryBrowserDialog(
                     LazyColumn {
                         if (currentPath != "/") {
                             item {
-                                TextButton(onClick = {
+                                AppTextButton(onClick = {
                                     val parent = currentPath.trimEnd('/').substringBeforeLast('/')
                                     currentPath = if (parent.isEmpty()) "/" else "$parent/"
                                 }) {
@@ -836,7 +836,7 @@ fun RemoteDirectoryBrowserDialog(
                             }
                         }
                         items(directories) { dir ->
-                            TextButton(onClick = {
+                            AppTextButton(onClick = {
                                 currentPath = if (currentPath == "/") "/$dir/" else "$currentPath$dir/"
                             }) {
                                 Icon(FeatherIcons.Folder, contentDescription = null)
@@ -849,12 +849,12 @@ fun RemoteDirectoryBrowserDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onPathSelected(currentPath) }) {
+            AppPrimaryButton(onClick = { onPathSelected(currentPath) }) {
                 Text(stringResource(R.string.remote_confirm_select))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -890,12 +890,12 @@ internal fun SshHostKeyConfirmDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            AppTextButton(onClick = onConfirm) {
                 Text(stringResource(R.string.ssh_host_key_trust))
             }
         },
         dismissButton = {
-            TextButton(onClick = onReject) {
+            AppTextButton(onClick = onReject) {
                 Text(stringResource(R.string.ssh_host_key_reject))
             }
         }

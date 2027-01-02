@@ -20,13 +20,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -270,7 +270,7 @@ fun BackupTargetSheet(
                         }
                     }
 
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = {
                             isTesting = true
                             onTest(currentTarget()) { _, msg ->
@@ -298,7 +298,7 @@ fun BackupTargetSheet(
                     .padding(top = 12.dp, bottom = 24.dp)
                     .navigationBarsPadding()
             ) {
-                Button(
+                AppPrimaryButton(
                     enabled = valid,
                     onClick = { onSave(currentTarget()) },
                     modifier = Modifier.fillMaxWidth().height(44.dp),

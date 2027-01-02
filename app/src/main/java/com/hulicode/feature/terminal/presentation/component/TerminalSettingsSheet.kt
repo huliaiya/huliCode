@@ -3,6 +3,9 @@ package com.hulicode.feature.terminal.presentation.component
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Upload
+import compose.icons.feathericons.X
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,21 +24,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import com.hulicode.core.ui.AppSwitch
 import com.hulicode.core.ui.globalCardSurface
-import androidx.compose.material3.Slider
+import com.hulicode.core.ui.AppSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -157,10 +157,10 @@ fun TerminalSettingsSheet(
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 settings.packThemeName?.let { name ->
-                    FilterChip(selected = true, onClick = {}, enabled = false, label = { Text(name) }, colors = terminalChipColors())
+                    AppChip(selected = true, onClick = {}, enabled = false, label = { Text(name) }, colors = terminalChipColors())
                 }
                 TerminalThemePreset.ALL_PRESETS.forEach { preset ->
-                    FilterChip(
+                    AppChip(
                         selected = preset.id == settings.themeId,
                         onClick = { onSelectTheme(preset.id) },
                         label = { Text(stringResource(preset.nameRes)) },
@@ -190,7 +190,7 @@ fun TerminalSettingsSheet(
                     fontFamily = FontFamily.Monospace
                 )
             }
-            Slider(
+            AppSlider(
                 value = sliderFontSize,
                 onValueChange = { sliderFontSize = it },
                 onValueChangeFinished = { onChangeFontSize(sliderFontSize.roundToInt()) },
@@ -226,7 +226,7 @@ fun TerminalSettingsSheet(
                     1 to stringResource(R.string.terminal_cursor_underline),
                     2 to stringResource(R.string.terminal_cursor_bar)
                 ).forEach { (style, label) ->
-                    FilterChip(
+                    AppChip(
                         selected = settings.cursorStyle == style,
                         onClick = { onChangeCursorStyle(style) },
                         label = { Text(label) },
@@ -306,9 +306,9 @@ private fun TerminalFontSection(
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface
         )
-        TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
+        AppTextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
             Icon(
-                imageVector = Icons.Outlined.FileUpload,
+                imageVector = FeatherIcons.Upload,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )
@@ -322,26 +322,26 @@ private fun TerminalFontSection(
         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
-        FilterChip(
+        AppChip(
             selected = currentPath.isBlank(),
             onClick = { onChangeFontPath("") },
             label = { Text(stringResource(R.string.terminal_font_default)) },
             colors = terminalChipColors()
         )
-        FilterChip(
+        AppChip(
             selected = currentPath == TerminalFontManager.BUILTIN_PATH,
             onClick = { onChangeFontPath(TerminalFontManager.BUILTIN_PATH) },
             label = { Text(stringResource(R.string.terminal_font_builtin)) },
             colors = terminalChipColors()
         )
         fonts.forEach { font ->
-            FilterChip(
+            AppChip(
                 selected = font.path == currentPath,
                 onClick = { onChangeFontPath(font.path) },
                 label = { Text(font.displayName) },
                 trailingIcon = {
                     Icon(
-                        imageVector = Icons.Outlined.Close,
+                        imageVector = FeatherIcons.X,
                         contentDescription = stringResource(R.string.terminal_font_delete),
                         modifier = Modifier
                             .size(16.dp)

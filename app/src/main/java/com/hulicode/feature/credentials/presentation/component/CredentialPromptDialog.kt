@@ -10,7 +10,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.SecureOverlayWindowEffect
 import com.hulicode.core.ui.dialogTextFieldColors
@@ -103,11 +103,11 @@ fun CredentialPromptDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = { if (canSave) onConfirm(username.trim(), token) },
                 enabled = canSave
             ) { Text(stringResource(R.string.credential_save_and_retry)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }

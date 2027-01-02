@@ -11,9 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -101,7 +101,7 @@ internal fun rememberExternalWorkspaceAdd(
                             .clickable { dontShowAgain = !dontShowAgain },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(
+                        AppCheckbox(
                             checked = dontShowAgain,
                             onCheckedChange = { dontShowAgain = it }
                         )
@@ -111,7 +111,7 @@ internal fun rememberExternalWorkspaceAdd(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     if (dontShowAgain) viewModel.setExternalWarningDismissed(true)
                     showWarning = false
                     picking = true
@@ -119,7 +119,7 @@ internal fun rememberExternalWorkspaceAdd(
                 }) { Text(stringResource(R.string.workspace_external_warning_continue)) }
             },
             dismissButton = {
-                TextButton(onClick = { showWarning = false }) {
+                AppTextButton(onClick = { showWarning = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

@@ -24,9 +24,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +55,7 @@ import com.hulicode.feature.agent.presentation.WorkspaceSessionGroup
 import com.hulicode.feature.agent.presentation.component.SessionDeleteFinalConfirmDialog
 import androidx.compose.foundation.layout.imePadding
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Bookmark
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Search
@@ -231,7 +230,7 @@ internal fun ChatPickerScreen(
                                 if (session.isPinned) R.string.chat_unpin_session
                                 else R.string.chat_pin_session
                             ),
-                            secondaryIcon = Icons.Outlined.PushPin
+                            secondaryIcon = FeatherIcons.Bookmark
                         ) {
                         Row(
                             modifier = Modifier
@@ -261,7 +260,7 @@ internal fun ChatPickerScreen(
                                     }
                                     if (session.isPinned) {
                                         Icon(
-                                            Icons.Outlined.PushPin,
+                                            FeatherIcons.Bookmark,
                                             contentDescription = stringResource(
                                                 R.string.chat_pin_session
                                             ),
@@ -323,13 +322,13 @@ internal fun ChatPickerScreen(
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDelete = null
                     pendingDeleteFinal = session
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }

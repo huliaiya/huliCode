@@ -17,7 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -280,7 +280,7 @@ internal fun BrowserCustomUaDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = { onConfirm(uaText.trim()) },
                 enabled = uaText.isNotBlank()
             ) {
@@ -288,7 +288,7 @@ internal fun BrowserCustomUaDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -335,7 +335,7 @@ internal fun BrowserJsDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onResolve(true, text) }) {
+            AppTextButton(onClick = { onResolve(true, text) }) {
                 Text(stringResource(R.string.common_confirm))
             }
         },
@@ -343,7 +343,7 @@ internal fun BrowserJsDialog(
             null
         } else {
             {
-                TextButton(onClick = { onResolve(false, null) }) {
+                AppTextButton(onClick = { onResolve(false, null) }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

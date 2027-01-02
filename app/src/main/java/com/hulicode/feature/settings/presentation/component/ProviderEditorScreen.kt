@@ -43,7 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -709,7 +709,7 @@ fun ProviderEditorScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(
+                        AppTextButton(
                             onClick = {
                                 fetchDialogKey++
                                 showFetchDialog = true
@@ -1068,7 +1068,7 @@ fun ProviderEditorScreen(
                 Text(stringResource(R.string.provider_models_batch_delete_confirm, selectedModels.size))
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         showBatchDeleteConfirm = false
                         val toDelete = selectedModels.toList()
@@ -1086,7 +1086,7 @@ fun ProviderEditorScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                AppTextButton(onClick = { showBatchDeleteConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

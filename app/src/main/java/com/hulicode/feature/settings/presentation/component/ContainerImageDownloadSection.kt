@@ -19,15 +19,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -253,13 +253,13 @@ internal fun ContainerImageDownloadSection(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     noChecksumEntry = null
                     onDownload(entry)
                 }) { Text(stringResource(R.string.container_download_no_checksum_continue)) }
             },
             dismissButton = {
-                TextButton(onClick = { noChecksumEntry = null }) {
+                AppTextButton(onClick = { noChecksumEntry = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -272,13 +272,13 @@ internal fun ContainerImageDownloadSection(
             title = { Text(stringResource(R.string.container_download_delete_title)) },
             text = { Text(stringResource(R.string.container_download_delete_confirm, entry.displayLabel(imageVersions[entry.id]))) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onDelete(entry.id)
                     deleteEntry = null
                 }) { Text(stringResource(R.string.common_delete)) }
             },
             dismissButton = {
-                TextButton(onClick = { deleteEntry = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { deleteEntry = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -604,7 +604,7 @@ private fun ImageDetailSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(onClick = onCancel) {
+                            AppTextButton(onClick = onCancel) {
                                 Text(stringResource(R.string.container_download_cancel))
                             }
                         }
@@ -622,14 +622,14 @@ private fun ImageDetailSheet(
                 }
                 isDownloaded -> {
                     Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
+                        AppSecondaryButton(
                             onClick = onDownload,
                             modifier = Modifier.weight(1f).height(44.dp),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(stringResource(R.string.container_download_redownload))
                         }
-                        Button(
+                        AppPrimaryButton(
                             onClick = { onImport(record!!.fileUri) },
                             modifier = Modifier.weight(1f).height(44.dp),
                             shape = RoundedCornerShape(12.dp)
@@ -646,7 +646,7 @@ private fun ImageDetailSheet(
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
-                        Button(
+                        AppPrimaryButton(
                             onClick = onDownload,
                             modifier = Modifier.fillMaxWidth().height(44.dp),
                             shape = RoundedCornerShape(12.dp)
@@ -664,7 +664,7 @@ private fun ImageDetailSheet(
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
                     }
-                    Button(
+                    AppPrimaryButton(
                         onClick = onDownload,
                         enabled = !sourceUnavailable,
                         modifier = Modifier.fillMaxWidth().height(44.dp),

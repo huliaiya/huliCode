@@ -27,7 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -232,7 +232,7 @@ internal fun AiLogsViewport(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { detailSeq = null }) {
+                    AppTextButton(onClick = { detailSeq = null }) {
                         Text(stringResource(R.string.common_close))
                     }
                 }
@@ -394,7 +394,7 @@ private fun AiLogBlockCard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
-                            TextButton(onClick = onOpenDetail) {
+                            AppTextButton(onClick = onOpenDetail) {
                                 Icon(FeatherIcons.FileText, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(

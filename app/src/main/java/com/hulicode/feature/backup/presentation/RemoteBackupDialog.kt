@@ -10,7 +10,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,10 +73,10 @@ fun RemoteBackupDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            TextButton(onClick = { onRestore(item) }) {
+                            AppTextButton(onClick = { onRestore(item) }) {
                                 Text(stringResource(R.string.backup_net_remote_restore))
                             }
-                            TextButton(onClick = { pendingDelete = item }) {
+                            AppTextButton(onClick = { pendingDelete = item }) {
                                 Text(
                                     text = stringResource(R.string.backup_net_remote_delete),
                                     color = MaterialTheme.colorScheme.error
@@ -91,7 +91,7 @@ fun RemoteBackupDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 
@@ -101,7 +101,7 @@ fun RemoteBackupDialog(
             title = { Text(stringResource(R.string.backup_net_remote_delete)) },
             text = { Text(stringResource(R.string.backup_net_remote_delete_confirm, target.name)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDelete = null
                     onDelete(target)
                 }) {
@@ -109,7 +109,7 @@ fun RemoteBackupDialog(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }

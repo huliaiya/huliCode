@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +26,7 @@ import com.hulicode.feature.agent.domain.model.ChatSession
 import com.hulicode.core.plugin.PluginUiEntry
 import com.hulicode.core.ui.pluginPageIcon
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Bookmark
 import compose.icons.feathericons.CheckSquare
 import compose.icons.feathericons.Download
 import compose.icons.feathericons.Edit2
@@ -75,7 +74,7 @@ internal fun SessionActionSheet(
                     .padding(bottom = Spacing.md)
             )
             SheetActionRow(
-                icon = Icons.Outlined.PushPin,
+                icon = FeatherIcons.Bookmark,
                 label = stringResource(if (session.isPinned) R.string.chat_unpin_session else R.string.chat_pin_session),
                 tint = MaterialTheme.colorScheme.onSurface,
                 onClick = {

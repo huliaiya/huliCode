@@ -11,7 +11,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -391,7 +391,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDelete = null
                     viewModel.delete(request.target, request.memory)
                 }) {
@@ -402,7 +402,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
+                AppTextButton(onClick = { pendingDelete = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -423,7 +423,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingOrphanDelete = null
                     viewModel.deleteOrphanStore(store)
                 }) {
@@ -434,7 +434,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingOrphanDelete = null }) {
+                AppTextButton(onClick = { pendingOrphanDelete = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -446,7 +446,7 @@ internal fun MemoryManagementSection(viewModel: MemoryManagementViewModel) {
             onDismissRequest = { viewModel.clearError() },
             text = { Text(stringResource(errorRes)) },
             confirmButton = {
-                TextButton(onClick = { viewModel.clearError() }) {
+                AppTextButton(onClick = { viewModel.clearError() }) {
                     Text(stringResource(R.string.common_confirm))
                 }
             }

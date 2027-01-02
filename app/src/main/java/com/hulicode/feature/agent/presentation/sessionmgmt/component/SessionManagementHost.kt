@@ -5,11 +5,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -284,7 +284,7 @@ internal fun SessionManagementHostContent(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         pendingConfirmMove = null
                         if (viewModel.moveNeedsSwitchConfirmation(confirm.sessionIds, confirm.targetBucket)) {
                             pendingConfirmMove = PendingConfirmMove.SwitchWorkspace(confirm.sessionIds, confirm.targetBucket)
@@ -294,7 +294,7 @@ internal fun SessionManagementHostContent(
                     }) { Text(stringResource(R.string.workspace_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingConfirmMove = null }) {
+                    AppTextButton(onClick = { pendingConfirmMove = null }) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -304,13 +304,13 @@ internal fun SessionManagementHostContent(
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         pendingConfirmMove = null
                         executeMove(confirm.sessionIds, confirm.targetBucket, stopRunningFirst = true)
                     }) { Text(stringResource(R.string.workspace_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingConfirmMove = null }) {
+                    AppTextButton(onClick = { pendingConfirmMove = null }) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -320,14 +320,14 @@ internal fun SessionManagementHostContent(
                 title = { Text(stringResource(R.string.workspace_switch)) },
                 text = { Text(stringResource(R.string.workspace_switch_confirm)) },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         pendingConfirmMove = null
                         onStopAllAndCloseTerminal()
                         onOpenInChat(confirm.workspace, confirm.sessionId)
                     }) { Text(stringResource(R.string.workspace_confirm)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingConfirmMove = null }) {
+                    AppTextButton(onClick = { pendingConfirmMove = null }) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -358,7 +358,7 @@ internal fun SessionManagementHostContent(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDeleteIds = null
                     pendingDeleteFinal = ids
                 }) {
@@ -366,7 +366,7 @@ internal fun SessionManagementHostContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteIds = null }) {
+                AppTextButton(onClick = { pendingDeleteIds = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -403,7 +403,7 @@ internal fun SessionManagementHostContent(
                 )
             },
             confirmButton = {
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         viewModel.renameSession(session.id, renameText)
                         pendingRenameSession = null
@@ -412,7 +412,7 @@ internal fun SessionManagementHostContent(
                 ) { Text(stringResource(R.string.common_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRenameSession = null }) {
+                AppTextButton(onClick = { pendingRenameSession = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

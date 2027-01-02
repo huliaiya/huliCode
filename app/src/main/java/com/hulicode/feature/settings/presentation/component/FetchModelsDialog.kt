@@ -24,7 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -134,7 +134,7 @@ internal fun FetchModelsDialog(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 if (availableNewModels.isNotEmpty()) {
-                    TextButton(
+                    AppTextButton(
                         onClick = { showAddAllConfirm = true },
                         contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
                     ) {
@@ -343,7 +343,7 @@ internal fun FetchModelsDialog(
                 Text(stringResource(R.string.provider_add_all_models_confirm, availableNewModels.size))
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         showAddAllConfirm = false
                         onAddModels(availableNewModels)
@@ -357,7 +357,7 @@ internal fun FetchModelsDialog(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddAllConfirm = false }) {
+                AppTextButton(onClick = { showAddAllConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

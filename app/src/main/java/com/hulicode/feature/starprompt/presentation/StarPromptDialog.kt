@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.util.TypedValue
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Star
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -22,14 +24,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -109,7 +109,7 @@ fun StarPromptDialog(
 
                 Spacer(modifier = Modifier.height(Spacing.xl))
 
-                Button(
+                AppPrimaryButton(
                     onClick = onGoToStar,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -118,7 +118,7 @@ fun StarPromptDialog(
                     contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.md)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Star,
+                        imageVector = FeatherIcons.Star,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
@@ -137,7 +137,7 @@ fun StarPromptDialog(
                     horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(
+                    AppTextButton(
                         onClick = onDismissForever,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(Radius.md)
@@ -149,7 +149,7 @@ fun StarPromptDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(
+                    AppTextButton(
                         onClick = onSnooze,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(Radius.md)
@@ -193,7 +193,7 @@ private fun StarBadge() {
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Rounded.Star,
+                        imageVector = FeatherIcons.Star,
                         contentDescription = null,
                         modifier = Modifier.size(28.dp),
                         tint = MaterialTheme.semanticColors.warning
@@ -211,7 +211,7 @@ private fun StarBadge() {
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    imageVector = Icons.Rounded.Star,
+                    imageVector = FeatherIcons.Star,
                     contentDescription = null,
                     modifier = Modifier.size(13.dp),
                     tint = MaterialTheme.semanticColors.warning

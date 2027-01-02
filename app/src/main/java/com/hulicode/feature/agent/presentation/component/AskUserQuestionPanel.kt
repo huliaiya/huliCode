@@ -25,7 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -273,7 +273,7 @@ private fun QuestionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (item.multiSelect) {
-                    Checkbox(
+                    AppCheckbox(
                         checked = isSelected,
                         onCheckedChange = { checked ->
                             val newSelection = if (checked) selected + label else selected - label

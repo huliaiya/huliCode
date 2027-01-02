@@ -3,7 +3,7 @@ package com.hulicode.feature.workspace.presentation.component
 import android.widget.Toast
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,7 +98,7 @@ internal fun WorkspaceSelectionHost(
             title = { Text(stringResource(R.string.workspace_switch)) },
             text = { Text(stringResource(R.string.workspace_switch_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onSwitchConfirmed()
                     viewModel.selectWorkspace(ws.ref)
                     pendingWorkspaceSelect = null
@@ -106,7 +106,7 @@ internal fun WorkspaceSelectionHost(
                 }) { Text(stringResource(R.string.workspace_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingWorkspaceSelect = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingWorkspaceSelect = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }

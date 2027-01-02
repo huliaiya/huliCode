@@ -17,13 +17,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import com.hulicode.core.ui.AppTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -270,7 +270,7 @@ fun WiFiFtpServerSection(
                     AppSwitch(checked = editAutoStart, onCheckedChange = { editAutoStart = it })
                 }
 
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         val p = editPort.toIntOrNull() ?: 2121
                         viewModel.saveFtpServerConfig(p, editUsername, editPassword, editAnonymous, editAutoStart)
@@ -293,7 +293,7 @@ fun WiFiFtpServerSection(
             title = { Text(stringResource(R.string.ftp_anonymous_confirm_title)) },
             text = { Text(stringResource(R.string.ftp_anonymous_confirm_message)) },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         editAnonymous = true
                         showAnonymousConfirm = false
@@ -301,7 +301,7 @@ fun WiFiFtpServerSection(
                 ) { Text(stringResource(R.string.common_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { showAnonymousConfirm = false }) {
+                AppTextButton(onClick = { showAnonymousConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

@@ -33,7 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -369,7 +369,7 @@ private fun ConnectionIndicator(
             overflow = TextOverflow.Ellipsis
         )
         if (state == com.hulicode.feature.execution.domain.ConnectionState.FAILED && onReconnect != null) {
-            TextButton(
+            AppTextButton(
                 onClick = onReconnect,
                 modifier = Modifier.height(24.dp),
                 contentPadding = PaddingValues(horizontal = Spacing.xs)

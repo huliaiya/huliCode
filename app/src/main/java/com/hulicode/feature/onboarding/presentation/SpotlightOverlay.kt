@@ -32,12 +32,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -388,7 +388,7 @@ private fun SpotlightCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
+                AppTextButton(
                     onClick = onSkip,
                     contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
                 ) {
@@ -399,7 +399,7 @@ private fun SpotlightCard(
                     )
                 }
 
-                Button(
+                AppPrimaryButton(
                     onClick = onNext,
                     shape = RoundedCornerShape(Radius.md),
                     colors = ButtonDefaults.buttonColors(

@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -26,7 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -207,7 +207,7 @@ internal fun ProviderModelRow(
                             contentAlignment = Alignment.Center
                         ) {
                             if (selectionMode) {
-                                Checkbox(
+                                AppCheckbox(
                                     checked = selected,
                                     onCheckedChange = { onToggleSelect() },
                                     colors = CheckboxDefaults.colors(
@@ -218,7 +218,7 @@ internal fun ProviderModelRow(
                             } else if (testing) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             } else {
-                                TextButton(
+                                AppTextButton(
                                     onClick = onTest,
                                     contentPadding = PaddingValues(horizontal = Spacing.xs, vertical = 0.dp),
                                     modifier = Modifier

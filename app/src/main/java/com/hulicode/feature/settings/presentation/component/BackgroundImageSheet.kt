@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
+import com.hulicode.core.ui.AppSecondaryButton
+import com.hulicode.core.ui.AppSlider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -292,7 +292,7 @@ internal fun BackgroundImageSheet(
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            Slider(
+            AppSlider(
                 value = sliderPercent,
                 onValueChange = { percent ->
                     sliderPercent = percent
@@ -322,7 +322,7 @@ internal fun BackgroundImageSheet(
                     .padding(top = Spacing.sm),
                 horizontalArrangement = Arrangement.spacedBy(Spacing.md)
             ) {
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         imagePicker.launch(
                             arrayOf(
@@ -338,7 +338,7 @@ internal fun BackgroundImageSheet(
                 ) {
                     Text(stringResource(R.string.settings_background_image_pick))
                 }
-                OutlinedButton(
+                AppSecondaryButton(
                     onClick = {
                         onRemove()
                         onDismiss()

@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import com.hulicode.core.ui.AppSlider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -76,7 +76,7 @@ internal fun FontSettingsSection(
                 text = stringResource(R.string.font_scale_label, (fontSettings.fontScale * 100).toInt()),
                 style = MaterialTheme.typography.bodyMedium
             )
-            Slider(
+            AppSlider(
                 value = fontSettings.fontScale,
                 onValueChange = onFontScaleChanged,
                 valueRange = FontSettings.MIN_FONT_SCALE..FontSettings.MAX_FONT_SCALE
@@ -85,7 +85,7 @@ internal fun FontSettingsSection(
                 text = stringResource(R.string.font_line_height_label, (fontSettings.lineHeightScale * 100).toInt()),
                 style = MaterialTheme.typography.bodyMedium
             )
-            Slider(
+            AppSlider(
                 value = fontSettings.lineHeightScale,
                 onValueChange = onLineHeightScaleChanged,
                 valueRange = FontSettings.MIN_LINE_HEIGHT_SCALE..FontSettings.MAX_LINE_HEIGHT_SCALE

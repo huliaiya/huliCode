@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -238,7 +238,7 @@ internal fun StatsPaginationBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TextButton(onClick = { onSelectPage(page - 1) }, enabled = page > 0) {
+        AppTextButton(onClick = { onSelectPage(page - 1) }, enabled = page > 0) {
             Text(stringResource(R.string.common_prev))
         }
         Text(
@@ -246,7 +246,7 @@ internal fun StatsPaginationBar(
             style = MaterialTheme.typography.bodySmall,
             color = mutedColor
         )
-        TextButton(onClick = { onSelectPage(page + 1) }, enabled = page < pageCount - 1) {
+        AppTextButton(onClick = { onSelectPage(page + 1) }, enabled = page < pageCount - 1) {
             Text(stringResource(R.string.common_next))
         }
     }

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -84,7 +84,7 @@ fun ChatSessionRow(
             CompositionLocalProvider(
                 LocalMinimumInteractiveComponentSize provides 0.dp
             ) {
-                Checkbox(
+                AppCheckbox(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
                     colors = CheckboxDefaults.colors(

@@ -32,14 +32,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -257,7 +257,7 @@ internal fun GroupEditorSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(
+                AppTextButton(
                     enabled = canSave,
                     onClick = onSave
                 ) {
@@ -278,11 +278,11 @@ internal fun GroupEditorSheet(
                         label = stringResource(R.string.group_chat_group_avatar)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        TextButton(onClick = pickAvatar) {
+                        AppTextButton(onClick = pickAvatar) {
                             Text(stringResource(R.string.group_chat_avatar_upload))
                         }
                         if (!group.avatarImagePath.isNullOrBlank()) {
-                            TextButton(onClick = { onGroupChange(group.copy(avatarImagePath = null)) }) {
+                            AppTextButton(onClick = { onGroupChange(group.copy(avatarImagePath = null)) }) {
                                 Text(stringResource(R.string.group_chat_avatar_clear))
                             }
                         }
@@ -367,12 +367,12 @@ internal fun GroupEditorSheet(
                     )
                 }
             }
-            TextButton(onClick = onCreateAgent) {
+            AppTextButton(onClick = onCreateAgent) {
                 Text(stringResource(R.string.group_chat_new_agent))
             }
 
             if (!isNew) {
-                TextButton(
+                AppTextButton(
                     onClick = { confirmDelete = true },
                     modifier = Modifier.padding(top = Spacing.sm)
                 ) {
@@ -418,7 +418,7 @@ internal fun GroupEditorSheet(
                 Text(stringResource(R.string.group_chat_delete_group_confirm, group.name))
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         confirmDelete = false
                         onDelete()
@@ -428,7 +428,7 @@ internal fun GroupEditorSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
+                AppTextButton(onClick = { confirmDelete = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -741,7 +741,7 @@ internal fun GroupRemoveMemberSheet(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    TextButton(
+                    AppTextButton(
                         onClick = { onRemove(member) },
                         enabled = group.memberIds.size > 1
                     ) {
@@ -827,7 +827,7 @@ internal fun AgentEditorSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(
+                AppTextButton(
                     enabled = canSave,
                     onClick = {
                         val now = System.currentTimeMillis()
@@ -878,11 +878,11 @@ internal fun AgentEditorSheet(
                         label = stringResource(R.string.group_chat_agent_avatar)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        TextButton(onClick = pickAgentAvatar) {
+                        AppTextButton(onClick = pickAgentAvatar) {
                             Text(stringResource(R.string.group_chat_avatar_upload))
                         }
                         if (!avatarImagePath.isNullOrBlank()) {
-                            TextButton(onClick = { avatarImagePath = null }) {
+                            AppTextButton(onClick = { avatarImagePath = null }) {
                                 Text(stringResource(R.string.group_chat_avatar_clear))
                             }
                         }
@@ -962,17 +962,17 @@ internal fun AgentEditorSheet(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                FilterChip(
+                AppChip(
                     selected = speakFrequency == GroupSpeakFrequency.LOW,
                     onClick = { speakFrequency = GroupSpeakFrequency.LOW },
                     label = { Text(stringResource(R.string.group_chat_frequency_low)) }
                 )
-                FilterChip(
+                AppChip(
                     selected = speakFrequency == GroupSpeakFrequency.NORMAL,
                     onClick = { speakFrequency = GroupSpeakFrequency.NORMAL },
                     label = { Text(stringResource(R.string.group_chat_frequency_normal)) }
                 )
-                FilterChip(
+                AppChip(
                     selected = speakFrequency == GroupSpeakFrequency.HIGH,
                     onClick = { speakFrequency = GroupSpeakFrequency.HIGH },
                     label = { Text(stringResource(R.string.group_chat_frequency_high)) }
@@ -1000,7 +1000,7 @@ internal fun AgentEditorSheet(
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Checkbox(
+                        AppCheckbox(
                             checked = selected,
                             onCheckedChange = { checked ->
                                 selectedSkills = if (checked) selectedSkills + skill.name
@@ -1029,7 +1029,7 @@ internal fun AgentEditorSheet(
             }
 
             if (initial != null && !builtin && onDelete != null) {
-                TextButton(
+                AppTextButton(
                     onClick = { confirmDelete = true },
                     modifier = Modifier.padding(top = Spacing.sm)
                 ) {
@@ -1057,7 +1057,7 @@ internal fun AgentEditorSheet(
                 Text(stringResource(R.string.group_chat_delete_agent_confirm, initial.name))
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         confirmDelete = false
                         onDelete(initial)
@@ -1067,7 +1067,7 @@ internal fun AgentEditorSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
+                AppTextButton(onClick = { confirmDelete = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -1140,7 +1140,7 @@ internal fun GroupAgentModelSheet(
                     modifier = Modifier.weight(1f)
                 )
                 if (currentProviderId.isNotBlank() || currentModel.isNotBlank()) {
-                    TextButton(onClick = onClear) {
+                    AppTextButton(onClick = onClear) {
                         Text(stringResource(R.string.group_chat_agent_model_inherit))
                     }
                 }
@@ -1356,7 +1356,7 @@ internal fun UserProfileEditorSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onSave) {
+                AppTextButton(onClick = onSave) {
                     Text(stringResource(R.string.common_save))
                 }
             }
@@ -1378,11 +1378,11 @@ internal fun UserProfileEditorSheet(
                         label = stringResource(R.string.group_chat_user_avatar)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                        TextButton(onClick = pickAvatar) {
+                        AppTextButton(onClick = pickAvatar) {
                             Text(stringResource(R.string.group_chat_avatar_upload))
                         }
                         if (!profile.avatarImagePath.isNullOrBlank()) {
-                            TextButton(onClick = { onProfileChange(profile.copy(avatarImagePath = null)) }) {
+                            AppTextButton(onClick = { onProfileChange(profile.copy(avatarImagePath = null)) }) {
                                 Text(stringResource(R.string.group_chat_avatar_clear))
                             }
                         }
@@ -1452,14 +1452,14 @@ internal fun GroupAnnouncementSheet(
                     modifier = Modifier.weight(1f)
                 )
                 if (announcement.isNotBlank()) {
-                    TextButton(onClick = onClear) {
+                    AppTextButton(onClick = onClear) {
                         Text(
                             text = stringResource(R.string.group_chat_announcement_clear),
                             color = MaterialTheme.colorScheme.error
                         )
                     }
                 }
-                TextButton(onClick = onSave) {
+                AppTextButton(onClick = onSave) {
                     Text(stringResource(R.string.common_save))
                 }
             }
@@ -1513,7 +1513,7 @@ internal fun GroupFilesSheet(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = onUpload) {
+                AppTextButton(onClick = onUpload) {
                     Icon(
                         imageVector = FeatherIcons.Plus,
                         contentDescription = null,

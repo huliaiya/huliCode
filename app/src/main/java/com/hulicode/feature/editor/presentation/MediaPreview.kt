@@ -13,6 +13,9 @@ import android.widget.MediaController
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.core.content.FileProvider
+import compose.icons.FeatherIcons
+import compose.icons.feathericons.Play
+import compose.icons.feathericons.Pause
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -23,16 +26,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import com.hulicode.core.ui.AppSlider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -105,12 +105,12 @@ internal fun MediaPreview(
                     .weight(1f)
                     .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
             )
-            TextButton(onClick = {
+            AppTextButton(onClick = {
                 scope.launch { openMediaExternally(context, kind, fileName, localPath, share = false) }
             }) {
                 Text(stringResource(R.string.editor_media_open_external))
             }
-            TextButton(onClick = {
+            AppTextButton(onClick = {
                 scope.launch { openMediaExternally(context, kind, fileName, localPath, share = true) }
             }) {
                 Text(stringResource(R.string.editor_media_share))
@@ -648,13 +648,13 @@ private fun AudioPreview(localPath: String) {
             }
         ) {
             Icon(
-                imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                imageVector = if (playing) FeatherIcons.Pause else FeatherIcons.Play,
                 contentDescription = stringResource(
                     if (playing) R.string.editor_media_pause else R.string.editor_media_play
                 )
             )
         }
-        Slider(
+        AppSlider(
             value = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
             onValueChange = { fraction ->
                 scrubbing = true
@@ -755,7 +755,7 @@ private fun PdfPreview(localPath: String) {
                         text = stringResource(R.string.editor_media_preview_failed),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = { retryTick++ }) {
+                    AppTextButton(onClick = { retryTick++ }) {
                         Text(stringResource(R.string.editor_media_retry))
                     }
                 }
@@ -775,7 +775,7 @@ private fun PdfPreview(localPath: String) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(
+            AppTextButton(
                 onClick = { if (pageIndex > 0) pageIndex-- },
                 enabled = pageIndex > 0
             ) {
@@ -789,7 +789,7 @@ private fun PdfPreview(localPath: String) {
                 ),
                 style = MaterialTheme.typography.bodySmall
             )
-            TextButton(
+            AppTextButton(
                 onClick = { if (pageIndex < pageCount - 1) pageIndex++ },
                 enabled = pageIndex < pageCount - 1
             ) {

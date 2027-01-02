@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,7 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import com.hulicode.core.ui.AdaptiveModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Surface
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
@@ -151,7 +151,7 @@ fun SyncSettingsSheet(
                 }
             }
             Spacer(modifier = Modifier.height(Spacing.md))
-            Button(
+            AppPrimaryButton(
                 onClick = {
                     onUseGitIgnoreChange(editUseGitIgnore)
                     onMaxSyncBatchSizeChange(maxBatchSizeText.toIntOrNull() ?: 50)
@@ -363,7 +363,7 @@ fun RemoteMountCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (mount.isActive) {
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = { onDisconnect(mount) },
                         modifier = Modifier
                             .weight(1f)
@@ -375,7 +375,7 @@ fun RemoteMountCard(
                     ) {
                         Text(stringResource(R.string.sync_disconnect), style = MaterialTheme.typography.labelLarge)
                     }
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = { onUpload(mount) },
                         modifier = Modifier
                             .weight(1f)
@@ -388,7 +388,7 @@ fun RemoteMountCard(
                             maxLines = 1
                         )
                     }
-                    OutlinedButton(
+                    AppSecondaryButton(
                         onClick = { onDownload(mount) },
                         modifier = Modifier
                             .weight(1f)
@@ -434,7 +434,7 @@ fun RemoteMountCard(
                         }
                     }
                 } else {
-                    Button(
+                    AppPrimaryButton(
                         onClick = { onConnect(mount) },
                         modifier = Modifier
                             .fillMaxWidth()

@@ -22,7 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -320,13 +320,13 @@ internal fun McpSection(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     trustCandidate = null
                     onTrust(server.name, McpProjectTrust.fingerprint(server))
                 }) { Text(stringResource(R.string.mcp_trust_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { trustCandidate = null }) {
+                AppTextButton(onClick = { trustCandidate = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }

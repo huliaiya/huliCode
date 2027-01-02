@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -102,7 +102,7 @@ internal fun TokenStatsSection(
             horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
         ) {
             TokenStatsTab.entries.forEach { tab ->
-                FilterChip(
+                AppChip(
                     selected = selectedTab == tab,
                     onClick = {
                         selectedTab = tab
@@ -147,7 +147,7 @@ internal fun TokenStatsSection(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 TokenStatsPeriod.entries.forEach { period ->
-                    FilterChip(
+                    AppChip(
                         selected = state.period == period,
                         onClick = { onSelectPeriod(period) },
                         label = { Text(stringResource(period.labelRes), fontSize = 13.sp) },

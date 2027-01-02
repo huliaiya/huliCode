@@ -14,14 +14,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -155,7 +155,7 @@ internal fun GitHubMirrorSheet(
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
-                        TextButton(onClick = onRetest) {
+                        AppTextButton(onClick = onRetest) {
                             Text(stringResource(R.string.github_mirror_retest))
                         }
                     }
@@ -209,7 +209,7 @@ internal fun GitHubMirrorSheet(
                         )
                     }
                     Spacer(modifier = Modifier.height(Spacing.sm))
-                    Button(
+                    AppPrimaryButton(
                         onClick = { saveCustom() },
                         enabled = customValid,
                         modifier = Modifier

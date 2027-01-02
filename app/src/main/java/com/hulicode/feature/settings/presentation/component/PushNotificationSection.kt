@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -267,7 +267,7 @@ internal fun PushNotificationSection() {
             )
         }
 
-        Button(
+        AppPrimaryButton(
             onClick = viewModel::sendTest,
             enabled = testState !is PushNotificationViewModel.TestState.Testing,
             modifier = Modifier.fillMaxWidth()

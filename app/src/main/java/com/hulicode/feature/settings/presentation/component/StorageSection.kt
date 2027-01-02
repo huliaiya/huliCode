@@ -20,14 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppPrimaryButton
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Trash2
 import androidx.compose.runtime.Composable
@@ -167,7 +167,7 @@ internal fun StorageSection(
         }
 
         Surface(color = MaterialTheme.semanticColors.pageBackground) {
-            Button(
+            AppPrimaryButton(
                 onClick = {
                     pendingCleanup = CleanupKind.entries.filter {
                         it in state.selectedCleanup && (state.cleanableSizes[it] ?: 0L) > 0L
@@ -209,13 +209,13 @@ internal fun StorageSection(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     onClean(kinds)
                     pendingCleanup = null
                 }) { Text(stringResource(R.string.storage_clean)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingCleanup = null }) {
+                AppTextButton(onClick = { pendingCleanup = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -350,7 +350,7 @@ private fun CategoryRow(
             color = MaterialTheme.semanticColors.subtleText
         )
         if (cleanupKind != null) {
-            Checkbox(
+            AppCheckbox(
                 checked = selected && (entry?.bytes ?: 0L) > 0L,
                 onCheckedChange = { onSelect() },
                 enabled = (entry?.bytes ?: 0L) > 0L && !cleaning
@@ -399,7 +399,7 @@ private fun DetailRow(
                 color = MaterialTheme.semanticColors.subtleText
             )
             if (cleanupKind != null) {
-                Checkbox(
+                AppCheckbox(
                     checked = selected && detail.bytes > 0L,
                     onCheckedChange = { onSelect() },
                     enabled = detail.bytes > 0L && !cleaning

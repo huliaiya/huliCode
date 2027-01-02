@@ -2,7 +2,7 @@ package com.hulicode.feature.agreement.presentation
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -57,12 +57,12 @@ fun AgreementDialog(onAccept: () -> Unit, onDecline: () -> Unit) {
             )
         },
         confirmButton = {
-            TextButton(onClick = onAccept) {
+            AppTextButton(onClick = onAccept) {
                 Text(stringResource(R.string.agreement_accept))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDecline) {
+            AppTextButton(onClick = onDecline) {
                 Text(stringResource(R.string.agreement_decline))
             }
         }

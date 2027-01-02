@@ -10,7 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,16 +65,16 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
                 Text(stringResource(R.string.editor_unsaved_file_message, current.fileName))
             },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmCloseAndSave) {
+                AppTextButton(onClick = viewModel::confirmCloseAndSave) {
                     Text(stringResource(R.string.editor_save_and_close))
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = viewModel::confirmCloseDiscard) {
+                    AppTextButton(onClick = viewModel::confirmCloseDiscard) {
                         Text(stringResource(R.string.editor_dont_save))
                     }
-                    TextButton(onClick = viewModel::dismissDialog) {
+                    AppTextButton(onClick = viewModel::dismissDialog) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -94,16 +94,16 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmCloseTabsAndSave) {
+                AppTextButton(onClick = viewModel::confirmCloseTabsAndSave) {
                     Text(stringResource(R.string.editor_save_all_and_close))
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = viewModel::confirmCloseTabsDiscard) {
+                    AppTextButton(onClick = viewModel::confirmCloseTabsDiscard) {
                         Text(stringResource(R.string.editor_dont_save))
                     }
-                    TextButton(onClick = viewModel::dismissDialog) {
+                    AppTextButton(onClick = viewModel::dismissDialog) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -123,16 +123,16 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmWorkspaceSwitchAndSave) {
+                AppTextButton(onClick = viewModel::confirmWorkspaceSwitchAndSave) {
                     Text(stringResource(R.string.editor_save_all_and_switch))
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = viewModel::confirmWorkspaceSwitchDiscard) {
+                    AppTextButton(onClick = viewModel::confirmWorkspaceSwitchDiscard) {
                         Text(stringResource(R.string.editor_dont_save))
                     }
-                    TextButton(onClick = viewModel::dismissDialog) {
+                    AppTextButton(onClick = viewModel::dismissDialog) {
                         Text(stringResource(R.string.common_cancel))
                     }
                 }
@@ -169,16 +169,16 @@ fun EditorDocumentDialogs(viewModel: CodeEditorViewModel) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = viewModel::overwriteConflictedSave) {
+                AppTextButton(onClick = viewModel::overwriteConflictedSave) {
                     Text(stringResource(R.string.editor_save_conflict_overwrite))
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = viewModel::reloadConflictedDocument) {
+                    AppTextButton(onClick = viewModel::reloadConflictedDocument) {
                         Text(stringResource(R.string.editor_save_conflict_discard))
                     }
-                    TextButton(onClick = viewModel::dismissDialog) {
+                    AppTextButton(onClick = viewModel::dismissDialog) {
                         Text(stringResource(R.string.editor_save_conflict_cancel))
                     }
                 }

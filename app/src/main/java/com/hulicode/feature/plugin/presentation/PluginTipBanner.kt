@@ -14,7 +14,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -83,7 +83,7 @@ fun PluginTipBanner(
                     color = MaterialTheme.semanticColors.subtleText
                 )
                 if (tip.actionLabel != null) {
-                    TextButton(
+                    AppTextButton(
                         onClick = { viewModel.invokeAction(tip.id) },
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 2.dp)
                     ) {

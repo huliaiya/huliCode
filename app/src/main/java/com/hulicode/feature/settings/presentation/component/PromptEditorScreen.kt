@@ -13,13 +13,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import com.hulicode.core.ui.AppChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -96,7 +96,7 @@ internal fun PromptEditorScreen(
                     }
                 },
                 actions = {
-                    TextButton(
+                    AppTextButton(
                         enabled = canSave,
                         onClick = {
                             onSave(
@@ -153,13 +153,13 @@ internal fun PromptEditorScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        FilterChip(
+                        AppChip(
                             selected = scopeIsProject,
                             enabled = hasWorkspace,
                             onClick = { scopeIsProject = true },
                             label = { Text(stringResource(R.string.subagent_scope_project)) }
                         )
-                        FilterChip(
+                        AppChip(
                             selected = !scopeIsProject,
                             onClick = { scopeIsProject = false },
                             label = { Text(stringResource(R.string.subagent_scope_global)) }

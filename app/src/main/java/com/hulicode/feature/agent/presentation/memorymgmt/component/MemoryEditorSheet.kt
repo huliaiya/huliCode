@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -167,7 +167,7 @@ internal fun MemoryEditorSheet(
                     color = MaterialTheme.colorScheme.error
                 )
                 if (onDeleteDuplicates != null) {
-                    TextButton(onClick = onDeleteDuplicates, enabled = !saving) {
+                    AppTextButton(onClick = onDeleteDuplicates, enabled = !saving) {
                         Text(stringResource(R.string.memory_mgmt_delete_duplicates))
                     }
                 }
@@ -226,7 +226,7 @@ internal fun MemoryEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete, enabled = !saving) {
+                    AppTextButton(onClick = onDelete, enabled = !saving) {
                         Text(
                             text = stringResource(R.string.common_delete),
                             color = MaterialTheme.colorScheme.error
@@ -237,10 +237,10 @@ internal fun MemoryEditorSheet(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = { requestDismiss() }, enabled = !saving) {
+                    AppTextButton(onClick = { requestDismiss() }, enabled = !saving) {
                         Text(stringResource(R.string.common_cancel))
                     }
-                    Button(
+                    AppPrimaryButton(
                         onClick = {
                             val draft = currentDraft()
                             val validation =
@@ -270,7 +270,7 @@ internal fun MemoryEditorSheet(
             title = { Text(stringResource(R.string.memory_mgmt_discard_draft_title)) },
             text = { Text(stringResource(R.string.memory_mgmt_discard_draft_message)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showDiscardDialog = false
                     onDismiss()
                 }) {
@@ -278,7 +278,7 @@ internal fun MemoryEditorSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showDiscardDialog = false
                     onDiscardDraft()
                     onDismiss()

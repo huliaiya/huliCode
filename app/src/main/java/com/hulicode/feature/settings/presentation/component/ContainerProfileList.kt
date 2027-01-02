@@ -20,7 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -114,7 +114,7 @@ internal fun ContainerProfileList(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.lg)
             )
-            Button(onClick = onRestoreBuiltin) {
+            AppPrimaryButton(onClick = onRestoreBuiltin) {
                 Text(stringResource(R.string.container_restore_builtin))
             }
         }
@@ -151,7 +151,7 @@ internal fun ContainerProfileList(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.md)
                         )
-                        Button(onClick = onRestoreBuiltin) {
+                        AppPrimaryButton(onClick = onRestoreBuiltin) {
                             Text(stringResource(R.string.container_restore_builtin))
                         }
                     }

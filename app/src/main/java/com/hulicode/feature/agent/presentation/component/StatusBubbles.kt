@@ -39,7 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
@@ -304,7 +304,7 @@ internal fun LoopInterruptedBar(
         )
         if (state.canRetry && onRetry != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onRetry) {
+                AppTextButton(onClick = onRetry) {
                     Text(stringResource(R.string.loop_retry), style = MaterialTheme.typography.labelMedium)
                 }
                 Text(
@@ -476,7 +476,7 @@ internal fun CompactionStatusBar(state: CompactionUiState?, onCancel: (() -> Uni
                 )
             }
             if (state.active && onCancel != null) {
-                TextButton(onClick = onCancel) {
+                AppTextButton(onClick = onCancel) {
                     Text(stringResource(R.string.compaction_cancel), style = MaterialTheme.typography.labelSmall)
                 }
             }

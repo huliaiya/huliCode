@@ -30,7 +30,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -267,7 +267,7 @@ private fun SkillCapsule(
             title = { Text("/$name") },
             text = { Text(description?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_skill_no_description)) },
             confirmButton = {
-                TextButton(onClick = { showDetails = false }) { Text(stringResource(R.string.common_close)) }
+                AppTextButton(onClick = { showDetails = false }) { Text(stringResource(R.string.common_close)) }
             }
         )
     }

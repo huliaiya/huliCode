@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -30,7 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppTextField
 import com.hulicode.core.ui.dialogTextFieldColors
@@ -509,10 +509,10 @@ fun ChatDrawerContent(
                 )
             },
             confirmButton = {
-                TextButton(onClick = onPasteOverwrite) { Text(stringResource(R.string.common_overwrite)) }
+                AppTextButton(onClick = onPasteOverwrite) { Text(stringResource(R.string.common_overwrite)) }
             },
             dismissButton = {
-                TextButton(onClick = onCancelPasteOverwrite) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = onCancelPasteOverwrite) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -523,13 +523,13 @@ fun ChatDrawerContent(
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, session.title)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingDelete = null
                     pendingDeleteFinal = session
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -583,7 +583,7 @@ fun ChatDrawerContent(
                 Text(stringResource(R.string.chat_batch_delete_confirm, selection.selectedCount))
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showBatchDeleteConfirm = false
                     pendingBatchDeleteFinal = selection.selectedKeys.toSet()
                 }) {
@@ -591,7 +591,7 @@ fun ChatDrawerContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                AppTextButton(onClick = { showBatchDeleteConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -646,13 +646,13 @@ fun ChatDrawerContent(
             title = { Text(stringResource(R.string.chat_delete_session)) },
             text = { Text(stringResource(R.string.chat_delete_session_confirm, ext.title)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     pendingExternalDelete = null
                     pendingExternalDeleteFinal = ext
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingExternalDelete = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingExternalDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -686,7 +686,7 @@ fun ChatDrawerContent(
                 )
             },
             confirmButton = {
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         onRenameExternalSession(ext, renameText)
                         pendingExternalRename = null
@@ -695,7 +695,7 @@ fun ChatDrawerContent(
                 ) { Text(stringResource(R.string.common_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingExternalRename = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingExternalRename = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -716,7 +716,7 @@ fun ChatDrawerContent(
                 )
             },
             confirmButton = {
-                Button(
+                AppPrimaryButton(
                     onClick = {
                         onRename(session, renameText)
                         pendingRename = null
@@ -725,7 +725,7 @@ fun ChatDrawerContent(
                 ) { Text(stringResource(R.string.common_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRename = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingRename = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }

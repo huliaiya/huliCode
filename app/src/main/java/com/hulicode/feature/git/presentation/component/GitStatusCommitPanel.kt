@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,7 +41,7 @@ internal fun CommitPanel(
     onCommit: () -> Unit
 ) {
     Column(modifier = Modifier.padding(top = Spacing.md)) {
-        FilledTonalButton(
+        AppSecondaryButton(
             onClick = onCommit,
             enabled = commitEnabled,
             modifier = Modifier
@@ -144,7 +144,7 @@ private fun ActionButton(
         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.40f)
     }
 
-    FilledTonalButton(
+    AppSecondaryButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.height(40.dp),

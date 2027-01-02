@@ -30,7 +30,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -192,7 +192,7 @@ fun CredentialScreen(
                                 Box(modifier = Modifier.weight(1f)) {
                                     SectionHeader(stringResource(R.string.generic_credential_section))
                                 }
-                                TextButton(onClick = { addingGeneric = true }) {
+                                AppTextButton(onClick = { addingGeneric = true }) {
                                     Text(stringResource(R.string.generic_credential_add))
                                 }
                             }
@@ -440,7 +440,7 @@ private fun CredentialItem(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    TextButton(onClick = onDelete) {
+                    AppTextButton(onClick = onDelete) {
                         Text(stringResource(R.string.credential_secret_clear), style = MaterialTheme.typography.labelSmall)
                     }
                 }
@@ -452,7 +452,7 @@ private fun CredentialItem(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(onClick = onSetDefault) {
+            AppTextButton(onClick = onSetDefault) {
                 Text(stringResource(R.string.credential_set_default), style = MaterialTheme.typography.labelSmall)
             }
             IconButton(onClick = onReverify) {

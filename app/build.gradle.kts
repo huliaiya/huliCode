@@ -420,7 +420,7 @@ dependencies {
 
     // Material Icons
     implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.compose.material:material-icons-extended")
+    // material-icons-extended 已删：原 11 个图标全换 Feather，减包体
 
     // Lucide Icons
     implementation("br.com.devsrsouza.compose.icons:feather:1.1.1")

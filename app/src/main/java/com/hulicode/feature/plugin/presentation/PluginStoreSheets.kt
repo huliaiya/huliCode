@@ -14,7 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -245,7 +245,7 @@ internal fun UnofficialPluginInstallSheet(
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.lg, vertical = Spacing.md)
             ) {
-                Button(
+                AppPrimaryButton(
                     onClick = { if (step == lastStep) onInstall() else step++ },
                     enabled = step != lastStep || repositoryMatches,
                     modifier = Modifier.fillMaxWidth()

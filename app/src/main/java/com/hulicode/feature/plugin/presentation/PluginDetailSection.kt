@@ -25,7 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -478,7 +478,7 @@ private fun PluginNativeConfigContent(
                                 )
                             }
                         }
-                        TextButton(
+                        AppTextButton(
                             onClick = { onInstallLanguageServer(server.localId) },
                             enabled = plugin.hasCapability(PluginCapability.LANGUAGE_SERVER) &&
                                 installState?.running != true
@@ -533,7 +533,7 @@ private fun PluginNativeConfigContent(
                             )
                         }
                     }
-                    TextButton(
+                    AppTextButton(
                         onClick = onPrepareDependencies,
                         enabled = plugin.hasCapability(PluginCapability.RUNTIME) &&
                             dependencyState?.running != true

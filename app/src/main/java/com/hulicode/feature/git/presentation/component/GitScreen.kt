@@ -28,17 +28,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -397,12 +396,12 @@ fun GitScreen(
             title = { Text(stringResource(R.string.git_unbind_confirm_title)) },
             text = { Text(stringResource(R.string.git_unbind_confirm_desc, state.currentRepo ?: state.sessionRepoPath.orEmpty())) },
             confirmButton = {
-                TextButton(onClick = { viewModel.confirmUnbind() }) {
+                AppTextButton(onClick = { viewModel.confirmUnbind() }) {
                     Text(stringResource(R.string.git_unbind), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissUnbind) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = viewModel::dismissUnbind) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -455,7 +454,7 @@ fun GitScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = viewModel::hidePushRemotePicker) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = viewModel::hidePushRemotePicker) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -489,7 +488,7 @@ fun GitScreen(
             },
             confirmButton = {},
             dismissButton = {
-                TextButton(onClick = viewModel::hideAccountPicker) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = viewModel::hideAccountPicker) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -500,13 +499,13 @@ fun GitScreen(
             title = { Text(stringResource(R.string.git_pull)) },
             text = { Text(stringResource(R.string.git_pull_dirty_confirm)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showPullConfirm = false
                     viewModel.pull()
                 }) { Text(stringResource(R.string.git_pull_continue)) }
             },
             dismissButton = {
-                TextButton(onClick = { showPullConfirm = false }) {
+                AppTextButton(onClick = { showPullConfirm = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -519,17 +518,17 @@ fun GitScreen(
             title = { Text(stringResource(R.string.git_push_master_confirm_title)) },
             text = { Text(stringResource(R.string.git_push_master_confirm_desc)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showMasterRenameConfirm = false
                     viewModel.pushRenameMasterToMain()
                 }) { Text(stringResource(R.string.git_push_rename_to_main)) }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { showMasterRenameConfirm = false }) {
+                    AppTextButton(onClick = { showMasterRenameConfirm = false }) {
                         Text(stringResource(R.string.common_cancel))
                     }
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         showMasterRenameConfirm = false
                         viewModel.pushDirectly()
                     }) { Text(stringResource(R.string.git_push_keep_master)) }
@@ -673,18 +672,18 @@ private fun NotARepoState(
                     horizontalArrangement = Arrangement.spacedBy(Spacing.md),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(onClick = onInit, enabled = !sessionId.isNullOrBlank()) {
+                    AppSecondaryButton(onClick = onInit, enabled = !sessionId.isNullOrBlank()) {
                         Icon(FeatherIcons.GitBranch, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(Spacing.xs))
                         Text(stringResource(R.string.git_init_repo))
                     }
-                    FilledTonalButton(onClick = { showCloneDialog = true }, enabled = !sessionId.isNullOrBlank()) {
+                    AppSecondaryButton(onClick = { showCloneDialog = true }, enabled = !sessionId.isNullOrBlank()) {
                         Icon(FeatherIcons.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(Spacing.xs))
                         Text(stringResource(R.string.git_clone_repo))
                     }
                 }
-                OutlinedButton(onClick = onPickExisting, enabled = !sessionId.isNullOrBlank()) {
+                AppSecondaryButton(onClick = onPickExisting, enabled = !sessionId.isNullOrBlank()) {
                     Icon(FeatherIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(Spacing.xs))
                     Text(stringResource(R.string.git_pick_existing_repo))
@@ -859,11 +858,11 @@ private fun RepoPickerRow(
             )
         } else {
             if (isExtraBound) {
-                TextButton(onClick = onPromote) {
+                AppTextButton(onClick = onPromote) {
                     Text(stringResource(R.string.git_promote_primary))
                 }
             }
-            TextButton(onClick = onToggleExtra) {
+            AppTextButton(onClick = onToggleExtra) {
                 Text(
                     stringResource(
                         if (isExtraBound) R.string.git_unbind_extra else R.string.git_bind_extra
@@ -938,7 +937,7 @@ private fun CloneRepoDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = {
                     val trimmed = url.trim()
                     if (trimmed.isNotEmpty()) onConfirm(trimmed)
@@ -949,7 +948,7 @@ private fun CloneRepoDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            AppTextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.common_cancel))
             }
         }
@@ -1112,12 +1111,12 @@ private fun CommitDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = { if (message.isNotBlank()) onConfirm(message.trim(), amend) },
                 enabled = message.isNotBlank() && !isGenerating
             ) { Text(stringResource(R.string.git_action_commit)) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
+        dismissButton = { AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } }
     )
 }
 
@@ -1171,18 +1170,18 @@ private fun RepoInfoBanner(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                TextButton(onClick = { onOpenUrl(platform.repositoryUrl) }) {
+                AppTextButton(onClick = { onOpenUrl(platform.repositoryUrl) }) {
                     Text(stringResource(R.string.git_open_in_browser), style = MaterialTheme.typography.labelSmall)
                 }
                 val branchUrl = platform.branchUrl(currentBranch)
                 if (branchUrl != null && currentBranch.isNotBlank()) {
-                    TextButton(onClick = { onOpenUrl(branchUrl) }) {
+                    AppTextButton(onClick = { onOpenUrl(branchUrl) }) {
                         Text(stringResource(R.string.git_open_branch_in_browser), style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 val mrUrl = platform.mergeRequestUrl(currentBranch, platform.platform.defaultBranch)
                 if (mrUrl != null && currentBranch.isNotBlank() && currentBranch != platform.platform.defaultBranch) {
-                    TextButton(onClick = { onOpenUrl(mrUrl) }) {
+                    AppTextButton(onClick = { onOpenUrl(mrUrl) }) {
                         Text(stringResource(R.string.git_create_merge_request), style = MaterialTheme.typography.labelSmall)
                     }
                 }
@@ -1369,7 +1368,7 @@ private fun RemotesSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            TextButton(onClick = { onEdit(remote) }) {
+                            AppTextButton(onClick = { onEdit(remote) }) {
                                 Text(stringResource(R.string.common_edit), style = MaterialTheme.typography.labelSmall)
                             }
                             IconButton(onClick = { onDelete(remote) }) {
@@ -1379,7 +1378,7 @@ private fun RemotesSheet(
                     }
                 }
             }
-            OutlinedButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
+            AppSecondaryButton(onClick = onAdd, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(R.string.git_remote_add))
             }
         }
@@ -1525,13 +1524,13 @@ private fun RemoteEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors()
                 )
-                TextButton(onClick = { buildUrl()?.let { url = it } }, enabled = owner.isNotBlank() && repo.isNotBlank()) {
+                AppTextButton(onClick = { buildUrl()?.let { url = it } }, enabled = owner.isNotBlank() && repo.isNotBlank()) {
                     Text(stringResource(R.string.git_remote_build_url))
                 }
             }
         },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = { onSave(name.trim(), url.trim()) },
                 enabled = url.isNotBlank() || (owner.isNotBlank() && repo.isNotBlank())
             ) {
@@ -1539,7 +1538,7 @@ private fun RemoteEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+            AppTextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
         }
     )
 }

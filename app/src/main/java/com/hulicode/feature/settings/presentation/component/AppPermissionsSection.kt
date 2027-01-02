@@ -26,7 +26,7 @@ import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.AppSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -362,7 +362,7 @@ internal fun AppPermissionsSection(
             title = { Text(stringResource(R.string.settings_self_adb_dialog_title)) },
             text = { Text(stringResource(R.string.settings_self_adb_dialog_desc)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showSelfAdbDialog = false
                     onStartSelfAdbPairing()
                     runCatching {
@@ -373,7 +373,7 @@ internal fun AppPermissionsSection(
                 }) { Text(stringResource(R.string.settings_self_adb_dialog_start)) }
             },
             dismissButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     showSelfAdbDialog = false
                     showSelfAdbManualDialog = true
                 }) { Text(stringResource(R.string.settings_self_adb_dialog_manual)) }
@@ -406,7 +406,7 @@ internal fun AppPermissionsSection(
                     if (selfAdbState.status == SelfAdbStatus.PAIRED ||
                         selfAdbState.status == SelfAdbStatus.CONNECTED
                     ) {
-                        TextButton(onClick = {
+                        AppTextButton(onClick = {
                             showSelfAdbManualDialog = false
                             onResetSelfAdbPairing()
                         }) { Text(stringResource(R.string.settings_self_adb_reset)) }
@@ -414,7 +414,7 @@ internal fun AppPermissionsSection(
                 }
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         val port = manualPort.toIntOrNull()
                         if (port != null && manualCode.length == 6) {
@@ -425,7 +425,7 @@ internal fun AppPermissionsSection(
                 ) { Text(stringResource(R.string.settings_self_adb_manual_submit)) }
             },
             dismissButton = {
-                TextButton(onClick = { showSelfAdbManualDialog = false }) {
+                AppTextButton(onClick = { showSelfAdbManualDialog = false }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             }
@@ -713,7 +713,7 @@ private fun PermissionDeniedDialog(
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
-            TextButton(
+            AppTextButton(
                 onClick = {
                     onDismiss()
                     onGoToSettings()
@@ -723,7 +723,7 @@ private fun PermissionDeniedDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onCancel) {
+            AppTextButton(onClick = onCancel) {
                 Text(stringResource(R.string.common_cancel))
             }
         }

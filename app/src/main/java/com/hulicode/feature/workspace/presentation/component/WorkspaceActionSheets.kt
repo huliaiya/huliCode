@@ -15,7 +15,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -205,10 +205,10 @@ private fun WorkspaceCreateSheetContent(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(enabled = !submitting, onClick = onCancel) {
+            AppTextButton(enabled = !submitting, onClick = onCancel) {
                 Text(stringResource(R.string.common_cancel))
             }
-            TextButton(
+            AppTextButton(
                 enabled = trimmed.isNotEmpty() && !duplicate && !submitting,
                 onClick = {
                     submitting = true

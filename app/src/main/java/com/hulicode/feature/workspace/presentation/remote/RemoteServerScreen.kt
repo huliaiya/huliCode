@@ -23,7 +23,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import com.hulicode.core.ui.AppPrimaryButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,7 +33,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -298,7 +298,7 @@ fun RemoteServerScreen(
                 Snackbar(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = FloatingTabBarClearance),
                     action = {
-                        TextButton(onClick = { viewModel.clearError() }) {
+                        AppTextButton(onClick = { viewModel.clearError() }) {
                             Text(stringResource(R.string.common_close))
                         }
                     }
@@ -340,13 +340,13 @@ fun RemoteServerScreen(
             title = { Text(stringResource(R.string.common_delete)) },
             text = { Text(stringResource(R.string.remote_delete_connection_confirm, conn.name)) },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     viewModel.deleteConnection(conn.id)
                     pendingDeleteConnection = null
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteConnection = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDeleteConnection = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -364,13 +364,13 @@ fun RemoteServerScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     viewModel.deleteMount(mount.id)
                     pendingDeleteMount = null
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteMount = null }) { Text(stringResource(R.string.common_cancel)) }
+                AppTextButton(onClick = { pendingDeleteMount = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -426,7 +426,7 @@ fun RemoteServerScreen(
                 title = { Text(stringResource(R.string.remote_hint_title)) },
                 text = { Text(stringResource(R.string.remote_add_channel_first)) },
                 confirmButton = {
-                    TextButton(onClick = {
+                    AppTextButton(onClick = {
                         showAddMountDialog = false
                         coroutineScope.launch { pagerState.animateScrollToPage(0) }
                     }) {
@@ -483,7 +483,7 @@ private fun EmptyState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.lg)
         )
-        Button(onClick = onAdd) {
+        AppPrimaryButton(onClick = onAdd) {
             Text(stringResource(R.string.common_add))
         }
     }

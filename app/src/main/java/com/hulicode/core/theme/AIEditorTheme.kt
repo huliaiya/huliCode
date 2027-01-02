@@ -493,14 +493,17 @@ fun AIEditorTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = remember(fontFamily, fontScale, lineHeightScale, miuiGlobal) {
-                if (fontFamily == null && fontScale == 1f && lineHeightScale == 1f) {
-                    if (miuiGlobal) MiuiTypography else AppTypography
+                // MIUI 档默认 MiSans：小米系系统默认字体即 MiSans，SansSerif 解析到它；
+                // 非小米回退系统无衬线，用户自选字体优先不覆盖。
+                val effectiveFont = fontFamily ?: if (miuiGlobal) FontFamily.SansSerif else null
+                if (effectiveFont == null && fontScale == 1f && lineHeightScale == 1f) {
+                    AppTypography
                 } else {
-                    appTypography(fontFamily, fontScale, lineHeightScale, miuiGlobal)
+                    appTypography(effectiveFont, fontScale, lineHeightScale, miuiGlobal)
                 }
             },
             shapes = if (miuiGlobal) MiuiShapes else Shapes(),
-            content = content
+            content = { com.hulicode.core.ui.MiuiGlobalEffects(darkTheme) { content() } }
         )
     }
 }

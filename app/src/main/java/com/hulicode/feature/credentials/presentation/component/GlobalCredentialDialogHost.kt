@@ -1,7 +1,7 @@
 package com.hulicode.feature.credentials.presentation.component
 
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.res.stringResource
@@ -40,12 +40,12 @@ fun GlobalCredentialDialogHost(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = { bridge.approve(req.requestId) }) {
+                    AppTextButton(onClick = { bridge.approve(req.requestId) }) {
                         Text(stringResource(R.string.git_credential_approve))
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { bridge.cancel(req.requestId) }) {
+                    AppTextButton(onClick = { bridge.cancel(req.requestId) }) {
                         Text(stringResource(R.string.generic_credential_reject))
                     }
                 }
@@ -98,12 +98,12 @@ fun GlobalCredentialDialogHost(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { manager.resolveUse(req.requestId, true) }) {
+                AppTextButton(onClick = { manager.resolveUse(req.requestId, true) }) {
                     Text(stringResource(R.string.generic_credential_approve))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { manager.resolveUse(req.requestId, false) }) {
+                AppTextButton(onClick = { manager.resolveUse(req.requestId, false) }) {
                     Text(stringResource(R.string.generic_credential_reject))
                 }
             }

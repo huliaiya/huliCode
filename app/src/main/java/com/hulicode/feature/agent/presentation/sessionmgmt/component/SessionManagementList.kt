@@ -22,9 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material3.Checkbox
+import com.hulicode.core.ui.AppCheckbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +67,7 @@ import com.hulicode.feature.agent.presentation.sessionmgmt.SessionMessageSearchH
 import com.hulicode.feature.agent.presentation.sessionmgmt.SessionScopeFilter
 import com.hulicode.feature.agent.presentation.sessionmgmt.WorkspaceBucket
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Bookmark
 import compose.icons.feathericons.ChevronDown
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.X
@@ -376,7 +375,7 @@ private fun ManagedSessionCard(
         ) {
             if (selectionMode) {
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-                    Checkbox(
+                    AppCheckbox(
                         checked = checked,
                         enabled = !isBusy,
                         onCheckedChange = { onCheckedChange() },
@@ -398,7 +397,7 @@ private fun ManagedSessionCard(
                 Spacer(Modifier.width(Spacing.sm))
             } else if (session.isPinned) {
                 Icon(
-                    imageVector = Icons.Outlined.PushPin,
+                    imageVector = FeatherIcons.Bookmark,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(14.dp)

@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import com.hulicode.core.ui.AppSecondaryButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,7 +36,7 @@ import com.hulicode.core.ui.AppAlertDialog
 import com.hulicode.core.ui.SectionHeader
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import com.hulicode.core.ui.AppTextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -733,7 +733,7 @@ private fun CommitDetailSheet(
                 )
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         val name = newBranchName.trim()
                         if (name.isNotBlank()) {
@@ -747,7 +747,7 @@ private fun CommitDetailSheet(
                 ) { Text(stringResource(R.string.git_action_create_branch)) }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateBranchDialog = false }) {
+                AppTextButton(onClick = { showCreateBranchDialog = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -769,7 +769,7 @@ private fun CommitDetailSheet(
                 )
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         val name = newTagName.trim()
                         if (name.isNotBlank()) {
@@ -782,7 +782,7 @@ private fun CommitDetailSheet(
                 ) { Text(stringResource(R.string.git_action_create_tag)) }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateTagDialog = false }) {
+                AppTextButton(onClick = { showCreateTagDialog = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -825,7 +825,7 @@ private fun CommitDetailSheet(
                 }
             },
             confirmButton = {
-                TextButton(
+                AppTextButton(
                     onClick = {
                         showResetDialog = false
                         onReset(resetMode)
@@ -834,7 +834,7 @@ private fun CommitDetailSheet(
                 ) { Text(stringResource(R.string.git_reset_to_commit), color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {
-                TextButton(onClick = { showResetDialog = false }) {
+                AppTextButton(onClick = { showResetDialog = false }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -873,7 +873,7 @@ private fun CommitDetailSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (webUrl != null) {
-                TextButton(onClick = { onOpenUrl(webUrl) }) {
+                AppTextButton(onClick = { onOpenUrl(webUrl) }) {
                     Text(stringResource(R.string.git_open_commit_in_browser), style = MaterialTheme.typography.labelMedium)
                 }
             }
@@ -887,14 +887,14 @@ private fun CommitDetailSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     scope.launch {
                         clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("commit-short", commit.shortHash)))
                     }
                 }) {
                     Text(stringResource(R.string.git_copy_short_hash), style = MaterialTheme.typography.labelMedium)
                 }
-                TextButton(onClick = {
+                AppTextButton(onClick = {
                     scope.launch {
                         clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("commit-full", commit.hash)))
                     }
@@ -908,7 +908,7 @@ private fun CommitDetailSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
             ) {
-                FilledTonalButton(
+                AppSecondaryButton(
                     onClick = { showCreateBranchDialog = true },
                     modifier = Modifier.weight(1f).height(36.dp),
                     shape = RoundedCornerShape(Radius.sm),
@@ -918,7 +918,7 @@ private fun CommitDetailSheet(
                     Spacer(Modifier.width(Spacing.xs))
                     Text(stringResource(R.string.git_tab_branches), style = MaterialTheme.typography.labelSmall)
                 }
-                FilledTonalButton(
+                AppSecondaryButton(
                     onClick = { showCreateTagDialog = true },
                     modifier = Modifier.weight(1f).height(36.dp),
                     shape = RoundedCornerShape(Radius.sm),
@@ -928,7 +928,7 @@ private fun CommitDetailSheet(
                     Spacer(Modifier.width(Spacing.xs))
                     Text(stringResource(R.string.git_tags), style = MaterialTheme.typography.labelSmall)
                 }
-                FilledTonalButton(
+                AppSecondaryButton(
                     onClick = { showResetDialog = true },
                     modifier = Modifier.weight(1f).height(36.dp),
                     shape = RoundedCornerShape(Radius.sm),
