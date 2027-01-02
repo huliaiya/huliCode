@@ -1678,7 +1678,7 @@
     <string name="retry_error_rate_limit">Rate limit</string>
     <string name="retry_error_forbidden">Access denied</string>
     <string name="retry_error_server_overloaded">Server overloaded</string>
-    <string name="retry_error_gateway_timeout">Upstream gateway timeout (504): usually a large context or large tool output exceeding the gateway window; a small model test passing does not mean a large request will. Old tool output was aggressively trimmed, reasoning and output limits lowered, and context compacted before retrying instead of resending the same large request. If it still fails, start a new session or switch models.</string>
+    <string name="retry_error_gateway_timeout">Upstream gateway timeout (504): usually transient gateway congestion; retried as-is with backoff first, and only consecutive failures trigger trimming, lower reasoning and compaction. If it still fails, resend manually or start a new session / switch models.</string>
     <string name="retry_error_server">Server error</string>
     <string name="retry_error_network">Network disconnected</string>
     <string name="retry_error_timeout">Connection timed out</string>
