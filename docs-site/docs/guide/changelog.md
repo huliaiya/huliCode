@@ -5,16 +5,16 @@ description: HuliCode 最新版本的更新内容（只显示最新一个版本�
 
 # 更新日志
 
-## 1.22.3-rc.43
+## 1.22.3-rc.47
 
-预发布版 · 发布于 2027-01-01
+预发布版 · 发布于 2027-01-02
 
 ### 下载
 
-- [hulicode-v1.22.3-rc.43-arm64.apk](https://github.com/huliaiya/huliCode/releases/download/v1.22.3-rc.43/hulicode-v1.22.3-rc.43-arm64.apk)（23.9 MB）
-- [hulicode-v1.22.3-rc.43-x86_64.apk](https://github.com/huliaiya/huliCode/releases/download/v1.22.3-rc.43/hulicode-v1.22.3-rc.43-x86_64.apk)（23.7 MB）
+- [hulicode-v1.22.3-rc.47-arm64.apk](https://github.com/huliaiya/huliCode/releases/download/v1.22.3-rc.47/hulicode-v1.22.3-rc.47-arm64.apk)（24 MB）
+- [hulicode-v1.22.3-rc.47-x86_64.apk](https://github.com/huliaiya/huliCode/releases/download/v1.22.3-rc.47/hulicode-v1.22.3-rc.47-x86_64.apk)（23.8 MB）
 
-## 近期更新（rc.38–rc.43）
+## 近期更新（rc.38–rc.47）
 
 - rc.38：壁纸支持多格式图片、动图与视频真播放（静音循环、后台暂停）。
 - rc.39：更新镜像可跟随当前代理且选择持久化；液态玻璃导航栏滚动持续模糊；SSH 启动自动连接、失败可点击重试。
@@ -22,5 +22,10 @@ description: HuliCode 最新版本的更新内容（只显示最新一个版本�
 - rc.41：AI 优化——重复惩罚默认不发送、新会话思考默认高、工具结果封顶 12k、压缩保留首条目标。
 - rc.42：备份兼容上游 AiCode 加密/明文备份导入，口令错误与文件损坏分开提示。
 - rc.43：压缩改按预算占比触发（没满不压）；压缩/撤回/停止闪退修复；代理失败自动直连重试（默认开，可关）。
+- rc.44：停止对话闪退修复；对话连接不了时代理失败自动直连重试；文档更新。
+- rc.45：闪退剩余项全改（登记泄漏、结算代次、回调隔离、runCatching 吞取消、收集器退避重收集）。
+- rc.46：压缩防失忆（摘要预算升 8k、分块合并截短重试、关键路径锚点补回）与压缩自动存记忆（默认开）；聊天输入框超长草稿自动填充崩溃修复。
+- rc.47：计划锚点排摘要最前、压缩注入记忆清单与读回指引，AI 忘事可自己读记忆、计划变化自己更新记忆。
+- 未发布：记忆文件全库误报「文件不可读」修复，存量记忆升级后可直接读取编辑、无需删除重建。
 
 历史版本见 [GitHub Releases](https://github.com/huliaiya/huliCode/releases)
