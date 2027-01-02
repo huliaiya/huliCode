@@ -456,7 +456,10 @@ internal fun AgentMessageItem(
                                             com.hulicode.core.ui.globalCardCornerDp(ChatStyle.bubbleCorner.value).dp
                                         ),
                                         chatUserBubbleColor(),
-                                        tintColor = MaterialTheme.colorScheme.primary
+                                        tintColor = MaterialTheme.colorScheme.primary,
+                                        // MIUI 下保持 primaryContainer 蓝底 + 白字，
+                                        // 不被中性卡面覆盖成浅灰底白字看不见。
+                                        semanticSurface = true
                                     )
                             ) {
                                 SelectionContainer {

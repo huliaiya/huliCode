@@ -149,7 +149,12 @@ fun Modifier.liquidGlassSurface(
     // 整屏抽屉面恰好铺满视口、采样静态背景层不越界，豁免高卡降磨砂；
     // 此前抽屉整高必触发 tallWeak，退成 0.50~0.72 磨砂再叠容器 0.92，
     // 合成近实心白、壁纸只剩百分之几且下层文字 faint 透出（真机截图）。
-    allowTallRefraction: Boolean = false
+    allowTallRefraction: Boolean = false,
+    // 语义色面（如用户消息气泡 primaryContainer + onPrimaryContainer 白字）：
+    // MIUI 中性卡面覆盖会把底色换成浅灰 secondaryContainer，白字压浅灰
+    // 几乎看不见（rc.50 真机）。这类面在 MIUI 下保持调用方语义色实色，
+    // 不吃中性覆盖、也不吃壁纸卡面 alpha，保证字底对比。
+    semanticSurface: Boolean = false
 ): Modifier {
     // 弹层清理：AlertDialog/Popup/BottomSheet 都是独立窗口，CompositionLocal
     // 会把主窗口 Backdrop 原样带进去，跨窗口采样坐标/生命周期不可靠。
@@ -338,6 +343,8 @@ fun Modifier.globalCardSurface(
     return when {
         // miuix Card 无外阴影无描边，靠明度差分层；阴影轮廓在
         // 自定义背景/灰底上会成一圈线。
+        miui && semanticSurface -> clip(shape)
+            .background(defaultColor.copy(alpha = defaultColor.alpha * alphaScale))
         miui -> clip(shape)
             // 带 tint 的卡（置顶会话等）在 MIUI 下用中性灰 secondaryContainer
             // 区分，不叠主题色微染，照 miuix 选中 pill 口径。
